@@ -201,6 +201,12 @@ impl HuffmanTable {
 
     /// Decodes one symbol using fast table if possible, otherwise canonical decode.
     fn decode(&self, br: &mut BitReader) -> Result<u16, ImageError> {
+        // Running out of input mid-symbol is an error; never treat a
+        // zero-padded exhausted bit buffer as a valid code (that would loop
+        // forever, since consume() on an empty buffer is a no-op).
+        if br.is_exhausted() {
+            return Err(ImageError::Truncated);
+        }
         // Try fast path.
         let peek = br.peek(FAST_BITS as u32)?;
         let entry = self.fast[peek];
