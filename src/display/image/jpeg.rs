@@ -923,6 +923,9 @@ impl<'a> Decoder<'a> {
             let tdta = payload[base + 1];
             let dc_tbl = (tdta >> 4) as usize;
             let ac_tbl = (tdta & 0x0F) as usize;
+            if dc_tbl >= 4 || ac_tbl >= 4 {
+                return Err(ImageError::Corrupt("Huffman table id out of range"));
+            }
             let cidx = frame.comps[..frame.nf]
                 .iter()
                 .position(|c| c.id == id)
@@ -1033,7 +1036,7 @@ impl<'a> Decoder<'a> {
         let mut block = [0u8; 64];
         let mut mcu_index = 0usize;
 
-        'rows: for my in 0..mcu_rows {
+        for my in 0..mcu_rows {
             for mx in 0..mcu_cols {
                 if interval > 0 && mcu_index > 0 && mcu_index % interval as usize == 0 {
                     if !read_restart(br, interval)? {
@@ -1062,7 +1065,36 @@ impl<'a> Decoder<'a> {
                     let plane = &mut planes[sc.cidx];
                     for by in 0..usize::from(comp.v) {
                         for bx in 0..usize::from(comp.h) {
-                            decode_block(br, dc_tbl, ac_tbl, q, &mut coef, &mut preds[sc.cidx])?;
+                            match decode_block(
+                                br,
+                                dc_tbl,
+                                ac_tbl,
+                                q,
+                                &mut coef,
+                                &mut preds[sc.cidx],
+                            ) {
+                                Ok(()) => {}
+                                // The bit reader hit a marker mid-stream (refill read
+                                // past the end of this MCU's entropy data into the next
+                                // restart marker). If it is a restart marker, read it,
+                                // reset predictors, and retry the block.
+                                Err(ImageError::Truncated) if br.stopped => {
+                                    if read_restart(br, interval)? {
+                                        preds = [0i32; 3];
+                                        decode_block(
+                                            br,
+                                            dc_tbl,
+                                            ac_tbl,
+                                            q,
+                                            &mut coef,
+                                            &mut preds[sc.cidx],
+                                        )?;
+                                    } else {
+                                        return Err(ImageError::Truncated);
+                                    }
+                                }
+                                Err(e) => return Err(e),
+                            }
                             idct_block(&coef, &mut block);
                             let px = mx * usize::from(comp.h) * 8 + bx * 8;
                             let py = my * usize::from(comp.v) * 8 + by * 8;
@@ -1071,13 +1103,6 @@ impl<'a> Decoder<'a> {
                     }
                 }
                 mcu_index += 1;
-                if br.stopped && br.cnt == 0 {
-                    let expect = (mcu_cols * mcu_rows).saturating_sub(mcu_index);
-                    if expect > 0 {
-                        return Err(ImageError::Truncated);
-                    }
-                    break 'rows;
-                }
             }
         }
         Ok(())
