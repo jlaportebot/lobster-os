@@ -8,6 +8,7 @@
 
 use super::FatError;
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// Longest long name, counted in UTF-16 code units (FAT32 LFN limit).
 const MAX_NAME_UTF16: usize = 255;
@@ -66,6 +67,60 @@ pub(super) fn is_short_name(name: &str) -> bool {
         return false;
     }
     basis.bytes().all(safe) && ext.bytes().all(safe)
+}
+
+/// True when `name` fits 8.3 after uppercasing and its base and extension are
+/// each uniformly cased (all lowercase or all uppercase, or an empty
+/// extension), so it can be stored as a short entry with NT case bits instead
+/// of LFN entries. mtools/Linux store all-lowercase 8.3 names this way.
+pub(super) fn is_case_short_name(name: &str) -> bool {
+    let (basis, ext) = split_ext(name);
+    if basis.is_empty() || basis.len() > SHORT_NAME_LEN || ext.len() > SHORT_EXT_LEN {
+        return false;
+    }
+    if !basis.bytes().all(|b| safe(b) || b == b' ') {
+        return false;
+    }
+    if !ext.bytes().all(|b| safe(b) || b == b' ') {
+        return false;
+    }
+    let basis_letters: Vec<u8> = basis.bytes().filter(|b| *b != b' ').collect();
+    if basis_letters.is_empty() {
+        return false;
+    }
+    let basis_all_lower = basis_letters.iter().all(|b| b.is_ascii_lowercase());
+    let basis_all_upper = basis_letters.iter().all(|b| b.is_ascii_uppercase());
+    if !basis_all_lower && !basis_all_upper {
+        return false;
+    }
+    if !ext.is_empty() {
+        let ext_letters: Vec<u8> = ext.bytes().filter(|b| *b != b' ').collect();
+        if !ext_letters.is_empty() {
+            let ext_all_lower = ext_letters.iter().all(|b| b.is_ascii_lowercase());
+            let ext_all_upper = ext_letters.iter().all(|b| b.is_ascii_uppercase());
+            if !ext_all_lower && !ext_all_upper {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// NT case bits (DIR_NTRes, byte 12) for an all-lowercase base/extension.
+pub(super) fn short_case_bits(name: &str) -> u8 {
+    let (basis, ext) = split_ext(name);
+    let mut bits: u8 = 0;
+    let basis_letters: Vec<u8> = basis.bytes().filter(|b| *b != b' ').collect();
+    if !basis_letters.is_empty() && basis_letters.iter().all(|b| b.is_ascii_lowercase()) {
+        bits |= 0x08;
+    }
+    if !ext.is_empty() {
+        let ext_letters: Vec<u8> = ext.bytes().filter(|b| *b != b' ').collect();
+        if !ext_letters.is_empty() && ext_letters.iter().all(|b| b.is_ascii_lowercase()) {
+            bits |= 0x10;
+        }
+    }
+    bits
 }
 
 /// True when a byte may appear verbatim in a short name.
@@ -176,13 +231,26 @@ pub(super) fn pack_short(display: &str) -> Option<[u8; 11]> {
 
 /// Display form of a packed 11-byte short name: `NAME.EXT` without padding.
 pub(super) fn short_display(name: &[u8; 11]) -> String {
+    short_display_case(name, 0)
+}
+
+/// Display form of a packed 11-byte short name honoring the NT case bits
+/// (DIR_NTRes): bit 0x08 lowercases the 8-char base, bit 0x10 lowercases the
+/// 3-char extension.
+pub(super) fn short_display_case(name: &[u8; 11], nt_reserved: u8) -> String {
     let mut out = String::with_capacity(12);
     let basis_last = name[..8]
         .iter()
         .rposition(|b| *b != b' ')
         .map_or(0, |p| p + 1);
+    let base_lower = nt_reserved & 0x08 != 0;
     for byte in &name[..basis_last] {
-        out.push(byte_ascii(*byte));
+        let c = byte_ascii(*byte);
+        out.push(if base_lower {
+            c.to_ascii_lowercase()
+        } else {
+            c
+        });
     }
     let ext_last = name[8..]
         .iter()
@@ -190,8 +258,10 @@ pub(super) fn short_display(name: &[u8; 11]) -> String {
         .map_or(0, |p| p + 1);
     if ext_last > 0 {
         out.push('.');
+        let ext_lower = nt_reserved & 0x10 != 0;
         for byte in &name[8..8 + ext_last] {
-            out.push(byte_ascii(*byte));
+            let c = byte_ascii(*byte);
+            out.push(if ext_lower { c.to_ascii_lowercase() } else { c });
         }
     }
     out
@@ -251,6 +321,18 @@ mod unit_tests {
         assert!(!is_short_name("one-renamed.bin"));
         assert!(!is_short_name("hello world.txt"));
         assert!(!is_short_name("README.TAR.GZ"));
+    }
+
+    #[test]
+    fn short_name_case_bits_read() {
+        // NT case bits (DIR_NTRes byte 12) lower the base (0x08) and/or
+        // extension (0x10) when there is no preceding LFN entry.
+        assert_eq!(short_display_case(&*b"ONE     BIN", 0x08 | 0x10), "one.bin");
+        assert_eq!(short_display_case(&*b"ONE     BIN", 0x08), "one.BIN");
+        assert_eq!(short_display_case(&*b"ONE     BIN", 0x10), "ONE.bin");
+        assert_eq!(short_display_case(&*b"ONE     BIN", 0), "ONE.BIN");
+        assert_eq!(short_display_case(&*b"MANY       ", 0x08), "many");
+        assert_eq!(short_display_case(&*b"README  TXT", 0), "README.TXT");
     }
 
     #[test]

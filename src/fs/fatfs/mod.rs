@@ -53,6 +53,7 @@ pub struct FatEntry {
 
 #[cfg(test)]
 mod tests {
+    use super::dir::DIR_ENTRY_SIZE;
     use super::*;
     use crate::fs::block_dev::{BlockDevice, BlockError};
     use crate::fs::fatfs::tests_support::{expand_fixture, formatted_image, FIXTURE_MAGIC};
@@ -142,6 +143,28 @@ mod tests {
         vol.write_file("/f.txt", b"new").expect("write2");
         let data = vol.read_file("/f.txt").expect("read");
         assert_eq!(&data, b"new");
+    }
+
+    #[test]
+    fn lowercase_8_3_name_writes_case_bits_without_lfn() {
+        // All-lowercase 8.3 names are stored as a short entry with NT case
+        // bits (no LFN), so they round-trip with their original case.
+        let image = formatted_image();
+        let disk = RamDisk::new(image);
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+            vol.write_file("/one.bin", b"data").expect("write");
+            vol.flush().expect("flush");
+        }
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("remount");
+            let root = vol.read_dir("/").expect("read_dir");
+            assert!(root.iter().any(|e| e.name == "one.bin"), "{root:?}");
+            assert!(!root.iter().any(|e| e.name == "ONE.BIN"));
+            let st = vol.stat("/one.bin").expect("stat one.bin");
+            assert_eq!(st.size, 4);
+            assert_eq!(&vol.read_file("/one.bin").expect("read"), b"data");
+        }
     }
 
     #[test]
@@ -299,6 +322,74 @@ mod tests {
     }
 
     #[test]
+    fn grown_directory_lists_all_entries_and_has_no_zero_gap() {
+        // Enough long-named files to spill the directory into a third cluster,
+        // then remount: every entry must be listed and no 0x00 slot may appear
+        // before the last used one (a premature end-of-directory).
+        let image = formatted_image();
+        let disk = RamDisk::new(image);
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+            vol.create_dir("/many").expect("mkdir");
+            for i in 0..12usize {
+                let name = format!("/many/g{:03} with a long name.bin", i);
+                vol.write_file(&name, &[i as u8; 8])
+                    .expect(&format!("write {name}"));
+            }
+            vol.flush().expect("flush");
+        }
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("remount");
+            let many = vol.read_dir("/many").expect("read_dir");
+            assert_eq!(many.len(), 12, "all grown entries must be listed: {many:?}");
+            let parent = vol.dir_cluster_of("/many").expect("cluster of /many");
+            let chain = super::fat::walk_chain(
+                vol.dev,
+                &vol.geo,
+                vol.start_lba,
+                &mut vol.fat,
+                &vol.pending,
+                parent,
+            )
+            .expect("walk /many");
+            let epc = vol.geo.cluster_bytes() / DIR_ENTRY_SIZE;
+            let mut slot = 0usize;
+            let mut last_used: Option<usize> = None;
+            let mut zero_before_last = false;
+            for cluster in &chain {
+                let sector = vol.geo.cluster_sector(*cluster);
+                let dev_lba = vol.start_lba + sector * vol.geo.dev_blocks_per_sector() as u64;
+                let mut buf = vec![0u8; vol.geo.cluster_bytes()];
+                vol.dev
+                    .read_blocks(
+                        dev_lba,
+                        &mut buf,
+                        vol.geo.cluster_sectors() * vol.geo.dev_blocks_per_sector(),
+                    )
+                    .expect("read dir cluster");
+                for idx in 0..epc {
+                    let off = idx * DIR_ENTRY_SIZE;
+                    let b = buf[off];
+                    if b != 0x00 && b != 0xE5 {
+                        last_used = Some(slot);
+                    } else if b == 0x00 {
+                        if let Some(lu) = last_used {
+                            if slot < lu {
+                                zero_before_last = true;
+                            }
+                        }
+                    }
+                    slot += 1;
+                }
+            }
+            assert!(
+                !zero_before_last,
+                "0x00 gap before last used directory entry"
+            );
+        }
+    }
+
+    #[test]
     fn multiple_write_ops_then_flush_then_remount() {
         let image = formatted_image();
         let disk = RamDisk::new(image);
@@ -318,70 +409,5 @@ mod tests {
             assert_eq!(&data, b"data");
             assert_eq!(vol.stat("/tiny.bin"), Err(FatError::NotFound));
         }
-    }
-
-    #[test]
-    fn tmp_debug_read_root_real_image() {
-        use std::{fs::OpenOptions, os::unix::fs::FileExt};
-        let mut f = OpenOptions::new()
-            .read(true)
-            .open("/mnt/data/hermes/cache/scratch/h10-hidden-fx/ro_s1.img")
-            .unwrap();
-        let mut img = vec![0u8; 64 * 1024 * 1024];
-        f.read_exact_at(&mut img, 0).unwrap();
-        let disk = RamDisk(core::cell::RefCell::new(img));
-        let mut vol = FatVolume::mount(&disk, 0).expect("mount");
-        let entries = vol.read_dir("/").expect("read_dir");
-        eprintln!("READ_DIR_ROOT COUNT={}", entries.len());
-        for e in &entries {
-            eprintln!("  {:?}", e.name);
-        }
-        let many = vol.read_dir("/many").expect("read_dir many");
-        eprintln!("READ_DIR_MANY COUNT={}", many.len());
-        for path in [
-            "/zero.bin",
-            "/one.bin",
-            "/README.TXT",
-            "/hello world.txt",
-            "/mixed.Case.Name.tar.gz",
-            "/A very long file name that needs several LFN entries.markdown",
-        ] {
-            match vol.stat(path) {
-                Ok(st) => {
-                    eprintln!("STAT {path}: size={} is_dir={}", st.size, st.is_dir);
-                    match vol.read_file(path) {
-                        Ok(d) => eprintln!("  READ OK len={}", d.len()),
-                        Err(err) => eprintln!("  READ ERR {err:?}"),
-                    }
-                }
-                Err(err) => eprintln!("STAT ERR {path}: {err:?}"),
-            }
-        }
-        eprintln!("DEBUG DONE");
-    }
-
-    #[test]
-    fn tmp_debug_write_long_then_remount_remove() {
-        let image = crate::fs::fatfs::tests_support::formatted_image();
-        let disk = RamDisk(core::cell::RefCell::new(image));
-        {
-            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
-            vol.create_dir("/longdir").expect("mkdir");
-            vol.write_file("/longdir/file with spaces.bin", b"hello world")
-                .expect("write");
-            vol.flush().expect("flush");
-        }
-        {
-            let mut vol = FatVolume::mount(&disk, 0).expect("remount");
-            match vol.stat("/longdir/file with spaces.bin") {
-                Ok(st) => eprintln!("STAT OK size={} is_dir={}", st.size, st.is_dir),
-                Err(err) => eprintln!("STAT ERR {err:?}"),
-            }
-            match vol.remove("/longdir/file with spaces.bin") {
-                Ok(()) => eprintln!("REMOVE OK"),
-                Err(err) => eprintln!("REMOVE ERR {err:?}"),
-            }
-        }
-        eprintln!("DEBUG2 DONE");
     }
 }

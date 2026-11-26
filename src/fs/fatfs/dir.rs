@@ -1,6 +1,6 @@
 //! FAT32 directory entry parsing, LFN decoding and entry construction.
 
-use super::names::short_display;
+use super::names::short_display_case;
 use super::FatError;
 use super::FatTimestamp;
 use alloc::string::String;
@@ -20,6 +20,10 @@ const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_DIRECTORY: u8 = 0x10;
 const ATTR_ARCHIVE: u8 = 0x20;
 const ATTR_LFN: u8 = ATTR_READ_ONLY | ATTR_HIDDEN | ATTR_SYSTEM | ATTR_VOLUME_ID;
+
+/// DIR_NTRes (byte 12) case bits.
+const NT_RES_BASE_LOWER: u8 = 0x08; // 8-char base is lowercase
+const NT_RES_EXT_LOWER: u8 = 0x10; // 3-char extension is lowercase
 
 /// Cluster number zero in the entry means "no cluster allocated".
 const CLUSTER_ZERO: u32 = 0;
@@ -87,10 +91,11 @@ impl DirEntryView {
         self.is_file() && (self.attr & ATTR_DIRECTORY) != 0
     }
 
-    /// Display name: LFN name if available, else the 8.3 short name.
+    /// Display name: LFN name if available, else the 8.3 short name honoring
+    /// the NT case bits (DIR_NTRes).
     pub(super) fn display_name(&self, long: Option<&str>) -> String {
         long.map(String::from)
-            .unwrap_or_else(|| short_display(&self.name))
+            .unwrap_or_else(|| short_display_case(&self.name, self.nt_reserved))
     }
 }
 
@@ -268,6 +273,7 @@ pub(super) struct PreparedEntry {
 pub(super) fn build_short_entry(
     short: &[u8; 11],
     attr: u8,
+    nt_reserved: u8,
     cluster: u32,
     size: u32,
     ts: &FatTimestamp,
@@ -275,7 +281,7 @@ pub(super) fn build_short_entry(
     let mut bytes = [0u8; DIR_ENTRY_SIZE];
     bytes[0..11].copy_from_slice(short);
     bytes[11] = attr;
-    bytes[12] = 0; // NT reserved
+    bytes[12] = nt_reserved; // NT reserved
     bytes[13] = 0; // creation time tenth
     let ct = encode_time(ts);
     let cd = encode_date(ts);
@@ -344,6 +350,7 @@ pub(super) fn build_entry_set(
     long: &str,
     short: &[u8; 11],
     attr: u8,
+    nt_reserved: u8,
     cluster: u32,
     size: u32,
     ts: &FatTimestamp,
@@ -358,7 +365,14 @@ pub(super) fn build_entry_set(
             bytes: build_lfn_entry(chunk, sequence, last, checksum),
         });
     }
-    set.push(build_short_entry(short, attr, cluster, size, ts));
+    set.push(build_short_entry(
+        short,
+        attr,
+        nt_reserved,
+        cluster,
+        size,
+        ts,
+    ));
     set
 }
 
@@ -507,6 +521,7 @@ mod unit_tests {
             long,
             &short,
             ATTR_ARCHIVE,
+            0,
             10,
             5000,
             &FatTimestamp {
@@ -537,7 +552,7 @@ mod unit_tests {
             minute: 34,
             second: 56,
         };
-        let entry = build_short_entry(&short, ATTR_ARCHIVE, 5, 1000, &ts);
+        let entry = build_short_entry(&short, ATTR_ARCHIVE, 0, 5, 1000, &ts);
         let view = parse_entry(&entry.bytes).expect("parse");
         let rt = entry_timestamp(&view);
         assert_eq!(rt.year, 2026);

@@ -2,10 +2,13 @@
 
 use super::dir::{build_entry_set, parse_entry, DirEntryView, PreparedEntry, DIR_ENTRY_SIZE};
 use super::fat::{
-    alloc_cluster, count_free, fat_set, first_free, free_chain, walk_chain, FatCache, FAT_EOC_MIN,
-    FIRST_DATA_CLUSTER,
+    alloc_cluster, count_free, fat_get, fat_set, first_free, free_chain, walk_chain, FatCache,
+    FAT_EOC_MIN, FIRST_DATA_CLUSTER,
 };
-use super::names::{fold, generate_short, is_short_name, pack_short, short_display, validate};
+use super::names::{
+    fold, generate_short, is_case_short_name, is_short_name, pack_short, short_case_bits,
+    short_display, validate,
+};
 use super::path::components;
 use super::{
     bpb::{parse, FatGeometry},
@@ -47,7 +50,7 @@ fn scan_dir(
     // LFN entries may span cluster boundaries, so carry the pending chunks
     // across clusters and only decode them when the short entry follows.
     let mut lfn_chunks: Vec<DirEntryView> = Vec::new();
-    for cluster in chain {
+    'scan: for cluster in chain {
         let sector = geo.cluster_sector(cluster);
         let dev_lba = start_lba + sector * geo.dev_blocks_per_sector() as u64;
         let mut buf = vec![0u8; geo.cluster_bytes()];
@@ -70,12 +73,9 @@ fn scan_dir(
             let off = idx * DIR_ENTRY_SIZE;
             let raw = &buf[off..off + DIR_ENTRY_SIZE];
             if raw[0] == 0x00 {
-                // End of this cluster's entries; a packed directory has no
-                // entries after a 0x00 byte, but a directory that grew past a
-                // cluster boundary may still have entries in the next cluster,
-                // so keep scanning the chain instead of stopping here.
-                lfn_chunks.clear();
-                break;
+                // End of directory: a first byte of 0x00 means this and every
+                // later entry is free, so stop scanning entirely.
+                break 'scan;
             }
             let entry = parse_entry(raw).expect("parse");
             if entry.is_deleted() {
@@ -181,6 +181,13 @@ fn write_dir_cluster(
 }
 
 /// Find a free run of `slots` entries in a directory, growing if needed.
+///
+/// The free run may span a cluster boundary. When the run reaches the end of
+/// the chain a fresh cluster is appended, zeroed, and linked, and the run
+/// continues into it. Before handing out a run that starts after `0x00` slots
+/// in its cluster, those `0x00` slots are rewritten to `0xE5` so a reader
+/// that stops at the first `0x00` still reaches the entries we are about to
+/// write (a FAT directory must never have a used entry after a `0x00`).
 fn find_dir_slot(
     dev: &dyn BlockDevice,
     geo: &FatGeometry,
@@ -190,45 +197,106 @@ fn find_dir_slot(
     dir_cluster: u32,
     slots: u32,
 ) -> Result<SlotLoc, FatError> {
-    let chain = walk_chain(dev, geo, start_lba, cache, pending, dir_cluster)?;
+    let mut chain = walk_chain(dev, geo, start_lba, cache, pending, dir_cluster)?;
     let mut buffer = vec![0u8; geo.cluster_bytes()];
-    for cluster in &chain {
-        read_dir_cluster(dev, geo, start_lba, cache, pending, *cluster, &mut buffer)?;
-        let entries_per_cluster = geo.cluster_bytes() / DIR_ENTRY_SIZE;
-        let mut free_run = 0;
+    let entries_per_cluster = geo.cluster_bytes() / DIR_ENTRY_SIZE;
+    let mut free_run: u32 = 0;
+    let mut run_start: Option<(u32, u32)> = None; // (cluster, index)
+    let mut cluster_pos: usize = 0;
+    while let Some(cluster) = chain.get(cluster_pos).copied() {
+        read_dir_cluster(dev, geo, start_lba, cache, pending, cluster, &mut buffer)?;
         for idx in 0..entries_per_cluster {
             let off = idx * DIR_ENTRY_SIZE;
             let first_byte = buffer[off];
             if first_byte == 0x00 || first_byte == 0xE5 {
+                if free_run == 0 {
+                    run_start = Some((cluster, idx as u32));
+                }
                 free_run += 1;
                 if free_run >= slots {
-                    let start_idx = idx + 1 - slots as usize;
+                    let (start_cluster, start_idx) = run_start.expect("a run start is recorded");
+                    // Make sure the buffer holds the start cluster so we can
+                    // rewrite any preceding 0x00 slots to 0xE5.
+                    read_dir_cluster(
+                        dev,
+                        geo,
+                        start_lba,
+                        cache,
+                        pending,
+                        start_cluster,
+                        &mut buffer,
+                    )?;
+                    for j in 0..start_idx as usize {
+                        let jo = j * DIR_ENTRY_SIZE;
+                        if buffer[jo] == 0x00 {
+                            buffer[jo] = 0xE5;
+                        }
+                    }
+                    write_dir_cluster(dev, geo, start_lba, cache, pending, start_cluster, &buffer)?;
                     return Ok(SlotLoc {
-                        cluster: *cluster,
-                        index: start_idx as u32,
+                        cluster: start_cluster,
+                        index: start_idx,
                         lfn_count: 0, // not used for writes
                     });
                 }
             } else {
                 free_run = 0;
+                run_start = None;
             }
         }
+        cluster_pos += 1;
+        if cluster_pos == chain.len() {
+            // End of chain reached without a complete run: append a fresh,
+            // zeroed cluster and keep scanning into it so the run can span.
+            let last = *chain.last().expect("dir chain non-empty");
+            let new = alloc_cluster(dev, geo, start_lba, cache, pending, &mut 2)?;
+            fat_set(dev, geo, start_lba, cache, pending, last, new)?;
+            fat_set(dev, geo, start_lba, cache, pending, new, FAT_EOC_MIN)?;
+            let zero = vec![0u8; geo.cluster_bytes()];
+            write_dir_cluster(dev, geo, start_lba, cache, pending, new, &zero)?;
+            chain.push(new);
+        }
     }
-    // No run found; grow the directory by allocating a new cluster.
-    let last = *chain.last().expect("dir chain non-empty");
-    let new = alloc_cluster(dev, geo, start_lba, cache, pending, &mut 2)?;
-    // Link the new cluster after the last one
-    fat_set(dev, geo, start_lba, cache, pending, last, new)?;
-    fat_set(dev, geo, start_lba, cache, pending, new, FAT_EOC_MIN)?;
-    // The new cluster is entirely free
-    Ok(SlotLoc {
-        cluster: new,
-        index: 0,
-        lfn_count: 0,
-    })
+    Err(FatError::Corrupt(
+        "directory chain exhausted without free slots",
+    ))
 }
 
-/// Resolve the directory cluster for `path`'s parent.
+/// Stage an entry set, writing across cluster boundaries when the run spans
+/// more than one cluster.
+fn stage_entry_set(
+    dev: &dyn BlockDevice,
+    geo: &FatGeometry,
+    start_lba: u64,
+    cache: &mut FatCache,
+    pending: &mut BTreeMap<u64, Vec<u8>>,
+    loc: SlotLoc,
+    set: &[PreparedEntry],
+) -> Result<(), FatError> {
+    let mut buf = vec![0u8; geo.cluster_bytes()];
+    let mut entry = 0usize;
+    let mut cluster = loc.cluster;
+    let mut off = loc.index as usize * DIR_ENTRY_SIZE;
+    while entry < set.len() {
+        read_dir_cluster(dev, geo, start_lba, cache, pending, cluster, &mut buf)?;
+        let entries_per_cluster = geo.cluster_bytes() / DIR_ENTRY_SIZE;
+        let slot = off / DIR_ENTRY_SIZE;
+        let space = entries_per_cluster - slot;
+        let to_write = set.len().min(entry + space) - entry;
+        for i in 0..to_write {
+            let o = off + i * DIR_ENTRY_SIZE;
+            buf[o..o + DIR_ENTRY_SIZE].copy_from_slice(&set[entry + i].bytes);
+        }
+        write_dir_cluster(dev, geo, start_lba, cache, pending, cluster, &buf)?;
+        entry += to_write;
+        if entry == set.len() {
+            break;
+        }
+        off = 0;
+        cluster = fat_get(dev, geo, start_lba, cache, pending, cluster)?;
+    }
+    Ok(())
+}
 fn resolve_parent<'d>(vol: &mut FatVolume<'d>, path: &str) -> Result<u32, FatError> {
     let comps = components(path)?;
     if comps.is_empty() {
@@ -294,33 +362,6 @@ fn name_taken(entries: &[FoundEntry], name: &str) -> bool {
 }
 
 /// Stage a full entry set into a directory at `loc`.
-fn stage_entry_set(
-    dev: &dyn BlockDevice,
-    geo: &FatGeometry,
-    start_lba: u64,
-    cache: &mut FatCache,
-    pending: &mut BTreeMap<u64, Vec<u8>>,
-    loc: SlotLoc,
-    set: &[PreparedEntry],
-) -> Result<(), FatError> {
-    let mut buffer = vec![0u8; geo.cluster_bytes()];
-    read_dir_cluster(
-        dev,
-        geo,
-        start_lba,
-        cache,
-        pending,
-        loc.cluster,
-        &mut buffer,
-    )?;
-    let mut off = loc.index as usize * DIR_ENTRY_SIZE;
-    for entry in set {
-        buffer[off..off + DIR_ENTRY_SIZE].copy_from_slice(&entry.bytes);
-        off += DIR_ENTRY_SIZE;
-    }
-    write_dir_cluster(dev, geo, start_lba, cache, pending, loc.cluster, &buffer)
-}
-
 /// Stage a deletion (mark 0xE5) for an entry set.
 fn stage_delete(
     dev: &dyn BlockDevice,
@@ -361,8 +402,8 @@ fn init_new_dir(
     parent_cluster: u32,
     ts: &FatTimestamp,
 ) -> Result<(), FatError> {
-    let dot = super::dir::build_short_entry(b".          ", 0x10, own_cluster, 0, ts);
-    let dotdot = super::dir::build_short_entry(b"..         ", 0x10, parent_cluster, 0, ts);
+    let dot = super::dir::build_short_entry(b".          ", 0x10, 0, own_cluster, 0, ts);
+    let dotdot = super::dir::build_short_entry(b"..         ", 0x10, 0, parent_cluster, 0, ts);
     let mut buffer = vec![0u8; geo.cluster_bytes()];
     buffer[0..DIR_ENTRY_SIZE].copy_from_slice(&dot.bytes);
     buffer[DIR_ENTRY_SIZE..2 * DIR_ENTRY_SIZE].copy_from_slice(&dotdot.bytes);
@@ -391,7 +432,7 @@ fn update_dotdot(
         &mut buffer,
     )?;
     // ".." is the second entry (index 1)
-    let entry = super::dir::build_short_entry(b"..         ", 0x10, new_parent, 0, ts);
+    let entry = super::dir::build_short_entry(b"..         ", 0x10, 0, new_parent, 0, ts);
     buffer[DIR_ENTRY_SIZE..2 * DIR_ENTRY_SIZE].copy_from_slice(&entry.bytes);
     write_dir_cluster(dev, geo, start_lba, cache, pending, dir_cluster, &buffer)
 }
@@ -478,13 +519,13 @@ fn write_file_data(
 /// only reach the device from `flush`, so a failed operation leaves the
 /// volume unchanged.
 pub struct FatVolume<'d> {
-    dev: &'d dyn BlockDevice,
-    geo: FatGeometry,
-    fat: FatCache,
-    pending: BTreeMap<u64, Vec<u8>>,
+    pub(super) dev: &'d dyn BlockDevice,
+    pub(super) geo: FatGeometry,
+    pub(super) fat: FatCache,
+    pub(super) pending: BTreeMap<u64, Vec<u8>>,
     free_hint: u32,
     now: FatTimestamp,
-    start_lba: u64,
+    pub(super) start_lba: u64,
 }
 
 /// Main FatVolume implementation.
@@ -602,6 +643,31 @@ impl<'d> FatVolume<'d> {
         })
     }
 
+    /// First cluster of the directory at `path` (exposed for tests only).
+    pub(super) fn dir_cluster_of(&mut self, path: &str) -> Result<u32, FatError> {
+        let comps = components(path)?;
+        if comps.is_empty() {
+            return Ok(self.geo.root_cluster());
+        }
+        let mut dir = self.geo.root_cluster();
+        for comp in &comps {
+            let entries = scan_dir(
+                self.dev,
+                &self.geo,
+                self.start_lba,
+                &mut self.fat,
+                &self.pending,
+                dir,
+            )?;
+            let found = find_entry(&entries, comp).ok_or(FatError::NotFound)?;
+            if !found.entry.is_dir() {
+                return Err(FatError::NotADirectory);
+            }
+            dir = found.entry.cluster();
+        }
+        Ok(dir)
+    }
+
     pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>, FatError> {
         let comps = components(path)?;
         if comps.is_empty() {
@@ -655,12 +721,17 @@ impl<'d> FatVolume<'d> {
             }
             existing_idx = Some(found.loc);
         }
-        // Determine the short name and whether we need LFN
-        let short_display = if is_short_name(name) {
-            String::from(name)
+        // Determine the short name and whether we need LFN. All-lowercase or
+        // all-uppercase 8.3 names are stored as a short entry with NT case
+        // bits instead of LFN entries, so they round-trip with their original
+        // case (mtools/Linux do the same).
+        let (short_display, nt_reserved) = if is_case_short_name(name) {
+            (name.to_uppercase(), short_case_bits(name))
+        } else if is_short_name(name) {
+            (String::from(name), 0)
         } else {
             let taken_short = |n: &str| entries.iter().any(|e| short_display(&e.entry.name) == n);
-            generate_short(name, &taken_short)
+            (generate_short(name, &taken_short), 0)
         };
         let short = pack_short(&short_display).expect("pack");
         let attr = 0x20;
@@ -675,7 +746,15 @@ impl<'d> FatVolume<'d> {
             &mut self.free_hint,
         )?;
         // Build and stage entry set
-        let set = build_entry_set(name, &short, attr, first, data.len() as u32, &self.now);
+        let set = build_entry_set(
+            name,
+            &short,
+            attr,
+            nt_reserved,
+            first,
+            data.len() as u32,
+            &self.now,
+        );
         if let Some(loc) = existing_idx {
             // Overwrite: free the old chain and its entry set, then re-add.
             free_chain(
@@ -760,15 +839,18 @@ impl<'d> FatVolume<'d> {
             parent,
             &self.now,
         )?;
-        // Determine short name
-        let short_display = if is_short_name(name) {
-            String::from(name)
+        // Determine short name. All-lowercase/all-uppercase 8.3 dir names use
+        // NT case bits so they round-trip with their original case.
+        let (short_display, nt_reserved) = if is_case_short_name(name) {
+            (name.to_uppercase(), short_case_bits(name))
+        } else if is_short_name(name) {
+            (String::from(name), 0)
         } else {
             let taken_short = |n: &str| entries.iter().any(|e| short_display(&e.entry.name) == n);
-            generate_short(name, &taken_short)
+            (generate_short(name, &taken_short), 0)
         };
         let short = pack_short(&short_display).expect("pack");
-        let set = build_entry_set(name, &short, 0x10, clus, 0, &self.now);
+        let set = build_entry_set(name, &short, 0x10, nt_reserved, clus, 0, &self.now);
         let loc = find_dir_slot(
             self.dev,
             &self.geo,
@@ -856,12 +938,14 @@ impl<'d> FatVolume<'d> {
         // If same parent and just renaming
         if src.loc.cluster == to_parent {
             // Build new entry set with new name
-            let short_display = if is_short_name(to_name) {
-                String::from(to_name)
+            let (short_display, nt_reserved) = if is_case_short_name(to_name) {
+                (to_name.to_uppercase(), short_case_bits(to_name))
+            } else if is_short_name(to_name) {
+                (String::from(to_name), 0)
             } else {
                 let taken_short =
                     |n: &str| to_entries.iter().any(|e| short_display(&e.entry.name) == n);
-                generate_short(to_name, &taken_short)
+                (generate_short(to_name, &taken_short), 0)
             };
             let short = pack_short(&short_display).expect("pack");
             let attr = if src.entry.is_dir() { 0x10 } else { 0x20 };
@@ -869,6 +953,7 @@ impl<'d> FatVolume<'d> {
                 to_name,
                 &short,
                 attr,
+                nt_reserved,
                 src.entry.cluster(),
                 src.entry.file_size,
                 &self.now,
@@ -902,12 +987,14 @@ impl<'d> FatVolume<'d> {
             )?;
         } else {
             // Move to different parent
-            let short_display = if is_short_name(to_name) {
-                String::from(to_name)
+            let (short_display, nt_reserved) = if is_case_short_name(to_name) {
+                (to_name.to_uppercase(), short_case_bits(to_name))
+            } else if is_short_name(to_name) {
+                (String::from(to_name), 0)
             } else {
                 let taken_short =
                     |n: &str| to_entries.iter().any(|e| short_display(&e.entry.name) == n);
-                generate_short(to_name, &taken_short)
+                (generate_short(to_name, &taken_short), 0)
             };
             let short = pack_short(&short_display).expect("pack");
             let attr = if src.entry.is_dir() { 0x10 } else { 0x20 };
@@ -915,6 +1002,7 @@ impl<'d> FatVolume<'d> {
                 to_name,
                 &short,
                 attr,
+                nt_reserved,
                 src.entry.cluster(),
                 src.entry.file_size,
                 &self.now,
