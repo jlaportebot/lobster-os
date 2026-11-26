@@ -118,9 +118,6 @@ impl<'a> Iterator for ChunkIter<'a> {
             }
             Err(e) => return Some(Err(e)),
         };
-        if self.pos + len > self.data.len() {
-            return Some(Err(ImageError::Truncated));
-        }
         if self.pos + 4 > self.data.len() {
             return Some(Err(ImageError::Truncated));
         }
@@ -131,6 +128,9 @@ impl<'a> Iterator for ChunkIter<'a> {
             self.data[self.pos + 3],
         ];
         self.pos += 4;
+        if self.pos + len > self.data.len() {
+            return Some(Err(ImageError::Truncated));
+        }
         let chunk_data = &self.data[self.pos..self.pos + len];
         self.pos += len;
         let crc = match read_be32(self.data, self.pos) {
