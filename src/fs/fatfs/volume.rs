@@ -34,6 +34,8 @@ struct FoundEntry {
     entry: DirEntryView,
     long: Option<String>,
     loc: SlotLoc,
+    // Cluster of the directory that contains this entry (its parent).
+    dir_cluster: u32,
 }
 
 /// Scan a directory and return all valid entries with their locations.
@@ -114,6 +116,7 @@ fn scan_dir(
                         index: idx as u32,
                         lfn_count,
                     },
+                    dir_cluster: first_cluster,
                 });
             }
         }
@@ -361,34 +364,80 @@ fn name_taken(entries: &[FoundEntry], name: &str) -> bool {
     find_entry(entries, name).is_some()
 }
 
-/// Stage a full entry set into a directory at `loc`.
 /// Stage a deletion (mark 0xE5) for an entry set.
+///
+/// Marks the short entry at `loc.index` and the `lfn_count` LFN entries
+/// immediately preceding it. The run may span a cluster boundary: LFN entries
+/// that fall before index 0 of `loc.cluster` live at the end of the previous
+/// cluster in the directory's chain, so they are marked there too. This keeps
+/// a deleted long name from leaving orphaned LFN parts behind.
 fn stage_delete(
     dev: &dyn BlockDevice,
     geo: &FatGeometry,
     start_lba: u64,
     cache: &mut FatCache,
     pending: &mut BTreeMap<u64, Vec<u8>>,
+    dir_cluster: u32,
     loc: SlotLoc,
     lfn_count: u32,
 ) -> Result<(), FatError> {
-    let mut buffer = vec![0u8; geo.cluster_bytes()];
-    read_dir_cluster(
+    let entries_per_cluster = geo.cluster_bytes() / DIR_ENTRY_SIZE;
+    let chain = walk_chain(dev, geo, start_lba, cache, pending, dir_cluster)?;
+    let pos = chain
+        .iter()
+        .position(|&c| c == loc.cluster)
+        .ok_or(FatError::Corrupt("directory cluster not in its own chain"))?;
+    // Mark entries in loc.cluster: indices [start_in_loc .. loc.index].
+    let start_in_loc = loc.index.saturating_sub(lfn_count) as usize;
+    mark_range(
         dev,
         geo,
         start_lba,
         cache,
         pending,
         loc.cluster,
-        &mut buffer,
+        start_in_loc,
+        loc.index as usize,
     )?;
-    let start = loc.index.saturating_sub(lfn_count);
-    let end = loc.index + 1;
-    for idx in start..end {
-        let off = idx as usize * DIR_ENTRY_SIZE;
-        buffer[off] = 0xE5;
+    // Any remaining LFN entries sit at the end of the previous cluster.
+    if loc.index < lfn_count {
+        if pos == 0 {
+            return Err(FatError::Corrupt("LFN entries precede the directory start"));
+        }
+        let remaining = lfn_count - loc.index;
+        let prev = chain[pos - 1];
+        let start_prev = entries_per_cluster - remaining as usize;
+        mark_range(
+            dev,
+            geo,
+            start_lba,
+            cache,
+            pending,
+            prev,
+            start_prev,
+            entries_per_cluster - 1,
+        )?;
     }
-    write_dir_cluster(dev, geo, start_lba, cache, pending, loc.cluster, &buffer)
+    Ok(())
+}
+
+/// Mark entry slots `[first ..= last]` (inclusive) of one cluster as 0xE5.
+fn mark_range(
+    dev: &dyn BlockDevice,
+    geo: &FatGeometry,
+    start_lba: u64,
+    cache: &mut FatCache,
+    pending: &mut BTreeMap<u64, Vec<u8>>,
+    cluster: u32,
+    first: usize,
+    last: usize,
+) -> Result<(), FatError> {
+    let mut buf = vec![0u8; geo.cluster_bytes()];
+    read_dir_cluster(dev, geo, start_lba, cache, pending, cluster, &mut buf)?;
+    for idx in first..=last {
+        buf[idx * DIR_ENTRY_SIZE] = 0xE5;
+    }
+    write_dir_cluster(dev, geo, start_lba, cache, pending, cluster, &buf)
 }
 
 /// Create "." and ".." entries in a newly allocated directory cluster.
@@ -775,6 +824,7 @@ impl<'d> FatVolume<'d> {
                 self.start_lba,
                 &mut self.fat,
                 &mut self.pending,
+                parent,
                 loc,
                 loc.lfn_count,
             )?;
@@ -904,6 +954,7 @@ impl<'d> FatVolume<'d> {
             self.start_lba,
             &mut self.fat,
             &mut self.pending,
+            entry.dir_cluster,
             entry.loc,
             entry.loc.lfn_count,
         )?;
@@ -964,6 +1015,7 @@ impl<'d> FatVolume<'d> {
                 self.start_lba,
                 &mut self.fat,
                 &mut self.pending,
+                src.dir_cluster,
                 src.loc,
                 src.loc.lfn_count,
             )?;
@@ -1014,6 +1066,7 @@ impl<'d> FatVolume<'d> {
                 self.start_lba,
                 &mut self.fat,
                 &mut self.pending,
+                src.dir_cluster,
                 src.loc,
                 src.loc.lfn_count,
             )?;
