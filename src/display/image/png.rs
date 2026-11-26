@@ -86,6 +86,24 @@ impl<'a> ChunkIter<'a> {
     }
 }
 
+/// Reads a big-endian u32 at `pos`, returning `(value, pos + 4)`, or `Truncated` if
+/// fewer than 4 bytes remain.
+fn read_be32(data: &[u8], pos: usize) -> Result<(u32, usize), ImageError> {
+    if pos + 4 > data.len() {
+        return Err(ImageError::Truncated);
+    }
+    let v = u32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]]);
+    Ok((v, pos + 4))
+}
+
+/// CRC-32 over the chunk type bytes followed by the chunk data.
+fn chunk_crc(typ: &[u8; 4], chunk_data: &[u8]) -> u32 {
+    let mut buf = Vec::with_capacity(4 + chunk_data.len());
+    buf.extend_from_slice(typ);
+    buf.extend_from_slice(chunk_data);
+    crc32(&buf)
+}
+
 impl<'a> Iterator for ChunkIter<'a> {
     type Item = Result<Chunk, ImageError>;
 
@@ -93,17 +111,14 @@ impl<'a> Iterator for ChunkIter<'a> {
         if self.pos >= self.data.len() {
             return None;
         }
-        if self.pos + 8 > self.data.len() {
-            return Some(Err(ImageError::Truncated));
-        }
-        let len = u32::from_be_bytes([
-            self.data[self.pos],
-            self.data[self.pos + 1],
-            self.data[self.pos + 2],
-            self.data[self.pos + 3],
-        ]) as usize;
-        self.pos += 4;
-        if self.pos + 4 > self.data.len() {
+        let len = match read_be32(self.data, self.pos) {
+            Ok((v, p2)) => {
+                self.pos = p2;
+                v as usize
+            }
+            Err(e) => return Some(Err(e)),
+        };
+        if self.pos + len > self.data.len() {
             return Some(Err(ImageError::Truncated));
         }
         let typ = [
@@ -113,21 +128,16 @@ impl<'a> Iterator for ChunkIter<'a> {
             self.data[self.pos + 3],
         ];
         self.pos += 4;
-        if self.pos + len > self.data.len() {
-            return Some(Err(ImageError::Truncated));
-        }
         let chunk_data = &self.data[self.pos..self.pos + len];
         self.pos += len;
-        if self.pos + 4 > self.data.len() {
-            return Some(Err(ImageError::Truncated));
-        }
-        let crc_bytes = &self.data[self.pos..self.pos + 4];
-        self.pos += 4;
-        let expected = u32::from_be_bytes([crc_bytes[0], crc_bytes[1], crc_bytes[2], crc_bytes[3]]);
-        let mut crc_buf = Vec::with_capacity(4 + len);
-        crc_buf.extend_from_slice(&typ);
-        crc_buf.extend_from_slice(chunk_data);
-        if crc32(&crc_buf) != expected {
+        let crc = match read_be32(self.data, self.pos) {
+            Ok((v, p2)) => {
+                self.pos = p2;
+                v
+            }
+            Err(e) => return Some(Err(e)),
+        };
+        if chunk_crc(&typ, chunk_data) != crc {
             return Some(Err(ImageError::Corrupt("CRC mismatch")));
         }
         Some(Ok(Chunk {
@@ -213,54 +223,70 @@ fn unfilter_scanline(
     bpp: usize,
 ) -> Result<(), ImageError> {
     match filter {
-        0 => {} // None
-        1 => {
-            // Sub
-            for i in bpp..cur.len() {
-                cur[i] = cur[i].wrapping_add(cur[i - bpp]);
-            }
-        }
-        2 => {
-            // Up
-            for i in 0..cur.len() {
-                cur[i] = cur[i].wrapping_add(prev[i]);
-            }
-        }
-        3 => {
-            // Average
-            for i in 0..cur.len() {
-                let a = if i >= bpp { u16::from(cur[i - bpp]) } else { 0 };
-                let b = u16::from(prev[i]);
-                cur[i] = cur[i].wrapping_add(((a + b) / 2) as u8);
-            }
-        }
-        4 => {
-            // Paeth
-            for i in 0..cur.len() {
-                let a = if i >= bpp { u16::from(cur[i - bpp]) } else { 0 };
-                let b = u16::from(prev[i]);
-                let c = if i >= bpp {
-                    u16::from(prev[i - bpp])
-                } else {
-                    0
-                };
-                let p = i32::from(a) + i32::from(b) - i32::from(c);
-                let pa = (p - i32::from(a)).abs();
-                let pb = (p - i32::from(b)).abs();
-                let pc = (p - i32::from(c)).abs();
-                let pred = if pa <= pb && pa <= pc {
-                    a
-                } else if pb <= pc {
-                    b
-                } else {
-                    c
-                };
-                cur[i] = cur[i].wrapping_add(pred as u8);
-            }
-        }
+        0 => filter_none(cur),
+        1 => filter_sub(cur, bpp),
+        2 => filter_up(cur, prev),
+        3 => filter_average(cur, prev, bpp),
+        4 => filter_paeth(cur, prev, bpp),
         _ => return Err(ImageError::Corrupt("filter type > 4")),
     }
     Ok(())
+}
+
+/// No-op filter.
+fn filter_none(_cur: &mut [u8]) {}
+
+/// Sub filter: cur[i] += cur[i - bpp].
+fn filter_sub(cur: &mut [u8], bpp: usize) {
+    for i in bpp..cur.len() {
+        cur[i] = cur[i].wrapping_add(cur[i - bpp]);
+    }
+}
+
+/// Up filter: cur[i] += prev[i].
+fn filter_up(cur: &mut [u8], prev: &[u8]) {
+    for i in 0..cur.len() {
+        cur[i] = cur[i].wrapping_add(prev[i]);
+    }
+}
+
+/// Average filter: cur[i] += (cur[i - bpp] + prev[i]) / 2.
+fn filter_average(cur: &mut [u8], prev: &[u8], bpp: usize) {
+    for i in 0..cur.len() {
+        let a = if i >= bpp { u16::from(cur[i - bpp]) } else { 0 };
+        let b = u16::from(prev[i]);
+        cur[i] = cur[i].wrapping_add(((a + b) / 2) as u8);
+    }
+}
+
+/// Paeth filter: cur[i] += paeth(cur[i - bpp], prev[i], prev[i - bpp]).
+fn filter_paeth(cur: &mut [u8], prev: &[u8], bpp: usize) {
+    for i in 0..cur.len() {
+        let a = if i >= bpp { u16::from(cur[i - bpp]) } else { 0 };
+        let b = u16::from(prev[i]);
+        let c = if i >= bpp {
+            u16::from(prev[i - bpp])
+        } else {
+            0
+        };
+        let pred = paeth(a, b, c);
+        cur[i] = cur[i].wrapping_add(pred as u8);
+    }
+}
+
+/// Paeth predictor (operates on u16 to avoid overflow).
+fn paeth(a: u16, b: u16, c: u16) -> u16 {
+    let p = i32::from(a) + i32::from(b) - i32::from(c);
+    let pa = (p - i32::from(a)).abs();
+    let pb = (p - i32::from(b)).abs();
+    let pc = (p - i32::from(c)).abs();
+    if pa <= pb && pa <= pc {
+        a
+    } else if pb <= pc {
+        b
+    } else {
+        c
+    }
 }
 
 /// Unfilters the entire decompressed image data.
@@ -329,55 +355,37 @@ fn samples_to_argb(
         for x in 0..width as usize {
             let pixel_start = row_start + (x * spp * depth as usize) / 8;
             let bit_offset = (x * spp * depth as usize) % 8;
-
-            // Extract samples for this pixel.
-            for s in 0..spp {
-                let sample_bit_start = bit_offset + s * depth as usize;
-                let byte_idx = pixel_start + sample_bit_start / 8;
-                let bit_idx = sample_bit_start % 8;
-                let mut val: u16 = 0;
-                if depth <= 8 {
-                    // For 8-bit: sample is exactly one byte.
-                    // For sub-byte: sample spans bits within 1-2 bytes.
-                    if byte_idx < raw.len() {
-                        if depth == 8 && bit_idx == 0 {
-                            // Aligned 8-bit sample - just read the byte.
-                            val = u16::from(raw[byte_idx]);
-                        } else {
-                            // Sub-byte or misaligned - extract from 2 bytes.
-                            let b1 = if byte_idx < raw.len() {
-                                raw[byte_idx]
-                            } else {
-                                0
-                            };
-                            let b2 = if byte_idx + 1 < raw.len() {
-                                raw[byte_idx + 1]
-                            } else {
-                                0
-                            };
-                            // Sample starts at bit_idx from MSB of b1. In 16-bit word (b1<<8|b2),
-                            // start bit is at position 15-bit_idx. Shift by (16-bit_idx-depth) to
-                            // bring LSB of sample to position 0.
-                            let word = (u16::from(b1) << 8) | u16::from(b2);
-                            val = word >> (16 - bit_idx - depth as usize);
-                            val &= (1 << depth as usize) - 1;
-                        }
-                    }
-                } else {
-                    // 16-bit: two bytes per sample.
-                    if byte_idx + 1 < raw.len() {
-                        val = u16::from_be_bytes([raw[byte_idx], raw[byte_idx + 1]]);
-                    }
-                }
-                sample_buf[s] = val;
-            }
-
-            // Convert to ARGB.
+            read_pixel_samples(raw, pixel_start, bit_offset, spp, depth, &mut sample_buf);
             let argb = sample_to_argb(&sample_buf, colour_type, depth, plte, trns)?;
             pixels.push(argb);
         }
     }
     Ok(pixels)
+}
+
+/// Extracts `spp` samples at pixel starting at `pixel_start`/`bit_offset`
+/// into `sample_buf`, zero-padded when the row runs out.
+fn read_pixel_samples(
+    raw: &[u8],
+    pixel_start: usize,
+    bit_offset: usize,
+    spp: usize,
+    depth: u8,
+    sample_buf: &mut [u16; 4],
+) {
+    for s in 0..spp {
+        let sample_bit_start = bit_offset + s * depth as usize;
+        let byte_idx = pixel_start + sample_bit_start / 8;
+        let bit_idx = sample_bit_start % 8;
+        if depth <= 8 {
+            let b1 = raw.get(byte_idx).copied().unwrap_or(0);
+            let b2 = raw.get(byte_idx + 1).copied().unwrap_or(0);
+            let word = (u16::from(b1) << 8) | u16::from(b2);
+            sample_buf[s] = (word >> (16 - bit_idx - depth as usize)) & ((1u16 << depth) - 1);
+        } else if byte_idx + 1 < raw.len() {
+            sample_buf[s] = u16::from_be_bytes([raw[byte_idx], raw[byte_idx + 1]]);
+        }
+    }
 }
 
 /// Converts one pixel's samples (already extracted into `sample_buf`) to an
@@ -390,71 +398,85 @@ fn sample_to_argb(
     trns: Option<&[u8]>,
 ) -> Result<u32, ImageError> {
     match colour_type {
-        0 => {
-            // Grayscale
-            let g = scale_gray(sample_buf[0], depth);
-            let a = match trns {
-                Some(t) if t.len() >= 2 => {
-                    let key = u16::from_be_bytes([t[0], t[1]]);
-                    if sample_buf[0] == key {
-                        0
-                    } else {
-                        255
-                    }
-                }
-                _ => 255,
-            };
-            Ok(((a as u32) << 24) | ((g as u32) << 16) | ((g as u32) << 8) | (g as u32))
-        }
-        2 => {
-            // RGB
-            let r = to8(sample_buf[0], depth);
-            let g = to8(sample_buf[1], depth);
-            let b = to8(sample_buf[2], depth);
-            let a = match trns {
-                Some(t) if t.len() >= 6 => {
-                    let kr = u16::from_be_bytes([t[0], t[1]]);
-                    let kg = u16::from_be_bytes([t[2], t[3]]);
-                    let kb = u16::from_be_bytes([t[4], t[5]]);
-                    if sample_buf[0] == kr && sample_buf[1] == kg && sample_buf[2] == kb {
-                        0
-                    } else {
-                        255
-                    }
-                }
-                _ => 255,
-            };
-            Ok(((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
-        }
-        3 => {
-            // Palette
-            let idx = sample_buf[0] as usize;
-            let plte = plte.ok_or(ImageError::Corrupt("palette required"))?;
-            if idx * 3 + 2 >= plte.len() {
-                return Err(ImageError::Corrupt("palette index out of range"));
-            }
-            let r = plte[idx * 3] as u32;
-            let g = plte[idx * 3 + 1] as u32;
-            let b = plte[idx * 3 + 2] as u32;
-            let a = trns.and_then(|t| t.get(idx).copied()).unwrap_or(255) as u32;
-            Ok((a << 24) | (r << 16) | (g << 8) | b)
-        }
-        4 => {
-            // Grayscale + alpha
-            let v = scale_gray(sample_buf[0], depth);
-            let a = to8(sample_buf[1], depth);
-            Ok(((a as u32) << 24) | ((v as u32) << 16) | ((v as u32) << 8) | (v as u32))
-        }
-        6 => {
-            // RGB + alpha
-            let r = to8(sample_buf[0], depth);
-            let g = to8(sample_buf[1], depth);
-            let b = to8(sample_buf[2], depth);
-            let a = to8(sample_buf[3], depth);
-            Ok(((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
-        }
+        0 => gray_to_argb(sample_buf, depth, trns),
+        2 => rgb_to_argb(sample_buf, depth, trns),
+        3 => palette_to_argb(sample_buf, plte, trns),
+        4 => gray_alpha_to_argb(sample_buf, depth),
+        6 => rgba_to_argb(sample_buf, depth),
         _ => Err(ImageError::Corrupt("invalid colour type")),
     }
+}
+
+/// Grayscale sample -> `0xAAGGGGGGGG`... (0xAARRGGBB with R=G=B=gray).
+fn gray_to_argb(sample_buf: &[u16; 4], depth: u8, trns: Option<&[u8]>) -> Result<u32, ImageError> {
+    let g = scale_gray(sample_buf[0], depth);
+    let a = match trns {
+        Some(t) if t.len() >= 2 => {
+            let key = u16::from_be_bytes([t[0], t[1]]);
+            if sample_buf[0] == key {
+                0
+            } else {
+                255
+            }
+        }
+        _ => 255,
+    };
+    Ok(((a as u32) << 24) | ((g as u32) << 16) | ((g as u32) << 8) | (g as u32))
+}
+
+/// RGB sample -> `0xAARRGGBB`.
+fn rgb_to_argb(sample_buf: &[u16; 4], depth: u8, trns: Option<&[u8]>) -> Result<u32, ImageError> {
+    let r = to8(sample_buf[0], depth);
+    let g = to8(sample_buf[1], depth);
+    let b = to8(sample_buf[2], depth);
+    let a = match trns {
+        Some(t) if t.len() >= 6 => {
+            let kr = u16::from_be_bytes([t[0], t[1]]);
+            let kg = u16::from_be_bytes([t[2], t[3]]);
+            let kb = u16::from_be_bytes([t[4], t[5]]);
+            if sample_buf[0] == kr && sample_buf[1] == kg && sample_buf[2] == kb {
+                0
+            } else {
+                255
+            }
+        }
+        _ => 255,
+    };
+    Ok(((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
+}
+
+/// Palette sample -> `0xAARRGGBB`.
+fn palette_to_argb(
+    sample_buf: &[u16; 4],
+    plte: Option<&[u8]>,
+    trns: Option<&[u8]>,
+) -> Result<u32, ImageError> {
+    let idx = sample_buf[0] as usize;
+    let plte = plte.ok_or(ImageError::Corrupt("palette required"))?;
+    if idx * 3 + 2 >= plte.len() {
+        return Err(ImageError::Corrupt("palette index out of range"));
+    }
+    let r = plte[idx * 3] as u32;
+    let g = plte[idx * 3 + 1] as u32;
+    let b = plte[idx * 3 + 2] as u32;
+    let a = trns.and_then(|t| t.get(idx).copied()).unwrap_or(255) as u32;
+    Ok((a << 24) | (r << 16) | (g << 8) | b)
+}
+
+/// Grayscale + alpha sample -> `0xAARRGGBB`.
+fn gray_alpha_to_argb(sample_buf: &[u16; 4], depth: u8) -> Result<u32, ImageError> {
+    let v = scale_gray(sample_buf[0], depth);
+    let a = to8(sample_buf[1], depth);
+    Ok(((a as u32) << 24) | ((v as u32) << 16) | ((v as u32) << 8) | (v as u32))
+}
+
+/// RGBA sample -> `0xAARRGGBB`.
+fn rgba_to_argb(sample_buf: &[u16; 4], depth: u8) -> Result<u32, ImageError> {
+    let r = to8(sample_buf[0], depth);
+    let g = to8(sample_buf[1], depth);
+    let b = to8(sample_buf[2], depth);
+    let a = to8(sample_buf[3], depth);
+    Ok(((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32))
 }
 
 /// Extracts `spp` samples of `depth` bits from a packed row at pixel index `i` (MSB-first).
@@ -492,43 +514,110 @@ fn decode_adam7(
     plte: Option<&[u8]>,
     trns: Option<&[u8]>,
 ) -> Result<Vec<u32>, ImageError> {
-    let bpp = filter_bpp(depth, colour_type);
-    let spp = samples_per_pixel(colour_type);
     let w = width as usize;
     let h = height as usize;
     let mut pixels = core::iter::repeat_n(0u32, w * h).collect::<Vec<u32>>();
     let mut pos = 0;
     for (x0, y0, dx, dy) in ADAM7 {
-        let pw = (w.saturating_sub(x0) + dx - 1) / dx;
-        let ph = (h.saturating_sub(y0) + dy - 1) / dy;
-        if pw == 0 || ph == 0 {
-            continue;
-        }
-        let pass_row_bytes = (pw * spp * depth as usize + 7) / 8;
-        let mut prev = core::iter::repeat_n(0u8, pass_row_bytes).collect::<Vec<u8>>();
-        for j in 0..ph {
-            if pos >= data.len() {
-                return Err(ImageError::Truncated);
-            }
-            let filter = data[pos];
-            pos += 1;
-            if pos + pass_row_bytes > data.len() {
-                return Err(ImageError::Truncated);
-            }
-            let mut cur = data[pos..pos + pass_row_bytes].to_vec();
-            pos += pass_row_bytes;
-            unfilter_scanline(filter, &mut cur, &prev, bpp)?;
-            prev = cur.clone();
-            let full_y = y0 + j * dy;
-            for i in 0..pw {
-                let full_x = x0 + i * dx;
-                let samples = extract_samples(&cur, i, spp, depth);
-                let argb = sample_to_argb(&samples, colour_type, depth, plte, trns)?;
-                pixels[full_y * w + full_x] = argb;
-            }
-        }
+        decode_adam7_pass(
+            data,
+            &mut pos,
+            w,
+            h,
+            depth,
+            colour_type,
+            plte,
+            trns,
+            x0,
+            y0,
+            dx,
+            dy,
+            &mut pixels,
+        )?;
     }
     Ok(pixels)
+}
+
+/// Returns `(pass_width, pass_height, pass_row_bytes)` for an Adam7 pass, or `None` if the
+/// pass is empty (e.g. an image smaller than the pass's starting offset).
+fn adam7_pass_dims(
+    w: usize,
+    h: usize,
+    depth: u8,
+    colour_type: u8,
+    x0: usize,
+    y0: usize,
+    dx: usize,
+    dy: usize,
+) -> Option<(usize, usize, usize)> {
+    let spp = samples_per_pixel(colour_type);
+    let pw = (w.saturating_sub(x0) + dx - 1) / dx;
+    let ph = (h.saturating_sub(y0) + dy - 1) / dy;
+    if pw == 0 || ph == 0 {
+        return None;
+    }
+    let pass_row_bytes = (pw * spp * depth as usize + 7) / 8;
+    Some((pw, ph, pass_row_bytes))
+}
+
+/// Reads and unfilters one Adam7 pass row, returning the decoded row bytes.
+fn read_adam7_row(
+    data: &[u8],
+    pos: &mut usize,
+    pass_row_bytes: usize,
+    bpp: usize,
+    prev: &[u8],
+) -> Result<Vec<u8>, ImageError> {
+    if *pos >= data.len() {
+        return Err(ImageError::Truncated);
+    }
+    let filter = data[*pos];
+    *pos += 1;
+    if *pos + pass_row_bytes > data.len() {
+        return Err(ImageError::Truncated);
+    }
+    let mut cur = data[*pos..*pos + pass_row_bytes].to_vec();
+    *pos += pass_row_bytes;
+    unfilter_scanline(filter, &mut cur, prev, bpp)?;
+    Ok(cur)
+}
+
+/// Decodes a single Adam7 pass into `pixels`.
+fn decode_adam7_pass(
+    data: &[u8],
+    pos: &mut usize,
+    w: usize,
+    h: usize,
+    depth: u8,
+    colour_type: u8,
+    plte: Option<&[u8]>,
+    trns: Option<&[u8]>,
+    x0: usize,
+    y0: usize,
+    dx: usize,
+    dy: usize,
+    pixels: &mut [u32],
+) -> Result<(), ImageError> {
+    let dims = match adam7_pass_dims(w, h, depth, colour_type, x0, y0, dx, dy) {
+        Some(d) => d,
+        None => return Ok(()),
+    };
+    let (pw, ph, pass_row_bytes) = dims;
+    let bpp = filter_bpp(depth, colour_type);
+    let spp = samples_per_pixel(colour_type);
+    let mut prev = core::iter::repeat_n(0u8, pass_row_bytes).collect::<Vec<u8>>();
+    for j in 0..ph {
+        let cur = read_adam7_row(data, pos, pass_row_bytes, bpp, &prev)?;
+        prev = cur.clone();
+        let full_y = y0 + j * dy;
+        for i in 0..pw {
+            let full_x = x0 + i * dx;
+            let samples = extract_samples(&cur, i, spp, depth);
+            let argb = sample_to_argb(&samples, colour_type, depth, plte, trns)?;
+            pixels[full_y * w + full_x] = argb;
+        }
+    }
+    Ok(())
 }
 
 /// Scales a grayscale sample to 8 bits.
@@ -558,96 +647,145 @@ pub fn decode(data: &[u8]) -> Result<Image, ImageError> {
         return Err(ImageError::NotRecognised);
     }
 
-    let mut ihdr: Option<Ihdr> = None;
-    let mut plte: Option<Vec<u8>> = None;
-    let mut trns: Option<Vec<u8>> = None;
-    let mut idat_data = Vec::new();
-    let mut seen_ihdr = false;
-    let mut seen_idat = false;
-
-    for chunk in ChunkIter::new(data) {
-        let chunk = chunk?;
-        // IHDR must be the first chunk after the PNG signature.
-        if !seen_ihdr && chunk.kind != ChunkKind::Ihdr {
-            return Err(ImageError::Corrupt("IHDR not first"));
-        }
-        match chunk.kind {
-            ChunkKind::Ihdr => {
-                if seen_ihdr {
-                    return Err(ImageError::Corrupt("multiple IHDR"));
-                }
-                ihdr = Some(Ihdr::parse(&chunk.data)?);
-                seen_ihdr = true;
-            }
-            ChunkKind::Plte => {
-                if !seen_ihdr {
-                    return Err(ImageError::Corrupt("PLTE before IHDR"));
-                }
-                if ihdr.as_ref().unwrap().colour_type == 3 {
-                    if chunk.data.len() % 3 != 0 || chunk.data.len() > 256 * 3 {
-                        return Err(ImageError::Corrupt("invalid PLTE length"));
-                    }
-                }
-                plte = Some(chunk.data);
-            }
-            ChunkKind::Trns => {
-                if !seen_ihdr {
-                    return Err(ImageError::Corrupt("tRNS before IHDR"));
-                }
-                let ihdr = ihdr.as_ref().unwrap();
-                let expected_len = match ihdr.colour_type {
-                    0 => 2,
-                    2 => 6,
-                    3 => chunk.data.len(), // Variable, up to palette size
-                    _ => return Err(ImageError::Corrupt("tRNS not allowed for this colour type")),
-                };
-                if ihdr.colour_type != 3 && chunk.data.len() != expected_len {
-                    return Err(ImageError::Corrupt("invalid tRNS length"));
-                }
-                if ihdr.colour_type == 3
-                    && chunk.data.len() > plte.as_ref().map_or(0, |p| p.len() / 3)
-                {
-                    return Err(ImageError::Corrupt("tRNS longer than palette"));
-                }
-                trns = Some(chunk.data);
-            }
-            ChunkKind::Idat => {
-                if !seen_ihdr {
-                    return Err(ImageError::Corrupt("IDAT before IHDR"));
-                }
-                seen_idat = true;
-                idat_data.extend_from_slice(&chunk.data);
-            }
-            ChunkKind::Iend => {
-                break;
-            }
-            ChunkKind::UnknownCritical => {
-                return Err(ImageError::Unsupported("unknown critical chunk"));
-            }
-            ChunkKind::Ancillary => {
-                // Ignore.
-            }
-        }
-    }
-
-    let ihdr = ihdr.ok_or(ImageError::Corrupt("missing IHDR"))?;
-    if !seen_idat {
-        return Err(ImageError::Corrupt("missing IDAT"));
-    }
+    let (ihdr, plte, trns, idat_data) = parse_chunks(data)?;
     if ihdr.colour_type == 3 && plte.is_none() {
         return Err(ImageError::Corrupt("palette required for colour type 3"));
     }
 
-    // Check dimensions.
     let pixel_count = super::check_dimensions(ihdr.width, ihdr.height)?;
 
-    // Decompress IDAT data.
     let decompressed = zlib_decompress(&idat_data, pixel_count * 4)?;
 
-    // Unfilter and convert to ARGB.
-    let pixels = if ihdr.interlace == 0 {
+    let pixels = convert_pixels(&decompressed, &ihdr, plte.as_deref(), trns.as_deref())?;
+
+    Ok(Image {
+        width: ihdr.width,
+        height: ihdr.height,
+        pixels,
+    })
+}
+
+/// Accumulates the chunks parsed during `parse_chunks`.
+struct ChunkState {
+    ihdr: Option<Ihdr>,
+    plte: Option<Vec<u8>>,
+    trns: Option<Vec<u8>>,
+    idat_data: Vec<u8>,
+    seen_ihdr: bool,
+    seen_idat: bool,
+}
+
+impl ChunkState {
+    fn new() -> Self {
+        Self {
+            ihdr: None,
+            plte: None,
+            trns: None,
+            idat_data: Vec::new(),
+            seen_ihdr: false,
+            seen_idat: false,
+        }
+    }
+}
+
+/// Parses and validates the PNG chunk stream (IHDR/PLTE/tRNS/IDAT/IEND).
+fn parse_chunks(
+    data: &[u8],
+) -> Result<(Ihdr, Option<Vec<u8>>, Option<Vec<u8>>, Vec<u8>), ImageError> {
+    let mut state = ChunkState::new();
+
+    for chunk in ChunkIter::new(data) {
+        let chunk = chunk?;
+        // IHDR must be the first chunk after the PNG signature.
+        if !state.seen_ihdr && chunk.kind != ChunkKind::Ihdr {
+            return Err(ImageError::Corrupt("IHDR not first"));
+        }
+        let kind = chunk.kind;
+        handle_chunk(&mut state, chunk)?;
+        if matches!(kind, ChunkKind::Iend) {
+            break;
+        }
+    }
+
+    let ihdr = state.ihdr.ok_or(ImageError::Corrupt("missing IHDR"))?;
+    if !state.seen_idat {
+        return Err(ImageError::Corrupt("missing IDAT"));
+    }
+    Ok((ihdr, state.plte, state.trns, state.idat_data))
+}
+
+/// Dispatches a single chunk to its type-specific handler.
+fn handle_chunk(state: &mut ChunkState, chunk: Chunk) -> Result<(), ImageError> {
+    match chunk.kind {
+        ChunkKind::Ihdr => handle_ihdr(state, chunk),
+        ChunkKind::Plte => handle_plte(state, chunk),
+        ChunkKind::Trns => handle_trns(state, chunk),
+        ChunkKind::Idat => handle_idat(state, chunk),
+        ChunkKind::Iend => Ok(()),
+        ChunkKind::UnknownCritical => Err(ImageError::Unsupported("unknown critical chunk")),
+        ChunkKind::Ancillary => Ok(()),
+    }
+}
+
+fn handle_ihdr(state: &mut ChunkState, chunk: Chunk) -> Result<(), ImageError> {
+    if state.seen_ihdr {
+        return Err(ImageError::Corrupt("multiple IHDR"));
+    }
+    state.ihdr = Some(Ihdr::parse(&chunk.data)?);
+    state.seen_ihdr = true;
+    Ok(())
+}
+
+fn handle_plte(state: &mut ChunkState, chunk: Chunk) -> Result<(), ImageError> {
+    if state.ihdr.as_ref().map_or(false, |i| i.colour_type == 3) {
+        if chunk.data.len() % 3 != 0 || chunk.data.len() > 256 * 3 {
+            return Err(ImageError::Corrupt("invalid PLTE length"));
+        }
+    }
+    state.plte = Some(chunk.data);
+    Ok(())
+}
+
+fn handle_trns(state: &mut ChunkState, chunk: Chunk) -> Result<(), ImageError> {
+    let ihdr = state
+        .ihdr
+        .as_ref()
+        .ok_or(ImageError::Corrupt("missing IHDR"))?;
+    let expected_len = match ihdr.colour_type {
+        0 => 2,
+        2 => 6,
+        3 => chunk.data.len(), // Variable, up to palette size
+        _ => return Err(ImageError::Corrupt("tRNS not allowed for this colour type")),
+    };
+    if ihdr.colour_type != 3 && chunk.data.len() != expected_len {
+        return Err(ImageError::Corrupt("invalid tRNS length"));
+    }
+    if ihdr.colour_type == 3 && chunk.data.len() > state.plte.as_ref().map_or(0, |p| p.len() / 3) {
+        return Err(ImageError::Corrupt("tRNS longer than palette"));
+    }
+    state.trns = Some(chunk.data);
+    Ok(())
+}
+
+fn handle_idat(state: &mut ChunkState, chunk: Chunk) -> Result<(), ImageError> {
+    if !state.seen_ihdr {
+        return Err(ImageError::Corrupt("IDAT before IHDR"));
+    }
+    state.seen_idat = true;
+    state.idat_data.extend_from_slice(&chunk.data);
+    Ok(())
+}
+
+/// Unfilters and converts decompressed image data to ARGB pixels.
+fn convert_pixels(
+    decompressed: &[u8],
+    ihdr: &Ihdr,
+    plte: Option<&[u8]>,
+    trns: Option<&[u8]>,
+) -> Result<Vec<u32>, ImageError> {
+    if ihdr.interlace == 0 {
         let unfiltered = unfilter(
-            &decompressed,
+            decompressed,
             ihdr.width,
             ihdr.height,
             ihdr.depth,
@@ -659,27 +797,21 @@ pub fn decode(data: &[u8]) -> Result<Image, ImageError> {
             ihdr.height,
             ihdr.depth,
             ihdr.colour_type,
-            plte.as_deref(),
-            trns.as_deref(),
-        )?
+            plte,
+            trns,
+        )
     } else {
         // Adam7 interlaced: de-interlace the 7 passes into a full pixel grid.
         decode_adam7(
-            &decompressed,
+            decompressed,
             ihdr.width,
             ihdr.height,
             ihdr.depth,
             ihdr.colour_type,
-            plte.as_deref(),
-            trns.as_deref(),
-        )?
-    };
-
-    Ok(Image {
-        width: ihdr.width,
-        height: ihdr.height,
-        pixels,
-    })
+            plte,
+            trns,
+        )
+    }
 }
 
 #[cfg(test)]

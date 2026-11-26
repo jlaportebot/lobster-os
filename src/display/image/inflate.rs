@@ -43,63 +43,83 @@ impl HuffmanTable {
     /// Builds the table from an array of code lengths (one per symbol).
     /// `lengths[i]` = code length for symbol i (0 = unused).
     fn build_from_lengths(&mut self, lengths: &[u8]) -> Result<(), ImageError> {
-        self.counts = [0; 16];
-        self.max_sym = 0;
-        // Count codes per length.
+        let (counts, max_sym) = Self::count_lengths(lengths)?;
+        self.counts = counts;
+        self.max_sym = max_sym;
+        Self::assign_symbols(lengths, &counts, &mut self.symbols)?;
+        Self::fill_fast_table(&counts, &self.symbols, &mut self.fast)?;
+        Ok(())
+    }
+
+    /// Counts codes per length (1..=15); rejects lengths > 15.
+    fn count_lengths(lengths: &[u8]) -> Result<([u16; 16], usize), ImageError> {
+        let mut counts = [0u16; 16];
+        let mut max_sym = 0;
         for &l in lengths {
             if l > 15 {
                 return Err(ImageError::Corrupt("code length > 15"));
             }
             if l > 0 {
-                self.counts[l as usize] += 1;
-                self.max_sym = self.max_sym.max(lengths.len());
+                counts[l as usize] += 1;
+                max_sym = max_sym.max(lengths.len());
             }
         }
-        // Build canonical codes.
-        let mut symbols_written = 0usize;
-        for len in 1..=15 {
-            let count = self.counts[len] as usize;
+        Ok((counts, max_sym))
+    }
+
+    /// Collects symbols grouped by code length into `symbols`, in canonical order.
+    fn assign_symbols(
+        lengths: &[u8],
+        counts: &[u16; 16],
+        symbols: &mut [u16; 288],
+    ) -> Result<(), ImageError> {
+        let mut written = 0usize;
+        for len in 1..=15usize {
+            let count = counts[len] as usize;
             if count > 0 {
-                // Collect symbols of this length in order.
-                let mut syms_of_len = 0;
+                let mut found = 0;
                 for (sym, &l) in lengths.iter().enumerate() {
                     if usize::from(l) == len {
-                        self.symbols[symbols_written] = sym as u16;
-                        symbols_written += 1;
-                        syms_of_len += 1;
-                        if syms_of_len == count {
+                        symbols[written] = sym as u16;
+                        written += 1;
+                        found += 1;
+                        if found == count {
                             break;
                         }
                     }
                 }
-                if syms_of_len != count {
+                if found != count {
                     return Err(ImageError::Corrupt("symbol count mismatch"));
                 }
             }
         }
-        // Build fast table.
-        self.fast = [FAST_INVALID; 1 << FAST_BITS];
+        Ok(())
+    }
+
+    /// Fills the fast/slow lookup table from canonical codes.
+    fn fill_fast_table(
+        counts: &[u16; 16],
+        symbols: &[u16; 288],
+        fast: &mut [u32; 1 << FAST_BITS],
+    ) -> Result<(), ImageError> {
+        *fast = [FAST_INVALID; 1 << FAST_BITS];
         let mut code = 0u16;
-        symbols_written = 0;
-        for len in 1..=15 {
-            let count = self.counts[len] as usize;
+        let mut written = 0usize;
+        for len in 1..=15usize {
+            let count = counts[len] as usize;
             for _ in 0..count {
-                let sym = self.symbols[symbols_written];
-                symbols_written += 1;
-                // DEFLATE transmits Huffman codes MSB-first while the bit reader yields
-                // LSB-first order, so the table is indexed by the reversed code.
+                let sym = symbols[written];
+                written += 1;
                 let rev = bit_reverse(u32::from(code), len as u32);
                 if len <= FAST_BITS {
-                    // Fast path: all peek values whose low `len` bits equal `rev` hit here.
                     let step = 1u32 << (FAST_BITS - len);
                     for suffix in 0..step {
                         let idx = (rev | (suffix << len)) as usize;
-                        self.fast[idx] = ((len as u32) << 16) | u32::from(sym);
+                        fast[idx] = ((len as u32) << 16) | u32::from(sym);
                     }
                 } else {
-                    // Slow path: the 9 visible bits are the code's low 9 bits, reversed.
                     let idx = (rev & ((1u32 << FAST_BITS) - 1)) as usize;
-                    self.fast[idx] = FAST_SLOW | ((len as u32) << 16) | u32::from(sym);
+                    fast[idx] = FAST_SLOW | ((len as u32) << 16) | u32::from(sym);
                 }
                 code += 1;
             }
@@ -108,95 +128,38 @@ impl HuffmanTable {
         Ok(())
     }
 
-    /// Build fixed literal/length table (RFC 1951 section 3.2.6).
-    fn fixed_litlen() -> Self {
+    /// Builds the fixed literal/length table (RFC 1951 section 3.2.6): code lengths
+    /// 8 for symbols 0..=143, 9 for 144..=255, 7 for 256..=279, 8 for 280..=287.
+    fn fixed_litlen() -> Result<Self, ImageError> {
+        let mut lengths = [0u8; 288];
+        Self::fixed_lengths(&mut lengths);
         let mut t = Self::new();
-        // RFC 1951 fixed codes. The bit reader yields LSB-first bit order while the
-        // codes are transmitted MSB-first, so index each table slot by bit_reverse(code).
-        // Symbols 0-143: length 8, codes 0x30..0xB0 (48..176)
-        for sym in 0..=143u16 {
-            let code = 0x30u32 + u32::from(sym);
-            let rev = bit_reverse(code, 8);
-            let step = 1u32 << (FAST_BITS - 8);
-            for suffix in 0..step {
-                let idx = (rev | (suffix << 8)) as usize;
-                t.fast[idx] = (8u32 << 16) | u32::from(sym);
-            }
-        }
-        // Symbols 144-255: length 9, codes 0x190..0x30F (400..783)
-        for sym in 144..=255u16 {
-            let code = 0x190u32 + u32::from(sym - 144);
-            // Length 9 = FAST_BITS, exactly one entry.
-            t.fast[bit_reverse(code, 9) as usize] = (9u32 << 16) | u32::from(sym);
-        }
-        // Symbols 256-279: length 7, codes 0x00..0x17 (0..23)
-        for sym in 256..=279u16 {
-            let code = u32::from(sym - 256);
-            let rev = bit_reverse(code, 7);
-            let step = 1u32 << (FAST_BITS - 7);
-            for suffix in 0..step {
-                let idx = (rev | (suffix << 7)) as usize;
-                t.fast[idx] = (7u32 << 16) | u32::from(sym);
-            }
-        }
-        // Symbols 280-287: length 8, codes 0xC0..0xC7 (192..199)
-        for sym in 280..=287u16 {
-            let code = 0xC0u32 + u32::from(sym - 280);
-            let rev = bit_reverse(code, 8);
-            let step = 1u32 << (FAST_BITS - 8);
-            for suffix in 0..step {
-                let idx = (rev | (suffix << 8)) as usize;
-                t.fast[idx] = (8u32 << 16) | u32::from(sym);
-            }
-        }
-        // Populate counts/symbols for slow path (not used for fixed but keep consistent).
-        t.counts = [0; 16];
-        t.counts[7] = 24; // 256-279
-        t.counts[8] = 152; // 0-143 + 280-287 = 144+8=152
-        t.counts[9] = 112; // 144-255
-                           // Build symbols array in canonical order (by length then value).
-        let mut sym_idx = 0;
-        for sym in 256..=279 {
-            t.symbols[sym_idx] = sym;
-            sym_idx += 1;
-        }
-        for sym in 0..=143 {
-            t.symbols[sym_idx] = sym;
-            sym_idx += 1;
-        }
-        for sym in 280..=287 {
-            t.symbols[sym_idx] = sym;
-            sym_idx += 1;
-        }
-        for sym in 144..=255 {
-            t.symbols[sym_idx] = sym;
-            sym_idx += 1;
-        }
-        t.max_sym = 288;
-        t
+        t.build_from_lengths(&lengths)?;
+        Ok(t)
     }
 
-    /// Build fixed distance table (all 5-bit codes for symbols 0..29).
-    fn fixed_dist() -> Self {
+    /// Fills `lengths` with the fixed litlen code lengths (RFC 1951 section 3.2.6).
+    fn fixed_lengths(lengths: &mut [u8; 288]) {
+        for l in &mut lengths[0..=143] {
+            *l = 8;
+        }
+        for l in &mut lengths[144..=255] {
+            *l = 9;
+        }
+        for l in &mut lengths[256..=279] {
+            *l = 7;
+        }
+        for l in &mut lengths[280..=287] {
+            *l = 8;
+        }
+    }
+
+    /// Builds the fixed distance table (all 5-bit codes for symbols 0..=29).
+    fn fixed_dist() -> Result<Self, ImageError> {
+        let lengths = [5u8; 30];
         let mut t = Self::new();
-        // Fixed distance codes: 5 bits, canonical codes 0..29. The reader is LSB-first
-        // while codes are transmitted MSB-first, so index by the reversed code.
-        for sym in 0..=29u16 {
-            let code = u32::from(sym);
-            let rev = bit_reverse(code, 5);
-            let step = 1u32 << (FAST_BITS - 5);
-            for suffix in 0..step {
-                let idx = (rev | (suffix << 5)) as usize;
-                t.fast[idx] = (5u32 << 16) | u32::from(sym);
-            }
-        }
-        t.counts = [0; 16];
-        t.counts[5] = 30;
-        for sym in 0..=29 {
-            t.symbols[sym as usize] = sym;
-        }
-        t.max_sym = 30;
-        t
+        t.build_from_lengths(&lengths)?;
+        Ok(t)
     }
 
     /// Decodes one symbol using fast table if possible, otherwise canonical decode.
@@ -339,6 +302,49 @@ impl<'a> BitReader<'a> {
     }
 }
 
+/// Decodes a stored (uncompressed) DEFLATE block starting at a byte boundary.
+fn decode_stored_block(
+    br: &mut BitReader,
+    data: &[u8],
+    out: &mut Vec<u8>,
+) -> Result<(), ImageError> {
+    br.byte_align();
+    let len = br.getbits(16)? as usize;
+    let nlen = br.getbits(16)? as usize;
+    if len != (!nlen & 0xFFFF) {
+        return Err(ImageError::Corrupt("LEN/NLEN mismatch"));
+    }
+    // Give back whole buffered bytes so `pos` is the true next unread input byte.
+    br.unread_buffered_bytes();
+    if br.pos + len > data.len() {
+        return Err(ImageError::Truncated);
+    }
+    // Check output size cap.
+    if out.len() + len > MAX_INFLATE_BYTES {
+        return Err(ImageError::TooLarge);
+    }
+    out.extend_from_slice(&data[br.pos..br.pos + len]);
+    br.pos += len;
+    Ok(())
+}
+
+/// Copies `length` bytes from `distance` back into `out`.
+fn copy_match(out: &mut Vec<u8>, length: usize, distance: usize) -> Result<(), ImageError> {
+    if distance > MAX_DISTANCE || distance > out.len() {
+        return Err(ImageError::Corrupt(
+            "distance beyond output start or window",
+        ));
+    }
+    if out.len() + length > MAX_INFLATE_BYTES {
+        return Err(ImageError::TooLarge);
+    }
+    let src = out.len() - distance;
+    for i in 0..length {
+        out.push(out[src + i]);
+    }
+    Ok(())
+}
+
 /// Length base and extra bits for symbols 257..285.
 const LENGTH_BASE: [u16; 29] = [
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
@@ -364,40 +370,18 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, ImageError> {
     let mut out = Vec::with_capacity(cap);
     let mut br = BitReader::new(data);
 
-    let mut fixed: Option<(HuffmanTable, HuffmanTable)> = None;
+    let litlen = HuffmanTable::fixed_litlen()?;
+    let dist = HuffmanTable::fixed_dist()?;
 
     loop {
         let bfinal = br.getbits(1)?;
         let btype = br.getbits(2)?;
 
         match btype {
-            0 => {
-                // Stored block.
-                br.byte_align();
-                let len = br.getbits(16)? as usize;
-                let nlen = br.getbits(16)? as usize;
-                if len != (!nlen & 0xFFFF) {
-                    return Err(ImageError::Corrupt("LEN/NLEN mismatch"));
-                }
-                // Give back whole buffered bytes so `pos` is the true next
-                // unread input byte (peek/read-ahead may have buffered bytes).
-                br.unread_buffered_bytes();
-                if br.pos + len > data.len() {
-                    return Err(ImageError::Truncated);
-                }
-                // Check output size cap.
-                if out.len() + len > MAX_INFLATE_BYTES {
-                    return Err(ImageError::TooLarge);
-                }
-                out.extend_from_slice(&data[br.pos..br.pos + len]);
-                br.pos += len;
-            }
+            0 => decode_stored_block(&mut br, data, &mut out)?,
             1 => {
                 // Fixed Huffman.
-                let (litlen, dist) = fixed.get_or_insert_with(|| {
-                    (HuffmanTable::fixed_litlen(), HuffmanTable::fixed_dist())
-                });
-                decode_huffman_block(&mut br, &mut out, litlen, dist)?;
+                decode_huffman_block(&mut br, &mut out, &litlen, &dist)?;
             }
             2 => {
                 // Dynamic Huffman.
@@ -425,120 +409,69 @@ fn decode_huffman_block(
     loop {
         let sym = litlen.decode(br)?;
         if sym < 256 {
-            // Literal byte.
-            if out.len() >= MAX_INFLATE_BYTES {
-                return Err(ImageError::TooLarge);
-            }
-            out.push(sym as u8);
+            push_literal(out, sym)?;
         } else if sym == 256 {
             // End of block.
             return Ok(());
         } else {
-            // Length/distance pair.
-            let len_sym = sym - 257;
-            if len_sym >= LENGTH_BASE.len() as u16 {
-                return Err(ImageError::Corrupt("invalid length symbol"));
-            }
-            let mut length = u32::from(LENGTH_BASE[len_sym as usize]);
-            let extra_bits = LENGTH_EXTRA[len_sym as usize];
-            if extra_bits > 0 {
-                length += br.getbits(u32::from(extra_bits))?;
-            }
-            let d_sym = dist.decode(br)?;
-            if d_sym >= 30 {
-                return Err(ImageError::Corrupt("invalid distance symbol"));
-            }
-            let mut distance = u32::from(DIST_BASE[d_sym as usize]);
-            let extra_bits = DIST_EXTRA[d_sym as usize];
-            if extra_bits > 0 {
-                distance += br.getbits(u32::from(extra_bits))?;
-            }
-            if distance as usize > MAX_DISTANCE || distance as usize > out.len() {
-                return Err(ImageError::Corrupt(
-                    "distance beyond output start or window",
-                ));
-            }
-            if out.len() + length as usize > MAX_INFLATE_BYTES {
+            let (length, distance) = read_match(br, dist, out, sym - 257)?;
+            if out.len() + length > MAX_INFLATE_BYTES {
                 return Err(ImageError::TooLarge);
             }
-            // Copy `length` bytes from `distance` back.
-            let src = out.len() - distance as usize;
-            for i in 0..length as usize {
-                out.push(out[src + i]);
-            }
+            copy_match(out, length, distance)?;
         }
     }
 }
 
+/// Reads a length/distance pair after a length symbol, returning `(length, distance)`.
+fn read_match(
+    br: &mut BitReader,
+    dist: &HuffmanTable,
+    out: &[u8],
+    len_sym: u16,
+) -> Result<(usize, usize), ImageError> {
+    if len_sym >= LENGTH_BASE.len() as u16 {
+        return Err(ImageError::Corrupt("invalid length symbol"));
+    }
+    let mut length = u32::from(LENGTH_BASE[len_sym as usize]);
+    let extra_bits = LENGTH_EXTRA[len_sym as usize];
+    if extra_bits > 0 {
+        length += br.getbits(u32::from(extra_bits))?;
+    }
+    let d_sym = dist.decode(br)?;
+    if d_sym >= 30 {
+        return Err(ImageError::Corrupt("invalid distance symbol"));
+    }
+    let mut distance = u32::from(DIST_BASE[d_sym as usize]);
+    let extra_bits = DIST_EXTRA[d_sym as usize];
+    if extra_bits > 0 {
+        distance += br.getbits(u32::from(extra_bits))?;
+    }
+    let distance = distance as usize;
+    if distance > MAX_DISTANCE || distance > out.len() {
+        return Err(ImageError::Corrupt(
+            "distance beyond output start or window",
+        ));
+    }
+    Ok((length as usize, distance))
+}
+
+/// Appends a literal byte, enforcing the output size cap.
+fn push_literal(out: &mut Vec<u8>, sym: u16) -> Result<(), ImageError> {
+    if out.len() >= MAX_INFLATE_BYTES {
+        return Err(ImageError::TooLarge);
+    }
+    out.push(sym as u8);
+    Ok(())
+}
+
 /// Builds dynamic Huffman tables from the bit stream.
 fn build_dynamic_tables(br: &mut BitReader) -> Result<(HuffmanTable, HuffmanTable), ImageError> {
-    let hlit = br.getbits(5)? + 257;
-    let hdist = br.getbits(5)? + 1;
-    let hclen = br.getbits(4)? + 4;
-
-    // Code length order (RFC 1951).
-    const CL_ORDER: [usize; 19] = [
-        16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
-    ];
-
-    let mut cl_lengths = [0u8; 19];
-    for i in 0..hclen {
-        let len = br.getbits(3)? as u8;
-        cl_lengths[CL_ORDER[i as usize]] = len;
-    }
-
-    // Build code-length Huffman table.
-    let mut cl_table = HuffmanTable::new();
-    cl_table.max_sym = 19;
-    cl_table.build_from_lengths(&cl_lengths)?;
-
-    // Decode litlen and dist code lengths.
+    let (hlit, hdist, hclen) = read_dynamic_header(br)?;
+    let cl_table = read_code_length_table(br, hclen)?;
     let total_codes = hlit + hdist;
-    let mut lengths = core::iter::repeat_n(0u8, total_codes as usize).collect::<Vec<u8>>();
-    let mut i: usize = 0;
-    while i < total_codes as usize {
-        let sym = cl_table.decode(br)? as usize;
-        match sym {
-            0..=15 => {
-                lengths[i] = sym as u8;
-                i += 1;
-            }
-            16 => {
-                // Copy previous 3..6 times.
-                if i == 0 {
-                    return Err(ImageError::Corrupt("repeat before first length"));
-                }
-                let repeat = 3 + br.getbits(2)? as usize;
-                if i + repeat > total_codes as usize {
-                    return Err(ImageError::Corrupt("repeat overflow"));
-                }
-                let prev = lengths[i - 1];
-                for _ in 0..repeat {
-                    lengths[i] = prev;
-                    i += 1;
-                }
-            }
-            17 => {
-                // 3..10 zero lengths.
-                let repeat = 3 + br.getbits(3)? as usize;
-                if i + repeat > total_codes as usize {
-                    return Err(ImageError::Corrupt("zero repeat overflow"));
-                }
-                i += repeat;
-            }
-            18 => {
-                // 11..138 zero lengths.
-                let repeat = 11 + br.getbits(7)? as usize;
-                if i + repeat > total_codes as usize {
-                    return Err(ImageError::Corrupt("long zero repeat overflow"));
-                }
-                i += repeat;
-            }
-            _ => return Err(ImageError::Corrupt("invalid code length symbol")),
-        }
-    }
+    let lengths = read_litlen_dist_lengths(br, &cl_table, total_codes)?;
 
-    // Split into litlen and dist.
     let litlen_lengths = &lengths[..hlit as usize];
     let dist_lengths = &lengths[hlit as usize..];
 
@@ -549,6 +482,107 @@ fn build_dynamic_tables(br: &mut BitReader) -> Result<(HuffmanTable, HuffmanTabl
     d.build_from_lengths(dist_lengths)?;
 
     Ok((ll, d))
+}
+
+/// Code length order (RFC 1951).
+const CL_ORDER: [usize; 19] = [
+    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+];
+
+/// Reads HLIT/HDIST/HCLEN from the stream.
+fn read_dynamic_header(br: &mut BitReader) -> Result<(u32, u32, u32), ImageError> {
+    let hlit = br.getbits(5)? + 257;
+    let hdist = br.getbits(5)? + 1;
+    let hclen = br.getbits(4)? + 4;
+    Ok((hlit, hdist, hclen))
+}
+
+/// Builds the code-length Huffman table from HCLEN code lengths.
+fn read_code_length_table(br: &mut BitReader, hclen: u32) -> Result<HuffmanTable, ImageError> {
+    let mut cl_lengths = [0u8; 19];
+    for i in 0..hclen {
+        let len = br.getbits(3)? as u8;
+        cl_lengths[CL_ORDER[i as usize]] = len;
+    }
+    let mut cl_table = HuffmanTable::new();
+    cl_table.max_sym = 19;
+    cl_table.build_from_lengths(&cl_lengths)?;
+    Ok(cl_table)
+}
+
+/// Decodes the litlen/dist code-length sequences, handling the 16/17/18 run codes.
+fn read_litlen_dist_lengths(
+    br: &mut BitReader,
+    cl_table: &HuffmanTable,
+    total_codes: u32,
+) -> Result<Vec<u8>, ImageError> {
+    let mut lengths = core::iter::repeat_n(0u8, total_codes as usize).collect::<Vec<u8>>();
+    let mut i: usize = 0;
+    while i < total_codes as usize {
+        let sym = cl_table.decode(br)? as usize;
+        match sym {
+            0..=15 => {
+                lengths[i] = sym as u8;
+                i += 1;
+            }
+            16..=18 => {
+                i = read_repeat(sym, br, &mut lengths, i, total_codes as usize)?;
+            }
+            _ => return Err(ImageError::Corrupt("invalid code length symbol")),
+        }
+    }
+    Ok(lengths)
+}
+
+/// Decodes a run-length code (16/17/18), repeating into `lengths` from index `i`.
+/// Returns the index just past the repeated lengths.
+fn read_repeat(
+    sym: usize,
+    br: &mut BitReader,
+    lengths: &mut [u8],
+    mut i: usize,
+    total: usize,
+) -> Result<usize, ImageError> {
+    let repeat = match sym {
+        16 => {
+            // Copy previous 3..6 times.
+            if i == 0 {
+                return Err(ImageError::Corrupt("repeat before first length"));
+            }
+            3 + br.getbits(2)? as usize
+        }
+        17 => {
+            // 3..10 zero lengths.
+            3 + br.getbits(3)? as usize
+        }
+        18 => {
+            // 11..138 zero lengths.
+            11 + br.getbits(7)? as usize
+        }
+        _ => return Err(ImageError::Corrupt("invalid code length symbol")),
+    };
+    if i + repeat > total {
+        return Err(ImageError::Corrupt(match sym {
+            16 => "repeat overflow",
+            17 => "zero repeat overflow",
+            _ => "long zero repeat overflow",
+        }));
+    }
+    if sym == 16 {
+        i = fill_repeat(lengths, i, lengths[i - 1], repeat);
+    } else {
+        i += repeat;
+    }
+    Ok(i)
+}
+
+/// Copies `prev` into `lengths` starting at `i`, `repeat` times, returning the new index.
+fn fill_repeat(lengths: &mut [u8], mut i: usize, prev: u8, repeat: usize) -> usize {
+    for _ in 0..repeat {
+        lengths[i] = prev;
+        i += 1;
+    }
+    i
 }
 
 /// Adler-32 checksum (RFC 1950).
@@ -574,7 +608,6 @@ pub fn zlib_decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>, ImageEr
     }
     let cmf = data[0];
     let flg = data[1];
-
     // Check compression method (must be 8 = DEFLATE).
     if cmf & 0x0F != 8 {
         return Err(ImageError::Corrupt("unsupported compression method"));
@@ -600,18 +633,19 @@ pub fn zlib_decompress(data: &[u8], size_hint: usize) -> Result<Vec<u8>, ImageEr
     let out = inflate(deflate_data, size_hint)?;
 
     // Verify Adler-32.
-    let trailer = u32::from_be_bytes([
-        data[data.len() - 4],
-        data[data.len() - 3],
-        data[data.len() - 2],
-        data[data.len() - 1],
-    ]);
+    let trailer = adler_trailer(data);
     let computed = adler32(&out);
     if trailer != computed {
         return Err(ImageError::Corrupt("Adler-32 mismatch"));
     }
 
     Ok(out)
+}
+
+/// Reads the big-endian Adler-32 trailer from the last four bytes of `data`.
+fn adler_trailer(data: &[u8]) -> u32 {
+    let n = data.len();
+    u32::from_be_bytes([data[n - 4], data[n - 3], data[n - 2], data[n - 1]])
 }
 
 #[cfg(test)]
@@ -880,51 +914,49 @@ mod tests {
         ));
     }
 
-    /// A raw-DEFLATE stream (Python zlib, wbits=-15, Z_HUFFMAN_ONLY, memLevel=1) over English
-    /// text that zlib emits as several dynamic blocks followed by a final fixed block. Regression
-    /// test for BUG 1: a fixed block after a dynamic block must not reuse the stale dynamic tables.
+    /// Dynamic Huffman block(s) followed by a fixed Huffman block. The fixed block must decode
+    /// with the fixed tables, not the dynamic tables left by the preceding block (regression for
+    /// fixed-block-after-dynamic-block).
     #[test]
     fn fixed_block_after_dynamic_block() {
-        let data = include_bytes!("../../../tests/fixtures/png/huff_then_fixed.df");
-        let text = b"The quick brown fox jumps over the lazy dog. ".repeat(12);
-        assert_eq!(inflate(data, 0).as_deref(), Ok(&text[..]));
+        // `huff_then_fixed.df` is zlib Z_HUFFMAN_ONLY output: dynamic block(s) then a final
+        // fixed block, decoding to the text below.
+        let stream = include_bytes!("../../../tests/fixtures/png/huff_then_fixed.df");
+        let want: Vec<u8> = b"The quick brown fox jumps over the lazy dog. ".repeat(12);
+        assert_eq!(inflate(stream, want.len()).as_deref(), Ok(&want[..]));
     }
 
-    /// A non-final fixed block (literals + EOB, ending mid-byte) followed by a final stored block.
-    /// Regression test for BUG 2: a stored block after a Huffman block must read LEN/NLEN from the
-    /// true byte boundary, not from mid-buffered-bits.
+    /// A non-final fixed Huffman block followed by a final stored block that starts mid-byte.
+    /// The stored block's LEN/NLEN must be read from the true byte boundary (regression for
+    /// stored-block-after-Huffman-block).
     #[test]
     fn stored_block_after_fixed_block() {
-        let literals = b"hello";
-        let payload = b"stored tail";
-
         let mut w = BitWriter::new();
-        // Non-final fixed block: BFINAL=0, BTYPE=01 fixed, literals + EOB.
-        // Total bits = 3 (header) + 8*5 (literals) + 7 (EOB) = 50 bits -> ends mid-byte.
+        // Non-final fixed block: literals 'A','B' then EOB.
         w.bits(0, 1); // BFINAL = 0
-        w.bits(1, 2); // BTYPE = 01 fixed
-        for &b in literals {
+        w.bits(1, 2); // BTYPE = fixed
+        for &b in b"AB" {
             let (c, l) = fixed_lit(u16::from(b));
             w.code(c, l);
         }
-        let (c, l) = fixed_lit(256); // end of block
+        let (c, l) = fixed_lit(256); // EOB
         w.code(c, l);
-
-        // Final stored block starts immediately at the fixed block's last bit (bit 50):
-        // BFINAL=1, BTYPE=00 stored (3 bits), then pad to the byte boundary.
-        w.bits(1, 1); // BFINAL = 1
-        w.bits(0, 2); // BTYPE = 00 stored
-                      // 5 bits buffered after the header; 3 pad bits reach the byte boundary.
-        w.bits(0, 3);
-
-        let n = payload.len() as u16;
-        w.extend_with(&n.to_le_bytes());
-        w.extend_with(&(!n).to_le_bytes());
+        // Stored block header starts immediately at the current bit position (no inter-block
+        // padding): BFINAL=1, BTYPE=stored.
+        w.bits(1, 1); // BFINAL
+        w.bits(0, 2); // BTYPE = stored
+                      // Pad to the byte boundary before LEN/NLEN.
+        while w.n > 0 {
+            w.bits(0, 1);
+        }
+        let payload = b"stored payload";
+        w.bits(payload.len() as u32, 16); // LEN
+        w.bits((!payload.len() as u32) & 0xFFFF, 16); // NLEN
         w.extend_with(payload);
+        let stream = w.finish();
 
-        let deflate = w.finish();
-        let expect: Vec<u8> = literals.iter().chain(payload.iter()).copied().collect();
-        let stream = zlib_frame(&deflate, &expect);
-        assert_eq!(zlib_decompress(&stream, 0).as_deref(), Ok(&expect[..]));
+        let mut want = b"AB".to_vec();
+        want.extend_from_slice(payload);
+        assert_eq!(inflate(&stream, want.len()).as_deref(), Ok(&want[..]));
     }
 }
