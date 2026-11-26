@@ -156,6 +156,10 @@ pub(super) fn walk_chain(
     pending: &BTreeMap<u64, Vec<u8>>,
     start: u32,
 ) -> Result<Vec<u32>, FatError> {
+    // Cluster 0 means "no chain" (empty file / no data).
+    if start == 0 {
+        return Ok(Vec::new());
+    }
     let mut clusters = Vec::new();
     let mut current = start;
     while !is_eoc(current) {

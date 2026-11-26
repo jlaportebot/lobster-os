@@ -44,7 +44,10 @@ fn scan_dir(
 ) -> Result<Vec<FoundEntry>, FatError> {
     let mut out = Vec::new();
     let chain = walk_chain(dev, geo, start_lba, cache, pending, first_cluster)?;
-    for cluster in chain {
+    // LFN entries may span cluster boundaries, so carry the pending chunks
+    // across clusters and only decode them when the short entry follows.
+    let mut lfn_chunks: Vec<DirEntryView> = Vec::new();
+    'scan: for cluster in chain {
         let sector = geo.cluster_sector(cluster);
         let dev_lba = start_lba + sector * geo.dev_blocks_per_sector() as u64;
         let mut buf = vec![0u8; geo.cluster_bytes()];
@@ -63,13 +66,12 @@ fn scan_dir(
             }
         }
         let entries_per_cluster = geo.cluster_bytes() / DIR_ENTRY_SIZE;
-        let mut lfn_chunks = Vec::new();
         for idx in 0..entries_per_cluster {
             let off = idx * DIR_ENTRY_SIZE;
             let raw = &buf[off..off + DIR_ENTRY_SIZE];
             if raw[0] == 0x00 {
-                lfn_chunks.clear();
-                break;
+                // End of directory.
+                break 'scan;
             }
             let entry = parse_entry(raw).expect("parse");
             if entry.is_deleted() {
