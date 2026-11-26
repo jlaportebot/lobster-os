@@ -501,8 +501,8 @@ fn decode_adam7(
     let mut pixels = core::iter::repeat_n(0u32, w * h).collect::<Vec<u32>>();
     let mut pos = 0;
     for (x0, y0, dx, dy) in ADAM7 {
-        let pw = (w - x0 + dx - 1) / dx;
-        let ph = (h - y0 + dy - 1) / dy;
+        let pw = (w.saturating_sub(x0) + dx - 1) / dx;
+        let ph = (h.saturating_sub(y0) + dy - 1) / dy;
         if pw == 0 || ph == 0 {
             continue;
         }

@@ -320,8 +320,15 @@ impl<'a> BitReader<'a> {
         Ok(v)
     }
 
-    /// Aligns to byte boundary (discards 0-7 bits).
+    /// Drops only the 0-7 bits left in the current byte (RFC 1951 3.2.4).
     fn byte_align(&mut self) {
+        self.consume(self.bits % 8);
+    }
+
+    /// Gives back whole buffered bytes so `pos` is the next unread input byte.
+    /// Only valid when byte-aligned (call after `byte_align`).
+    fn unread_buffered_bytes(&mut self) {
+        self.pos -= (self.bits / 8) as usize;
         self.buf = 0;
         self.bits = 0;
     }
@@ -357,8 +364,7 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, ImageError> {
     let mut out = Vec::with_capacity(cap);
     let mut br = BitReader::new(data);
 
-    let mut litlen_table: Option<HuffmanTable> = None;
-    let mut dist_table: Option<HuffmanTable> = None;
+    let mut fixed: Option<(HuffmanTable, HuffmanTable)> = None;
 
     loop {
         let bfinal = br.getbits(1)?;
@@ -373,6 +379,9 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, ImageError> {
                 if len != (!nlen & 0xFFFF) {
                     return Err(ImageError::Corrupt("LEN/NLEN mismatch"));
                 }
+                // Give back whole buffered bytes so `pos` is the true next
+                // unread input byte (peek/read-ahead may have buffered bytes).
+                br.unread_buffered_bytes();
                 if br.pos + len > data.len() {
                     return Err(ImageError::Truncated);
                 }
@@ -385,16 +394,15 @@ pub fn inflate(data: &[u8], size_hint: usize) -> Result<Vec<u8>, ImageError> {
             }
             1 => {
                 // Fixed Huffman.
-                let litlen = litlen_table.get_or_insert_with(HuffmanTable::fixed_litlen);
-                let dist = dist_table.get_or_insert_with(HuffmanTable::fixed_dist);
+                let (litlen, dist) = fixed.get_or_insert_with(|| {
+                    (HuffmanTable::fixed_litlen(), HuffmanTable::fixed_dist())
+                });
                 decode_huffman_block(&mut br, &mut out, litlen, dist)?;
             }
             2 => {
                 // Dynamic Huffman.
-                build_dynamic_tables(&mut br, &mut litlen_table, &mut dist_table)?;
-                let litlen = litlen_table.as_ref().unwrap();
-                let dist = dist_table.as_ref().unwrap();
-                decode_huffman_block(&mut br, &mut out, litlen, dist)?;
+                let (litlen, dist) = build_dynamic_tables(&mut br)?;
+                decode_huffman_block(&mut br, &mut out, &litlen, &dist)?;
             }
             _ => return Err(ImageError::Corrupt("reserved block type")),
         }
@@ -463,11 +471,7 @@ fn decode_huffman_block(
 }
 
 /// Builds dynamic Huffman tables from the bit stream.
-fn build_dynamic_tables(
-    br: &mut BitReader,
-    litlen: &mut Option<HuffmanTable>,
-    dist: &mut Option<HuffmanTable>,
-) -> Result<(), ImageError> {
+fn build_dynamic_tables(br: &mut BitReader) -> Result<(HuffmanTable, HuffmanTable), ImageError> {
     let hlit = br.getbits(5)? + 257;
     let hdist = br.getbits(5)? + 1;
     let hclen = br.getbits(4)? + 4;
@@ -540,13 +544,11 @@ fn build_dynamic_tables(
 
     let mut ll = HuffmanTable::new();
     ll.build_from_lengths(litlen_lengths)?;
-    *litlen = Some(ll);
 
     let mut d = HuffmanTable::new();
     d.build_from_lengths(dist_lengths)?;
-    *dist = Some(d);
 
-    Ok(())
+    Ok((ll, d))
 }
 
 /// Adler-32 checksum (RFC 1950).
@@ -876,5 +878,53 @@ mod tests {
             zlib_decompress(&stream, 0),
             Err(ImageError::Truncated)
         ));
+    }
+
+    /// A raw-DEFLATE stream (Python zlib, wbits=-15, Z_HUFFMAN_ONLY, memLevel=1) over English
+    /// text that zlib emits as several dynamic blocks followed by a final fixed block. Regression
+    /// test for BUG 1: a fixed block after a dynamic block must not reuse the stale dynamic tables.
+    #[test]
+    fn fixed_block_after_dynamic_block() {
+        let data = include_bytes!("../../../tests/fixtures/png/huff_then_fixed.df");
+        let text = b"The quick brown fox jumps over the lazy dog. ".repeat(12);
+        assert_eq!(inflate(data, 0).as_deref(), Ok(&text[..]));
+    }
+
+    /// A non-final fixed block (literals + EOB, ending mid-byte) followed by a final stored block.
+    /// Regression test for BUG 2: a stored block after a Huffman block must read LEN/NLEN from the
+    /// true byte boundary, not from mid-buffered-bits.
+    #[test]
+    fn stored_block_after_fixed_block() {
+        let literals = b"hello";
+        let payload = b"stored tail";
+
+        let mut w = BitWriter::new();
+        // Non-final fixed block: BFINAL=0, BTYPE=01 fixed, literals + EOB.
+        // Total bits = 3 (header) + 8*5 (literals) + 7 (EOB) = 50 bits -> ends mid-byte.
+        w.bits(0, 1); // BFINAL = 0
+        w.bits(1, 2); // BTYPE = 01 fixed
+        for &b in literals {
+            let (c, l) = fixed_lit(u16::from(b));
+            w.code(c, l);
+        }
+        let (c, l) = fixed_lit(256); // end of block
+        w.code(c, l);
+
+        // Final stored block starts immediately at the fixed block's last bit (bit 50):
+        // BFINAL=1, BTYPE=00 stored (3 bits), then pad to the byte boundary.
+        w.bits(1, 1); // BFINAL = 1
+        w.bits(0, 2); // BTYPE = 00 stored
+                      // 5 bits buffered after the header; 3 pad bits reach the byte boundary.
+        w.bits(0, 3);
+
+        let n = payload.len() as u16;
+        w.extend_with(&n.to_le_bytes());
+        w.extend_with(&(!n).to_le_bytes());
+        w.extend_with(payload);
+
+        let deflate = w.finish();
+        let expect: Vec<u8> = literals.iter().chain(payload.iter()).copied().collect();
+        let stream = zlib_frame(&deflate, &expect);
+        assert_eq!(zlib_decompress(&stream, 0).as_deref(), Ok(&expect[..]));
     }
 }
