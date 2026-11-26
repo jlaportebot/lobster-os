@@ -47,7 +47,7 @@ fn scan_dir(
     // LFN entries may span cluster boundaries, so carry the pending chunks
     // across clusters and only decode them when the short entry follows.
     let mut lfn_chunks: Vec<DirEntryView> = Vec::new();
-    'scan: for cluster in chain {
+    for cluster in chain {
         let sector = geo.cluster_sector(cluster);
         let dev_lba = start_lba + sector * geo.dev_blocks_per_sector() as u64;
         let mut buf = vec![0u8; geo.cluster_bytes()];
@@ -70,8 +70,12 @@ fn scan_dir(
             let off = idx * DIR_ENTRY_SIZE;
             let raw = &buf[off..off + DIR_ENTRY_SIZE];
             if raw[0] == 0x00 {
-                // End of directory.
-                break 'scan;
+                // End of this cluster's entries; a packed directory has no
+                // entries after a 0x00 byte, but a directory that grew past a
+                // cluster boundary may still have entries in the next cluster,
+                // so keep scanning the chain instead of stopping here.
+                lfn_chunks.clear();
+                break;
             }
             let entry = parse_entry(raw).expect("parse");
             if entry.is_deleted() {

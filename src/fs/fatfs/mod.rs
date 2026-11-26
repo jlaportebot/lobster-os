@@ -319,4 +319,69 @@ mod tests {
             assert_eq!(vol.stat("/tiny.bin"), Err(FatError::NotFound));
         }
     }
+
+    #[test]
+    fn tmp_debug_read_root_real_image() {
+        use std::{fs::OpenOptions, os::unix::fs::FileExt};
+        let mut f = OpenOptions::new()
+            .read(true)
+            .open("/mnt/data/hermes/cache/scratch/h10-hidden-fx/ro_s1.img")
+            .unwrap();
+        let mut img = vec![0u8; 64 * 1024 * 1024];
+        f.read_exact_at(&mut img, 0).unwrap();
+        let disk = RamDisk(core::cell::RefCell::new(img));
+        let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+        let entries = vol.read_dir("/").expect("read_dir");
+        eprintln!("READ_DIR_ROOT COUNT={}", entries.len());
+        for e in &entries {
+            eprintln!("  {:?}", e.name);
+        }
+        let many = vol.read_dir("/many").expect("read_dir many");
+        eprintln!("READ_DIR_MANY COUNT={}", many.len());
+        for path in [
+            "/zero.bin",
+            "/one.bin",
+            "/README.TXT",
+            "/hello world.txt",
+            "/mixed.Case.Name.tar.gz",
+            "/A very long file name that needs several LFN entries.markdown",
+        ] {
+            match vol.stat(path) {
+                Ok(st) => {
+                    eprintln!("STAT {path}: size={} is_dir={}", st.size, st.is_dir);
+                    match vol.read_file(path) {
+                        Ok(d) => eprintln!("  READ OK len={}", d.len()),
+                        Err(err) => eprintln!("  READ ERR {err:?}"),
+                    }
+                }
+                Err(err) => eprintln!("STAT ERR {path}: {err:?}"),
+            }
+        }
+        eprintln!("DEBUG DONE");
+    }
+
+    #[test]
+    fn tmp_debug_write_long_then_remount_remove() {
+        let image = crate::fs::fatfs::tests_support::formatted_image();
+        let disk = RamDisk(core::cell::RefCell::new(image));
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+            vol.create_dir("/longdir").expect("mkdir");
+            vol.write_file("/longdir/file with spaces.bin", b"hello world")
+                .expect("write");
+            vol.flush().expect("flush");
+        }
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("remount");
+            match vol.stat("/longdir/file with spaces.bin") {
+                Ok(st) => eprintln!("STAT OK size={} is_dir={}", st.size, st.is_dir),
+                Err(err) => eprintln!("STAT ERR {err:?}"),
+            }
+            match vol.remove("/longdir/file with spaces.bin") {
+                Ok(()) => eprintln!("REMOVE OK"),
+                Err(err) => eprintln!("REMOVE ERR {err:?}"),
+            }
+        }
+        eprintln!("DEBUG2 DONE");
+    }
 }
