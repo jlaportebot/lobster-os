@@ -121,6 +121,9 @@ impl<'a> Iterator for ChunkIter<'a> {
         if self.pos + len > self.data.len() {
             return Some(Err(ImageError::Truncated));
         }
+        if self.pos + 4 > self.data.len() {
+            return Some(Err(ImageError::Truncated));
+        }
         let typ = [
             self.data[self.pos],
             self.data[self.pos + 1],
