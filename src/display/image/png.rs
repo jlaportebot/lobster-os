@@ -468,12 +468,10 @@ fn extract_samples(row: &[u8], i: usize, spp: usize, depth: u8) -> [u16; 4] {
         let byte_idx = pixel_start + sample_bit_start / 8;
         let bit_idx = sample_bit_start % 8;
         if depth <= 8 {
-            if depth == 8 && bit_idx == 0 {
-                buf[s] = u16::from(row.get(byte_idx).copied().unwrap_or(0));
-            } else if let (Some(&b1), Some(&b2)) = (row.get(byte_idx), row.get(byte_idx + 1)) {
-                let word = (u16::from(b1) << 8) | u16::from(b2);
-                buf[s] = (word >> (16 - bit_idx - depth as usize)) & ((1u16 << depth) - 1);
-            }
+            let b1 = row.get(byte_idx).copied().unwrap_or(0);
+            let b2 = row.get(byte_idx + 1).copied().unwrap_or(0);
+            let word = (u16::from(b1) << 8) | u16::from(b2);
+            buf[s] = (word >> (16 - bit_idx - depth as usize)) & ((1u16 << depth) - 1);
         } else if let (Some(&b1), Some(&b2)) = (row.get(byte_idx), row.get(byte_idx + 1)) {
             // 16-bit: two bytes per sample, big-endian.
             buf[s] = u16::from_be_bytes([b1, b2]);
