@@ -200,78 +200,13 @@ impl HuffTable {
     /// Builds a table from bit counts `bits[1..16]` and the matching symbols,
     /// exactly as JPEG defines Huffman tables (ITU-T81 Figure C.2/C.3).
     fn build(bits: &[u8; 17], vals: &[u8]) -> Result<Self, ImageError> {
-        // huffsize[k] = the code length of the k-th symbol, in symbol order.
-        let mut huffsize = [0u8; 257];
-        let mut total = 0usize;
-        for length in 1..=16 {
-            let count = bits[length] as usize;
-            if count > 256 - total {
-                return Err(ImageError::Corrupt("Huffman table has too many codes"));
-            }
-            for _ in 0..count {
-                huffsize[total] = length as u8;
-                total += 1;
-            }
-        }
+        let (huffsize, total) = count_lengths(bits)?;
         if total == 0 {
             return Err(ImageError::Corrupt("Huffman table is empty"));
         }
-        huffsize[total] = 0;
-
-        // huffcode[k] = the canonical code of the k-th symbol.
-        let mut huffcode = [0u32; 257];
-        let mut code = 0u32;
-        let mut length = huffsize[0];
-        let mut i = 0;
-        while i < total {
-            while i < total && huffsize[i] == length {
-                huffcode[i] = code;
-                code += 1;
-                i += 1;
-            }
-            code <<= 1;
-            length += 1;
-        }
-
-        // Per-length first/last code and value offset.
-        let mut min = [-1i32; 17];
-        let mut max = [-1i32; 17];
-        let mut valptr = [0i16; 17];
-        let mut vals_arr = [0u8; 256];
-        i = 0;
-        for length in 1..=16 {
-            let count = bits[length] as usize;
-            if count == 0 {
-                continue;
-            }
-            min[length] = huffcode[i] as i32;
-            max[length] = huffcode[i + count - 1] as i32;
-            valptr[length] = i as i16;
-            for _v in 0..count {
-                vals_arr[i] = vals[i];
-                i += 1;
-            }
-        }
-
-        // Fill the fast table for every code of FAST_BITS or fewer bits.
-        let mut look = [FAST_INVALID; FAST_SIZE];
-        i = 0;
-        for length in 1..=(FAST_BITS as usize) {
-            let count = bits[length] as usize;
-            if count == 0 {
-                continue;
-            }
-            let align = FAST_BITS - length as u32;
-            for _ in 0..count {
-                let entry = ((length as u16) << 8) | vals_arr[i] as u16;
-                let start = (huffcode[i] as usize) << align;
-                for slot in start..start + (1usize << align) {
-                    look[slot] = entry;
-                }
-                i += 1;
-            }
-        }
-
+        let huffcode = assign_canonical_codes(&huffsize, total);
+        let (min, max, valptr, vals_arr) = build_per_length_tables(bits, &huffcode, vals);
+        let look = build_fast_lookup(bits, &huffcode, &vals_arr);
         Ok(Self {
             look,
             min,
@@ -311,9 +246,97 @@ impl HuffTable {
     }
 }
 
-// ----------------------------------------------------------------------------
+/// Counts symbols per code length from `bits[1..16]`, filling `huffsize`.
+fn count_lengths(bits: &[u8; 17]) -> Result<([u8; 257], usize), ImageError> {
+    let mut huffsize = [0u8; 257];
+    let mut total = 0usize;
+    for length in 1..=16 {
+        let count = bits[length] as usize;
+        if count > 256 - total {
+            return Err(ImageError::Corrupt("Huffman table has too many codes"));
+        }
+        for _ in 0..count {
+            huffsize[total] = length as u8;
+            total += 1;
+        }
+    }
+    Ok((huffsize, total))
+}
+
+/// Assigns canonical Huffman codes to each symbol in symbol order.
+fn assign_canonical_codes(huffsize: &[u8; 257], total: usize) -> [u32; 257] {
+    let mut huffcode = [0u32; 257];
+    let mut code = 0u32;
+    let mut length = huffsize[0];
+    let mut i = 0;
+    while i < total {
+        while i < total && huffsize[i] == length {
+            huffcode[i] = code;
+            code += 1;
+            i += 1;
+        }
+        code <<= 1;
+        length += 1;
+    }
+    huffcode
+}
+
+/// Builds per-length min/max/valptr tables and copies symbols into `vals_arr`.
+fn build_per_length_tables(
+    bits: &[u8; 17],
+    huffcode: &[u32; 257],
+    vals: &[u8],
+) -> ([i32; 17], [i32; 17], [i16; 17], [u8; 256]) {
+    let mut min = [-1i32; 17];
+    let mut max = [-1i32; 17];
+    let mut valptr = [0i16; 17];
+    let mut vals_arr = [0u8; 256];
+    let mut i = 0;
+    for length in 1..=16 {
+        let count = bits[length] as usize;
+        if count == 0 {
+            continue;
+        }
+        min[length] = huffcode[i] as i32;
+        max[length] = huffcode[i + count - 1] as i32;
+        valptr[length] = i as i16;
+        for _v in 0..count {
+            vals_arr[i] = vals[i];
+            i += 1;
+        }
+    }
+    (min, max, valptr, vals_arr)
+}
+
+/// Fills the fast lookup table for codes of `FAST_BITS` or fewer bits.
+fn build_fast_lookup(
+    bits: &[u8; 17],
+    huffcode: &[u32; 257],
+    vals_arr: &[u8; 256],
+) -> [u16; FAST_SIZE] {
+    let mut look = [FAST_INVALID; FAST_SIZE];
+    let mut i = 0;
+    for length in 1..=(FAST_BITS as usize) {
+        let count = bits[length] as usize;
+        if count == 0 {
+            continue;
+        }
+        let align = FAST_BITS - length as u32;
+        for _ in 0..count {
+            let entry = ((length as u16) << 8) | vals_arr[i] as u16;
+            let start = (huffcode[i] as usize) << align;
+            for slot in start..start + (1usize << align) {
+                look[slot] = entry;
+            }
+            i += 1;
+        }
+    }
+    look
+}
+
+// ---------------------------------------------------------------------------
 // Bit reader
-// ----------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
 
 /// MSB-first bit reader over JPEG entropy-coded data.
 ///
@@ -825,53 +848,14 @@ impl<'a> Decoder<'a> {
 
     fn parse_sof(&mut self, _marker: u8) -> Result<Frame, ImageError> {
         let (payload, _) = self.read_payload()?;
-        if payload.len() < 6 {
-            return Err(ImageError::Corrupt("short SOF segment"));
-        }
-        if payload[0] != 8 {
-            return Err(ImageError::Unsupported("only 8-bit precision is supported"));
-        }
-        let height = usize::from(u16::from_be_bytes([payload[1], payload[2]]));
-        let width = usize::from(u16::from_be_bytes([payload[3], payload[4]]));
-        let nf = payload[5] as usize;
-        if nf == 0 || nf > 3 {
-            return Err(ImageError::Unsupported("component count unsupported"));
-        }
+        let (width, height, nf) = read_frame_header(&payload)?;
         if payload.len() != 6 + 3 * nf {
             return Err(ImageError::Corrupt("SOF length does not match Nf"));
         }
-        // Validate dimensions before anything is sized from the header.
         if check_dimensions(width as u32, height as u32).is_err() {
             return Err(ImageError::TooLarge);
         }
-        let mut comps = [CompInfo {
-            id: 0,
-            h: 0,
-            v: 0,
-            tq: 0,
-            pred: 0,
-        }; 3];
-        let mut hmax = 1u8;
-        let mut vmax = 1u8;
-        for (ci, comp) in comps.iter_mut().enumerate().take(nf) {
-            let base = 6 + 3 * ci;
-            let id = payload[base];
-            let h = payload[base + 1] >> 4;
-            let v = payload[base + 1] & 0x0F;
-            let tq = (payload[base + 2] & 0x0F) as usize;
-            if h == 0 || h > 2 || v == 0 || v > 2 {
-                return Err(ImageError::Unsupported("sampling factor greater than 2"));
-            }
-            if tq >= 4 {
-                return Err(ImageError::Corrupt("bad quantisation table id"));
-            }
-            hmax = hmax.max(h);
-            vmax = vmax.max(v);
-            comp.id = id;
-            comp.h = h;
-            comp.v = v;
-            comp.tq = tq;
-        }
+        let (comps, hmax, vmax) = read_component_specs(&payload, nf)?;
         Ok(Frame {
             comps,
             nf,
@@ -918,32 +902,14 @@ impl<'a> Decoder<'a> {
             ));
         }
         for (si, sc) in self.scan_comps.iter_mut().enumerate().take(ns) {
+            let cidx = read_scan_component(&payload, si, frame)?;
             let base = 1 + 2 * si;
-            let id = payload[base];
             let tdta = payload[base + 1];
-            let dc_tbl = (tdta >> 4) as usize;
-            let ac_tbl = (tdta & 0x0F) as usize;
-            if dc_tbl >= 4 || ac_tbl >= 4 {
-                return Err(ImageError::Corrupt("Huffman table id out of range"));
-            }
-            let cidx = frame.comps[..frame.nf]
-                .iter()
-                .position(|c| c.id == id)
-                .ok_or(ImageError::Corrupt("scan component not in frame"))?;
             sc.cidx = cidx;
-            sc.dc_tbl = dc_tbl;
-            sc.ac_tbl = ac_tbl;
+            sc.dc_tbl = (tdta >> 4) as usize;
+            sc.ac_tbl = (tdta & 0x0F) as usize;
         }
-        // Baseline sequential: spectral selection Ss=0, Se=63, and no
-        // successive approximation (Ah=Al=0).
-        if payload[payload.len() - 3] != 0
-            || payload[payload.len() - 2] != 63
-            || payload[payload.len() - 1] != 0
-        {
-            return Err(ImageError::Unsupported(
-                "spectral selection is not baseline",
-            ));
-        }
+        validate_spectral_selection(&payload)?;
         self.ns = ns;
         Ok(())
     }
@@ -1038,70 +1004,10 @@ impl<'a> Decoder<'a> {
 
         for my in 0..mcu_rows {
             for mx in 0..mcu_cols {
-                if interval > 0 && mcu_index > 0 && mcu_index % interval as usize == 0 {
-                    if !read_restart(br, interval)? {
-                        // The scan ended early: fewer MCUs than the grid needs.
-                        if mx > 0 || my > 0 {
-                            return Err(ImageError::Truncated);
-                        }
-                        // Before the very first MCU there is nothing to decode
-                        // yet, but an unexpected marker still means corruption.
-                        return Err(ImageError::Truncated);
-                    }
-                    preds = [0i32; 3];
-                }
-                for si in 0..self.ns {
-                    let sc = &self.scan_comps[si];
-                    let comp = &frame.comps[sc.cidx];
-                    let q = self.dqt[comp.tq]
-                        .as_ref()
-                        .ok_or(ImageError::Corrupt("quantisation table missing"))?;
-                    let dc_tbl = self.dc_huff[sc.dc_tbl]
-                        .as_ref()
-                        .ok_or(ImageError::Corrupt("DC Huffman table missing"))?;
-                    let ac_tbl = self.ac_huff[sc.ac_tbl]
-                        .as_ref()
-                        .ok_or(ImageError::Corrupt("AC Huffman table missing"))?;
-                    let plane = &mut planes[sc.cidx];
-                    for by in 0..usize::from(comp.v) {
-                        for bx in 0..usize::from(comp.h) {
-                            match decode_block(
-                                br,
-                                dc_tbl,
-                                ac_tbl,
-                                q,
-                                &mut coef,
-                                &mut preds[sc.cidx],
-                            ) {
-                                Ok(()) => {}
-                                // The bit reader hit a marker mid-stream (refill read
-                                // past the end of this MCU's entropy data into the next
-                                // restart marker). If it is a restart marker, read it,
-                                // reset predictors, and retry the block.
-                                Err(ImageError::Truncated) if br.stopped => {
-                                    if read_restart(br, interval)? {
-                                        preds = [0i32; 3];
-                                        decode_block(
-                                            br,
-                                            dc_tbl,
-                                            ac_tbl,
-                                            q,
-                                            &mut coef,
-                                            &mut preds[sc.cidx],
-                                        )?;
-                                    } else {
-                                        return Err(ImageError::Truncated);
-                                    }
-                                }
-                                Err(e) => return Err(e),
-                            }
-                            idct_block(&coef, &mut block);
-                            let px = mx * usize::from(comp.h) * 8 + bx * 8;
-                            let py = my * usize::from(comp.v) * 8 + by * 8;
-                            write_block(plane, px, py, &block)?;
-                        }
-                    }
-                }
+                handle_restart_interval(br, interval, mcu_index, &mut preds)?;
+                decode_mcu(
+                    self, frame, planes, br, interval, &mut preds, &mut coef, &mut block, mx, my,
+                )?;
                 mcu_index += 1;
             }
         }
@@ -1114,55 +1020,7 @@ impl<'a> Decoder<'a> {
     fn assemble(&self, frame: &Frame, planes: Vec<Plane>) -> Image {
         let mut pixels = vec![0u32; frame.width * frame.height];
         for y in 0..frame.height {
-            let row_base = y * frame.width;
-            for x in 0..frame.width {
-                let idx = row_base + x;
-                pixels[idx] = if frame.nf == 1 {
-                    let c = &frame.comps[0];
-                    let y8 = planes[0].at(
-                        Plane::sample_x(x, c.h, frame.hmax),
-                        Plane::sample_y(y, c.v, frame.vmax),
-                    );
-                    let g = u32::from(y8);
-                    (0xFF << 24) | (g << 16) | (g << 8) | g
-                } else if frame.rgb_direct {
-                    let r = &frame.comps[0];
-                    let g = &frame.comps[1];
-                    let b = &frame.comps[2];
-                    pack_rgb(
-                        planes[0].at(
-                            Plane::sample_x(x, r.h, frame.hmax),
-                            Plane::sample_y(y, r.v, frame.vmax),
-                        ),
-                        planes[1].at(
-                            Plane::sample_x(x, g.h, frame.hmax),
-                            Plane::sample_y(y, g.v, frame.vmax),
-                        ),
-                        planes[2].at(
-                            Plane::sample_x(x, b.h, frame.hmax),
-                            Plane::sample_y(y, b.v, frame.vmax),
-                        ),
-                    )
-                } else {
-                    let yc = &frame.comps[0];
-                    let cb = &frame.comps[1];
-                    let cr = &frame.comps[2];
-                    ycbcr_to_rgb(
-                        planes[0].at(
-                            Plane::sample_x(x, yc.h, frame.hmax),
-                            Plane::sample_y(y, yc.v, frame.vmax),
-                        ),
-                        planes[1].at(
-                            Plane::sample_x(x, cb.h, frame.hmax),
-                            Plane::sample_y(y, cb.v, frame.vmax),
-                        ),
-                        planes[2].at(
-                            Plane::sample_x(x, cr.h, frame.hmax),
-                            Plane::sample_y(y, cr.v, frame.vmax),
-                        ),
-                    )
-                };
-            }
+            assemble_row(frame, &planes, y, &mut pixels);
         }
         Image {
             width: frame.width as u32,
@@ -1170,6 +1028,213 @@ impl<'a> Decoder<'a> {
             pixels,
         }
     }
+}
+
+/// Parses the fixed SOF header fields: precision, dimensions, component count.
+fn read_frame_header(payload: &[u8]) -> Result<(usize, usize, usize), ImageError> {
+    if payload.len() < 6 {
+        return Err(ImageError::Corrupt("short SOF segment"));
+    }
+    if payload[0] != 8 {
+        return Err(ImageError::Unsupported("only 8-bit precision is supported"));
+    }
+    let height = usize::from(u16::from_be_bytes([payload[1], payload[2]]));
+    let width = usize::from(u16::from_be_bytes([payload[3], payload[4]]));
+    let nf = payload[5] as usize;
+    if nf == 0 || nf > 3 {
+        return Err(ImageError::Unsupported("component count unsupported"));
+    }
+    Ok((width, height, nf))
+}
+
+/// Reads and validates each component's ID, sampling factors, and quant table id.
+fn read_component_specs(payload: &[u8], nf: usize) -> Result<([CompInfo; 3], u8, u8), ImageError> {
+    let mut comps = [CompInfo {
+        id: 0,
+        h: 0,
+        v: 0,
+        tq: 0,
+        pred: 0,
+    }; 3];
+    let mut hmax = 1u8;
+    let mut vmax = 1u8;
+    for (ci, comp) in comps.iter_mut().enumerate().take(nf) {
+        let base = 6 + 3 * ci;
+        let id = payload[base];
+        let h = payload[base + 1] >> 4;
+        let v = payload[base + 1] & 0x0F;
+        let tq = (payload[base + 2] & 0x0F) as usize;
+        if h == 0 || h > 2 || v == 0 || v > 2 {
+            return Err(ImageError::Unsupported("sampling factor greater than 2"));
+        }
+        if tq >= 4 {
+            return Err(ImageError::Corrupt("bad quantisation table id"));
+        }
+        hmax = hmax.max(h);
+        vmax = vmax.max(v);
+        comp.id = id;
+        comp.h = h;
+        comp.v = v;
+        comp.tq = tq;
+    }
+    Ok((comps, hmax, vmax))
+}
+
+/// Reads one scan component: finds its frame index and validates table IDs.
+fn read_scan_component(payload: &[u8], si: usize, frame: &Frame) -> Result<usize, ImageError> {
+    let base = 1 + 2 * si;
+    let id = payload[base];
+    let tdta = payload[base + 1];
+    let dc_tbl = (tdta >> 4) as usize;
+    let ac_tbl = (tdta & 0x0F) as usize;
+    if dc_tbl >= 4 || ac_tbl >= 4 {
+        return Err(ImageError::Corrupt("Huffman table id out of range"));
+    }
+    let cidx = frame.comps[..frame.nf]
+        .iter()
+        .position(|c| c.id == id)
+        .ok_or(ImageError::Corrupt("scan component not in frame"))?;
+    Ok(cidx)
+}
+
+/// Validates that the scan uses baseline spectral selection (Ss=0, Se=63, Ah=Al=0).
+fn validate_spectral_selection(payload: &[u8]) -> Result<(), ImageError> {
+    if payload[payload.len() - 3] != 0
+        || payload[payload.len() - 2] != 63
+        || payload[payload.len() - 1] != 0
+    {
+        return Err(ImageError::Unsupported(
+            "spectral selection is not baseline",
+        ));
+    }
+    Ok(())
+}
+
+/// Fills one row of the output pixel buffer.
+fn assemble_row(frame: &Frame, planes: &[Plane], y: usize, pixels: &mut [u32]) {
+    let row_base = y * frame.width;
+    for x in 0..frame.width {
+        let idx = row_base + x;
+        pixels[idx] = pixel_value(frame, planes, x, y);
+    }
+}
+
+/// Computes the `0xFFRRGGBB` pixel value at `(x, y)` from the decoded planes.
+fn pixel_value(frame: &Frame, planes: &[Plane], x: usize, y: usize) -> u32 {
+    if frame.nf == 1 {
+        let c = &frame.comps[0];
+        let y8 = planes[0].at(
+            Plane::sample_x(x, c.h, frame.hmax),
+            Plane::sample_y(y, c.v, frame.vmax),
+        );
+        let g = u32::from(y8);
+        return (0xFF << 24) | (g << 16) | (g << 8) | g;
+    }
+    if frame.rgb_direct {
+        let r = &frame.comps[0];
+        let g = &frame.comps[1];
+        let b = &frame.comps[2];
+        return pack_rgb(
+            planes[0].at(
+                Plane::sample_x(x, r.h, frame.hmax),
+                Plane::sample_y(y, r.v, frame.vmax),
+            ),
+            planes[1].at(
+                Plane::sample_x(x, g.h, frame.hmax),
+                Plane::sample_y(y, g.v, frame.vmax),
+            ),
+            planes[2].at(
+                Plane::sample_x(x, b.h, frame.hmax),
+                Plane::sample_y(y, b.v, frame.vmax),
+            ),
+        );
+    }
+    let yc = &frame.comps[0];
+    let cb = &frame.comps[1];
+    let cr = &frame.comps[2];
+    ycbcr_to_rgb(
+        planes[0].at(
+            Plane::sample_x(x, yc.h, frame.hmax),
+            Plane::sample_y(y, yc.v, frame.vmax),
+        ),
+        planes[1].at(
+            Plane::sample_x(x, cb.h, frame.hmax),
+            Plane::sample_y(y, cb.v, frame.vmax),
+        ),
+        planes[2].at(
+            Plane::sample_x(x, cr.h, frame.hmax),
+            Plane::sample_y(y, cr.v, frame.vmax),
+        ),
+    )
+}
+
+/// Reads a restart marker when `mcu_index` is on a restart boundary.
+fn handle_restart_interval(
+    br: &mut BitReader<'_>,
+    interval: u32,
+    mcu_index: usize,
+    preds: &mut [i32; 3],
+) -> Result<(), ImageError> {
+    if interval > 0 && mcu_index > 0 && mcu_index % interval as usize == 0 {
+        if !read_restart(br, interval)? {
+            return Err(ImageError::Truncated);
+        }
+        *preds = [0i32; 3];
+    }
+    Ok(())
+}
+
+/// Decodes one MCU: all components' blocks for this MCU position.
+fn decode_mcu(
+    dec: &Decoder<'_>,
+    frame: &Frame,
+    planes: &mut [Plane],
+    br: &mut BitReader<'_>,
+    interval: u32,
+    preds: &mut [i32; 3],
+    coef: &mut [i32; 64],
+    block: &mut [u8; 64],
+    mx: usize,
+    my: usize,
+) -> Result<(), ImageError> {
+    for si in 0..dec.ns {
+        let sc = &dec.scan_comps[si];
+        let comp = &frame.comps[sc.cidx];
+        let q = dec.dqt[comp.tq]
+            .as_ref()
+            .ok_or(ImageError::Corrupt("quantisation table missing"))?;
+        let dc_tbl = dec.dc_huff[sc.dc_tbl]
+            .as_ref()
+            .ok_or(ImageError::Corrupt("DC Huffman table missing"))?;
+        let ac_tbl = dec.ac_huff[sc.ac_tbl]
+            .as_ref()
+            .ok_or(ImageError::Corrupt("AC Huffman table missing"))?;
+        let plane = &mut planes[sc.cidx];
+        for by in 0..usize::from(comp.v) {
+            for bx in 0..usize::from(comp.h) {
+                match decode_block(br, dc_tbl, ac_tbl, q, coef, &mut preds[sc.cidx]) {
+                    Ok(()) => {}
+                    // The bit reader hit a marker mid-stream (refill read past
+                    // the end of this MCU's entropy data into the next restart
+                    // marker). Read it, reset predictors, and retry the block.
+                    Err(ImageError::Truncated) if br.stopped => {
+                        if read_restart(br, interval)? {
+                            *preds = [0i32; 3];
+                            decode_block(br, dc_tbl, ac_tbl, q, coef, &mut preds[sc.cidx])?;
+                        } else {
+                            return Err(ImageError::Truncated);
+                        }
+                    }
+                    Err(e) => return Err(e),
+                }
+                idct_block(coef, block);
+                let px = mx * usize::from(comp.h) * 8 + bx * 8;
+                let py = my * usize::from(comp.v) * 8 + by * 8;
+                write_block(plane, px, py, block)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Decodes one 8x8 block of coefficients, dequantising into `coef`.
@@ -1185,6 +1250,19 @@ fn decode_block(
     pred: &mut i32,
 ) -> Result<(), ImageError> {
     coef.fill(0);
+    decode_dc(br, dc_tbl, q, pred, coef)?;
+    decode_ac(br, ac_tbl, q, coef)?;
+    Ok(())
+}
+
+/// Decodes the DC coefficient of one block, updating the predictor `pred`.
+fn decode_dc(
+    br: &mut BitReader<'_>,
+    dc_tbl: &HuffTable,
+    q: &[u32; 64],
+    pred: &mut i32,
+    coef: &mut [i32; 64],
+) -> Result<(), ImageError> {
     let t = u32::from(dc_tbl.decode(br)?);
     if t > 15 {
         return Err(ImageError::Corrupt("DC category out of range"));
@@ -1196,6 +1274,16 @@ fn decode_block(
     };
     *pred = pred.saturating_add(diff);
     coef[0] = (*pred).saturating_mul(i32::try_from(q[0]).unwrap_or(i32::MAX));
+    Ok(())
+}
+
+/// Decodes the AC coefficients of one block into `coef`, starting at index 1.
+fn decode_ac(
+    br: &mut BitReader<'_>,
+    ac_tbl: &HuffTable,
+    q: &[u32; 64],
+    coef: &mut [i32; 64],
+) -> Result<(), ImageError> {
     let mut k = 1usize;
     while k < 64 {
         let rs = u32::from(ac_tbl.decode(br)?);
