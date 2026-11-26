@@ -22,15 +22,6 @@ const ZIGZAG: [usize; 64] = [
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 
-/// Fast Huffman lookup table width, in bits.
-const FAST_BITS: u32 = 9;
-
-/// Size of the fast lookup table (`1 << FAST_BITS`).
-const FAST_SIZE: usize = 1 << FAST_BITS;
-
-/// Sentinel value in a fast lookup table: no code of at most [`FAST_BITS`] bits.
-const FAST_INVALID: u16 = 0xFFFF;
-
 /// 1-D IDCT basis matrix `A[n][k] = C(k) * cos((2n+1)k*pi/16)`,
 /// with `C(0) = 1/sqrt(2)`. Stored as `f32` so the separable two-pass IDCT
 /// keeps full intermediate precision (no per-pass rounding loss).
@@ -186,10 +177,8 @@ pub fn decode(data: &[u8]) -> Result<Image, ImageError> {
 // Huffman decoding
 // ----------------------------------------------------------------------------
 
-/// A derived Huffman table: a fast lookup for codes up to [`FAST_BITS`] bits
-/// plus a canonical (min/max/valptr) path for longer codes.
+/// A derived Huffman table: canonical (min/max/valptr) path for all codes.
 struct HuffTable {
-    look: [u16; FAST_SIZE],
     min: [i32; 17],
     max: [i32; 17],
     valptr: [i16; 17],
@@ -206,9 +195,7 @@ impl HuffTable {
         }
         let huffcode = assign_canonical_codes(&huffsize, total);
         let (min, max, valptr, vals_arr) = build_per_length_tables(bits, &huffcode, vals);
-        let look = build_fast_lookup(bits, &huffcode, &vals_arr);
         Ok(Self {
-            look,
             min,
             max,
             valptr,
@@ -218,22 +205,9 @@ impl HuffTable {
 
     /// Decodes one symbol, advancing the bit reader past its code.
     fn decode(&self, br: &mut BitReader) -> Result<u16, ImageError> {
-        // Fast path: codes of FAST_BITS or fewer bits via a 9-bit lookup table.
-        // `peek` does not consume bits, so on a hit we drop exactly the code
-        // length reported by the table entry.
-        let entry = self.look[br.peek(FAST_BITS) as usize];
-        if entry != FAST_INVALID {
-            br.drop(u32::from(entry >> 8));
-            return Ok(entry & 0xFF);
-        }
-        // Slow path: codes longer than FAST_BITS bits. Accumulate the full
-        // code bit by bit; lengths <= FAST_BITS were already ruled out above.
         let mut code = 0u32;
         for length in 1..=16usize {
             code = (code << 1) | u32::from(br.get_bit()?);
-            if length <= FAST_BITS as usize {
-                continue;
-            }
             if self.max[length] >= 0
                 && code >= self.min[length] as u32
                 && code <= self.max[length] as u32
@@ -306,32 +280,6 @@ fn build_per_length_tables(
         }
     }
     (min, max, valptr, vals_arr)
-}
-
-/// Fills the fast lookup table for codes of `FAST_BITS` or fewer bits.
-fn build_fast_lookup(
-    bits: &[u8; 17],
-    huffcode: &[u32; 257],
-    vals_arr: &[u8; 256],
-) -> [u16; FAST_SIZE] {
-    let mut look = [FAST_INVALID; FAST_SIZE];
-    let mut i = 0;
-    for length in 1..=(FAST_BITS as usize) {
-        let count = bits[length] as usize;
-        if count == 0 {
-            continue;
-        }
-        let align = FAST_BITS - length as u32;
-        for _ in 0..count {
-            let entry = ((length as u16) << 8) | vals_arr[i] as u16;
-            let start = (huffcode[i] as usize) << align;
-            for slot in start..start + (1usize << align) {
-                look[slot] = entry;
-            }
-            i += 1;
-        }
-    }
-    look
 }
 
 // ---------------------------------------------------------------------------
@@ -1550,7 +1498,7 @@ mod tests {
         bits[1] = 1; // one symbol with a 1-bit code
         let vals = [5u8];
         let tbl = HuffTable::build(&bits, &vals).expect("build table");
-        let mut br = BitReader::new(&[0xFFu8]);
+        let mut br = BitReader::new(&[0x00u8]); // first bit is 0, matches canonical code
         assert_eq!(tbl.decode(&mut br).expect("decode symbol"), 5);
     }
 
