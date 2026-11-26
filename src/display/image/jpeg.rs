@@ -1122,33 +1122,48 @@ fn assemble_row(frame: &Frame, planes: &[Plane], y: usize, pixels: &mut [u32]) {
 /// Computes the `0xFFRRGGBB` pixel value at `(x, y)` from the decoded planes.
 fn pixel_value(frame: &Frame, planes: &[Plane], x: usize, y: usize) -> u32 {
     if frame.nf == 1 {
-        let c = &frame.comps[0];
-        let y8 = planes[0].at(
-            Plane::sample_x(x, c.h, frame.hmax),
-            Plane::sample_y(y, c.v, frame.vmax),
-        );
-        let g = u32::from(y8);
-        return (0xFF << 24) | (g << 16) | (g << 8) | g;
+        return pixel_grey(frame, planes, x, y);
     }
     if frame.rgb_direct {
-        let r = &frame.comps[0];
-        let g = &frame.comps[1];
-        let b = &frame.comps[2];
-        return pack_rgb(
-            planes[0].at(
-                Plane::sample_x(x, r.h, frame.hmax),
-                Plane::sample_y(y, r.v, frame.vmax),
-            ),
-            planes[1].at(
-                Plane::sample_x(x, g.h, frame.hmax),
-                Plane::sample_y(y, g.v, frame.vmax),
-            ),
-            planes[2].at(
-                Plane::sample_x(x, b.h, frame.hmax),
-                Plane::sample_y(y, b.v, frame.vmax),
-            ),
-        );
+        return pixel_rgb_direct(frame, planes, x, y);
     }
+    pixel_ycbcr(frame, planes, x, y)
+}
+
+/// Grey pixel: replicate the single component into R, G, B.
+fn pixel_grey(frame: &Frame, planes: &[Plane], x: usize, y: usize) -> u32 {
+    let c = &frame.comps[0];
+    let y8 = planes[0].at(
+        Plane::sample_x(x, c.h, frame.hmax),
+        Plane::sample_y(y, c.v, frame.vmax),
+    );
+    let g = u32::from(y8);
+    (0xFF << 24) | (g << 16) | (g << 8) | g
+}
+
+/// RGB-direct pixel: pack the three components directly.
+fn pixel_rgb_direct(frame: &Frame, planes: &[Plane], x: usize, y: usize) -> u32 {
+    let r = &frame.comps[0];
+    let g = &frame.comps[1];
+    let b = &frame.comps[2];
+    pack_rgb(
+        planes[0].at(
+            Plane::sample_x(x, r.h, frame.hmax),
+            Plane::sample_y(y, r.v, frame.vmax),
+        ),
+        planes[1].at(
+            Plane::sample_x(x, g.h, frame.hmax),
+            Plane::sample_y(y, g.v, frame.vmax),
+        ),
+        planes[2].at(
+            Plane::sample_x(x, b.h, frame.hmax),
+            Plane::sample_y(y, b.v, frame.vmax),
+        ),
+    )
+}
+
+/// YCbCr pixel: convert via the standard matrix.
+fn pixel_ycbcr(frame: &Frame, planes: &[Plane], x: usize, y: usize) -> u32 {
     let yc = &frame.comps[0];
     let cb = &frame.comps[1];
     let cr = &frame.comps[2];
@@ -1198,43 +1213,86 @@ fn decode_mcu(
     my: usize,
 ) -> Result<(), ImageError> {
     for si in 0..dec.ns {
-        let sc = &dec.scan_comps[si];
-        let comp = &frame.comps[sc.cidx];
-        let q = dec.dqt[comp.tq]
-            .as_ref()
-            .ok_or(ImageError::Corrupt("quantisation table missing"))?;
-        let dc_tbl = dec.dc_huff[sc.dc_tbl]
-            .as_ref()
-            .ok_or(ImageError::Corrupt("DC Huffman table missing"))?;
-        let ac_tbl = dec.ac_huff[sc.ac_tbl]
-            .as_ref()
-            .ok_or(ImageError::Corrupt("AC Huffman table missing"))?;
-        let plane = &mut planes[sc.cidx];
-        for by in 0..usize::from(comp.v) {
-            for bx in 0..usize::from(comp.h) {
-                match decode_block(br, dc_tbl, ac_tbl, q, coef, &mut preds[sc.cidx]) {
-                    Ok(()) => {}
-                    // The bit reader hit a marker mid-stream (refill read past
-                    // the end of this MCU's entropy data into the next restart
-                    // marker). Read it, reset predictors, and retry the block.
-                    Err(ImageError::Truncated) if br.stopped => {
-                        if read_restart(br, interval)? {
-                            *preds = [0i32; 3];
-                            decode_block(br, dc_tbl, ac_tbl, q, coef, &mut preds[sc.cidx])?;
-                        } else {
-                            return Err(ImageError::Truncated);
-                        }
-                    }
-                    Err(e) => return Err(e),
-                }
-                idct_block(coef, block);
-                let px = mx * usize::from(comp.h) * 8 + bx * 8;
-                let py = my * usize::from(comp.v) * 8 + by * 8;
-                write_block(plane, px, py, block)?;
-            }
+        decode_component_blocks(
+            dec, frame, planes, br, interval, si, preds, coef, block, mx, my,
+        )?;
+    }
+    Ok(())
+}
+
+/// Decodes all blocks for one scan component within one MCU position.
+fn decode_component_blocks(
+    dec: &Decoder<'_>,
+    frame: &Frame,
+    planes: &mut [Plane],
+    br: &mut BitReader<'_>,
+    interval: u32,
+    si: usize,
+    preds: &mut [i32; 3],
+    coef: &mut [i32; 64],
+    block: &mut [u8; 64],
+    mx: usize,
+    my: usize,
+) -> Result<(), ImageError> {
+    let sc = &dec.scan_comps[si];
+    let comp = &frame.comps[sc.cidx];
+    let (q, dc_tbl, ac_tbl) = component_tables(dec, frame, sc)?;
+    let plane = &mut planes[sc.cidx];
+    for by in 0..usize::from(comp.v) {
+        for bx in 0..usize::from(comp.h) {
+            decode_block_with_restart(br, dc_tbl, ac_tbl, q, coef, preds, sc.cidx, interval)?;
+            idct_block(coef, block);
+            let px = mx * usize::from(comp.h) * 8 + bx * 8;
+            let py = my * usize::from(comp.v) * 8 + by * 8;
+            write_block(plane, px, py, block)?;
         }
     }
     Ok(())
+}
+
+/// Decodes one block; if `refill` hits a restart marker mid-stream, reads it,
+/// resets predictors, and retries.
+fn decode_block_with_restart(
+    br: &mut BitReader<'_>,
+    dc_tbl: &HuffTable,
+    ac_tbl: &HuffTable,
+    q: &[u32; 64],
+    coef: &mut [i32; 64],
+    preds: &mut [i32; 3],
+    ci: usize,
+    interval: u32,
+) -> Result<(), ImageError> {
+    match decode_block(br, dc_tbl, ac_tbl, q, coef, &mut preds[ci]) {
+        Ok(()) => Ok(()),
+        Err(ImageError::Truncated) if br.stopped => {
+            if read_restart(br, interval)? {
+                *preds = [0i32; 3];
+                decode_block(br, dc_tbl, ac_tbl, q, coef, &mut preds[ci])
+            } else {
+                Err(ImageError::Truncated)
+            }
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Fetches the quantisation and Huffman tables for one scan component.
+fn component_tables<'a>(
+    dec: &'a Decoder<'a>,
+    frame: &Frame,
+    sc: &ScanComp,
+) -> Result<(&'a [u32; 64], &'a HuffTable, &'a HuffTable), ImageError> {
+    let comp = &frame.comps[sc.cidx];
+    let q = dec.dqt[comp.tq]
+        .as_ref()
+        .ok_or(ImageError::Corrupt("quantisation table missing"))?;
+    let dc_tbl = dec.dc_huff[sc.dc_tbl]
+        .as_ref()
+        .ok_or(ImageError::Corrupt("DC Huffman table missing"))?;
+    let ac_tbl = dec.ac_huff[sc.ac_tbl]
+        .as_ref()
+        .ok_or(ImageError::Corrupt("AC Huffman table missing"))?;
+    Ok((q, dc_tbl, ac_tbl))
 }
 
 /// Decodes one 8x8 block of coefficients, dequantising into `coef`.
