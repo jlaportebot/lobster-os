@@ -54,3 +54,5 @@ jobs:
         with:
           name: kernel8.img
           path: target/aarch64-unknown-none/release/kernel8.img
+          # CI debug artifact: a week is plenty (was the 90-day default).
+          retention-days: 7
