@@ -69,6 +69,8 @@ jobs:
         with:
           name: pkg-repo
           path: ${{ env.OUT_DIR }}
+          # Small catalogue bundle; 14 days (was the 90-day default).
+          retention-days: 14
           if-no-files-found: error
 
       - name: Publish to the pkg-repo release
