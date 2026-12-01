@@ -6,6 +6,8 @@
 use alloc::vec;
 use alloc::vec::Vec;
 
+use super::FatError;
+
 /// Bytes in a formatted test volume (FAT32 needs >= 65525 clusters).
 pub(super) const FAT32_IMAGE_BYTES: usize = 34 * 1024 * 1024;
 
@@ -142,19 +144,35 @@ pub(super) fn formatted_image() -> Vec<u8> {
 }
 
 /// Load a sparse committed fixture (header + chunk list) into a full image.
-pub(super) fn expand_fixture(fixture: &[u8]) -> Vec<u8> {
+pub(super) fn expand_fixture(fixture: &[u8]) -> Result<Vec<u8>, FatError> {
     assert_eq!(&fixture[..7], FIXTURE_MAGIC, "fixture magic");
-    let total = usize::try_from(u64::from_le_bytes(fixture[8..16].try_into().expect("size")))
-        .expect("fits in usize");
-    let chunk = u32::from_le_bytes(fixture[16..20].try_into().expect("chunk")) as usize;
-    let count = u32::from_le_bytes(fixture[20..24].try_into().expect("count")) as usize;
+    let total = usize::try_from(u64::from_le_bytes(
+        fixture[8..16]
+            .try_into()
+            .map_err(|_| FatError::Corrupt("fixture size"))?,
+    ))
+    .map_err(|_| FatError::Corrupt("fixture size"))?;
+    let chunk = u32::from_le_bytes(
+        fixture[16..20]
+            .try_into()
+            .map_err(|_| FatError::Corrupt("fixture chunk"))?,
+    ) as usize;
+    let count = u32::from_le_bytes(
+        fixture[20..24]
+            .try_into()
+            .map_err(|_| FatError::Corrupt("fixture count"))?,
+    ) as usize;
     let mut image = vec![0u8; total];
     let mut pos = FIXTURE_HEADER_LEN;
     for _ in 0..count {
-        let index = u32::from_le_bytes(fixture[pos..pos + 4].try_into().expect("index")) as usize;
+        let index = u32::from_le_bytes(
+            fixture[pos..pos + 4]
+                .try_into()
+                .map_err(|_| FatError::Corrupt("fixture index"))?,
+        ) as usize;
         image[index * chunk..(index + 1) * chunk]
             .copy_from_slice(&fixture[pos + 4..pos + 4 + chunk]);
         pos += 4 + chunk;
     }
-    image
+    Ok(image)
 }
