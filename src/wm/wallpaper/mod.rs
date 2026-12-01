@@ -14,6 +14,7 @@ use crate::display::fb::{device_info, get_info};
 use crate::display::graphics;
 use crate::display::image;
 use crate::fs::vfs;
+use crate::wm::scene::damage_all;
 use crate::wm::wallpaper::gradient::row_color as gradient_row_color;
 pub use crate::wm::wallpaper::scale::FitMode;
 use crate::wm::wallpaper::scale::{
@@ -218,6 +219,12 @@ pub fn set_picture(path: &str, mode: FitMode) -> Result<(), WallpaperError> {
 
     persist();
     paint_to_screen();
+    // Mark the full screen damaged so the scene composer (tick_scene →
+    // scene::compose) re-paints the wallpaper from cache into scene.back
+    // and presents it to the device framebuffer on the next tick.
+    // Without this, render_apps() writes directly to FRONT_BUF and can
+    // overwrite the pixels that paint_to_screen() just placed.
+    damage_all();
     Ok(())
 }
 
