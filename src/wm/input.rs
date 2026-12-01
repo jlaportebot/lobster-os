@@ -114,12 +114,20 @@ pub fn pump_events() {
         }
         match event {
             Some(HidEvent::KeyPress { scancode, extended }) => {
+                crate::println!(
+                    "[wm/input] pump_events: KeyPress scancode=0x{:02X}",
+                    scancode
+                );
                 handle_key_press(scancode, extended);
             }
             Some(HidEvent::KeyRelease {
                 scancode,
                 extended: _,
             }) => {
+                crate::println!(
+                    "[wm/input] pump_events: KeyRelease scancode=0x{:02X}",
+                    scancode
+                );
                 handle_key_release(scancode);
             }
             Some(HidEvent::MouseMove { dx, dy }) => {
