@@ -1,9 +1,16 @@
 //! Help window content: the list of topics and the static text blocks each
 //! topic shows.
 //!
-//! All text is static data. The "Apps" topic is the single exception: its
-//! entries are generated from the start menu [`APPS`] catalog at runtime so
-//! the list can never drift out of sync with the installed apps.
+//! Each topic's `blocks` is a list of block slices rendered in order. The
+//! topic title is drawn once by the window header, so topic content does
+//! not repeat it as a Heading block.
+//!
+//! All text is static data. The "Applications" topic is the single
+//! exception: its entries are generated from the start menu [`APPS`]
+//! catalog at runtime so the list can never drift out of sync with the
+//! installed apps.
+
+use alloc::boxed::Box;
 
 use crate::wm::shortcuts;
 use crate::wm::start_menu::APPS;
@@ -38,14 +45,23 @@ pub enum Block {
 }
 
 /// One help topic shown in the sidebar.
+///
+/// `blocks` is a list of block slices; the renderer iterates each slice in
+/// order. The total block count is the sum of every slice's length.
 #[derive(Clone, Copy, Debug)]
 pub struct Topic {
     pub title: &'static str,
-    pub blocks: &'static [Block],
+    pub blocks: &'static [&'static [Block]],
 }
 
-/// Keyboard shortcuts documented by the Help window. Every chord must match a
-/// combination [`shortcuts::lookup`] handles, so the documented keys can
+/// Total number of blocks across all of a topic's slices.
+#[must_use]
+pub fn block_count(topic: &Topic) -> usize {
+    topic.blocks.iter().map(|slice| slice.len()).sum()
+}
+
+/// Keyboard shortcuts documented by the Help window. Every chord must match
+/// a combination [`shortcuts::lookup`] handles, so the documented keys can
 /// never drift from what the window manager implements.
 pub const KEY_ROWS: &[Block] = &[
     Block::KeyRow {
@@ -200,9 +216,10 @@ fn app_description(name: &str) -> &'static str {
     }
 }
 
-/// Blocks for the Apps topic, generated from the start menu `APPS` catalog
-/// so the list can never drift out of sync with the installed apps. The
-/// returned slice is leaked once and lives for the rest of the session.
+/// Blocks for the Applications topic, generated from the start menu `APPS`
+/// catalog at runtime so the list can never drift out of sync with the
+/// installed apps. The returned slice is leaked once and lives for the
+/// rest of the session.
 pub fn app_blocks() -> &'static [Block] {
     // SAFETY: single UI thread; the cache is written once and only read
     // afterwards, and the leaked allocation lives for the session.
@@ -228,22 +245,11 @@ pub fn app_blocks() -> &'static [Block] {
     }
 }
 
-macro_rules! topic {
-    ($title:expr, $blocks:expr) => {
-        Topic {
-            title: $title,
-            blocks: $blocks,
-        }
-    };
-}
-
 static GETTING_STARTED_BLOCKS: &[Block] = &[
-    Block::Heading("Getting started"),
     Block::Paragraph(
         "LobsterOS is a bare-metal desktop operating system for the Raspberry \
          Pi 5, written in Rust. It boots straight to a graphical desktop \
-         with a wallpaper, a top panel (clock and task list) and overlapping \
-         windows you can move, resize and close.",
+         with a wallpaper, a top panel and overlapping windows.",
     ),
     Block::Paragraph(
         "The start menu (Super or the start button) lists every installed \
@@ -251,28 +257,21 @@ static GETTING_STARTED_BLOCKS: &[Block] = &[
          Enter to open it.",
     ),
     Block::Paragraph(
-        "Open Files from the start menu to browse your files. It opens your \
-         Home folder; the Desktop folder holds items shown on the desktop, \
-         and the sidebar gives quick access to Home, Desktop, Documents, \
-         Downloads, Disk (/sd), Shared (/share) and Trash.",
+        "Open Files to browse your files, or the Terminal to run shell \
+         commands such as `help`, `version`, `ps` or `reboot`.",
     ),
-    Block::Paragraph(
-        "Open the Terminal to run shell commands such as `help`, `version`, \
-         `ps` or `reboot`. This Help app itself is also available from the \
-         start menu as \"Help\".",
-    ),
+    Block::Paragraph("This Help app is also available from the start menu as \"Help\"."),
 ];
 
 static WINDOWS_BLOCKS: &[Block] = &[
-    Block::Heading("Windows and desktop"),
     Block::Paragraph(
-        "Drag a window's title bar to move it. Drag a border or corner to \
+        "Drag a window's title bar to move it, or a border or corner to \
          resize it. Click the close button, or press Alt+F4, to close the \
          focused window.",
     ),
     Block::Paragraph(
-        "The panel along the top shows the clock and a task list of open \
-         windows. Click a task to switch to that window.",
+        "The top panel shows the clock and a task list; click a task to \
+         switch to that window.",
     ),
     Block::Paragraph(
         "Hold Alt and press Tab to cycle the focus through open windows \
@@ -285,18 +284,21 @@ static WINDOWS_BLOCKS: &[Block] = &[
     ),
 ];
 
-static KEYBOARD_BLOCKS: &[Block] = &[
-    Block::Heading("Keyboard shortcuts"),
+static KEYBOARD_INTRO_BLOCKS: &[Block] = &[
     Block::Paragraph(
-        "The table below lists every window-manager shortcut documented in \
-        this guide. Each chord is checked against the window manager's own \
-        mapping, so the documented keys always match what the system does.",
+        "Hold Super and press the listed key to perform each window-manager \
+         action.",
     ),
+    Block::Paragraph(
+        "Each chord is checked against the window manager's own mapping, so \
+         the documented keys always match what the system does.",
+    ),
+    Block::Paragraph("Use Alt+Tab to cycle the focus through open windows."),
     Block::Bullet("Key rows are shown as they are pressed, e.g. \"Super+Up\"."),
+    Block::Paragraph("Release Alt to activate the selected window."),
 ];
 
 static FILES_BLOCKS: &[Block] = &[
-    Block::Heading("Files"),
     Block::Paragraph(
         "Files opens your Home folder. Use the sidebar to jump to Home, \
          Desktop, Documents, Downloads, Disk (/sd), Shared (/share) or \
@@ -321,37 +323,40 @@ static FILES_BLOCKS: &[Block] = &[
     ),
 ];
 
-static TERMINAL_BLOCKS: &[Block] = &[
-    Block::Heading("Terminal and shell"),
+static TERMINAL_INTRO_BLOCKS: &[Block] = &[
     Block::Paragraph(
         "Open the Terminal from the start menu to run shell commands. Type a \
-        command and press Enter to run it; press Ctrl+C to interrupt a \
-        running command.",
+         command and press Enter to run it; press Ctrl+C to interrupt a \
+         running command.",
     ),
-    Block::Paragraph("Run `help` (or `?`) to see the shell's own command list. The table "),
-    Block::Paragraph("below shows the most useful commands; each one is checked against "),
-    Block::Paragraph("the shell's dispatcher so this guide can never list a command that "),
-    Block::Paragraph("does not exist."),
+    Block::Paragraph("Run `help` (or `?`) to see the shell's own command list."),
+    Block::Paragraph(
+        "The table below lists useful commands; each one is checked against \
+         the shell's dispatcher so this guide never lists a command that \
+         does not exist.",
+    ),
+    Block::Paragraph("Command rows show the command name and a short description."),
 ];
 
 static SETTINGS_BLOCKS: &[Block] = &[
-    Block::Heading("Settings, display and themes"),
     Block::Paragraph(
-        "Open Settings from the start menu to change appearance, display, \
-        wallpaper, theme and user accounts.",
+        "Open Settings to change appearance, display, wallpaper, theme and \
+         user accounts.",
     ),
     Block::Paragraph(
-        "Appearance sets the text size and accent colour. Display picks the \
-        screen resolution. Wallpaper chooses the desktop background, and \
-        Theme switches between the dark and light themes.",
+        "Appearance sets text size and accent colour. Display picks the \
+         screen resolution.",
+    ),
+    Block::Paragraph(
+        "Wallpaper chooses the desktop background, and Theme switches \
+         between the dark and light themes.",
     ),
 ];
 
 static TROUBLESHOOTING_BLOCKS: &[Block] = &[
-    Block::Heading("Troubleshooting"),
     Block::Paragraph(
         "If the desktop feels slow, close unused windows and check the Task \
-        Manager (from the start menu) to see what is using the CPU.",
+        Manager to see what is using the CPU.",
     ),
     Block::Paragraph(
         "If an application is not responding, close its window with Alt+F4 \
@@ -364,7 +369,6 @@ static TROUBLESHOOTING_BLOCKS: &[Block] = &[
 ];
 
 static ABOUT_BLOCKS: &[Block] = &[
-    Block::Heading("About LobsterOS"),
     Block::Paragraph("LobsterOS v0.2.0 — a bare-metal Rust OS for the Raspberry Pi 5 (BCM2712)."),
     Block::Paragraph(
         "The kernel prints the version and target at boot, and the shell's \
@@ -373,6 +377,17 @@ static ABOUT_BLOCKS: &[Block] = &[
     Block::Paragraph("Source and issue tracker: github.com/jlaportebot/LobsterOS"),
 ];
 
+/// Leak an array of block-slice references as a `&'static [&'static [Block]]`,
+/// so a topic's `blocks` field points to memory that lives for the session.
+fn leak_slice<const N: usize>(slices: [&'static [Block]; N]) -> &'static [&'static [Block]] {
+    Box::leak(
+        slices
+            .into_iter()
+            .collect::<alloc::vec::Vec<_>>()
+            .into_boxed_slice(),
+    )
+}
+
 /// Empty topic used when nothing is selected (defensive; never happens in
 /// practice because `topics()` is never empty).
 pub const EMPTY_TOPIC: Topic = Topic {
@@ -380,8 +395,8 @@ pub const EMPTY_TOPIC: Topic = Topic {
     blocks: &[],
 };
 
-/// Every help topic in sidebar order. The Apps topic's blocks are generated
-/// from the start menu catalog at runtime.
+/// Every help topic in sidebar order. The Applications topic's blocks are
+/// generated from the start menu catalog at runtime.
 pub fn topics() -> &'static [Topic] {
     // SAFETY: single UI thread; the list is built once, leaked, and only
     // read afterwards. It lives for the rest of the session.
@@ -391,15 +406,42 @@ pub fn topics() -> &'static [Topic] {
             return cached;
         }
         let list: alloc::vec::Vec<Topic> = alloc::vec![
-            topic!("Getting started", GETTING_STARTED_BLOCKS),
-            topic!("Windows and desktop", WINDOWS_BLOCKS),
-            topic!("Keyboard shortcuts", KEYBOARD_BLOCKS),
-            topic!("Applications", app_blocks()),
-            topic!("Files", FILES_BLOCKS),
-            topic!("Terminal and shell", TERMINAL_BLOCKS),
-            topic!("Settings, display and themes", SETTINGS_BLOCKS),
-            topic!("Troubleshooting", TROUBLESHOOTING_BLOCKS),
-            topic!("About", ABOUT_BLOCKS),
+            Topic {
+                title: "Getting started",
+                blocks: leak_slice([&GETTING_STARTED_BLOCKS]),
+            },
+            Topic {
+                title: "Windows and desktop",
+                blocks: leak_slice([&WINDOWS_BLOCKS]),
+            },
+            Topic {
+                title: "Keyboard shortcuts",
+                blocks: leak_slice([&KEYBOARD_INTRO_BLOCKS, KEY_ROWS]),
+            },
+            Topic {
+                title: "Applications",
+                blocks: leak_slice([&APP_INTRO_BLOCKS, app_blocks()]),
+            },
+            Topic {
+                title: "Files",
+                blocks: leak_slice([&FILES_BLOCKS]),
+            },
+            Topic {
+                title: "Terminal and shell",
+                blocks: leak_slice([&TERMINAL_INTRO_BLOCKS, COMMAND_ROWS]),
+            },
+            Topic {
+                title: "Settings, display and themes",
+                blocks: leak_slice([&SETTINGS_BLOCKS]),
+            },
+            Topic {
+                title: "Troubleshooting",
+                blocks: leak_slice([&TROUBLESHOOTING_BLOCKS]),
+            },
+            Topic {
+                title: "About",
+                blocks: leak_slice([&ABOUT_BLOCKS]),
+            },
         ];
         let slice = alloc::boxed::Box::leak(list.into_boxed_slice());
         CACHE = Some(slice);
@@ -416,3 +458,8 @@ pub fn topic_count() -> usize {
 pub fn topic_at(index: usize) -> Option<&'static Topic> {
     topics().get(index)
 }
+
+/// Introduction block for the Applications topic.
+static APP_INTRO_BLOCKS: &[Block] = &[Block::Paragraph(
+    "Open these from the start menu. One entry per installed app:",
+)];

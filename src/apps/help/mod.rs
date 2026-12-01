@@ -10,7 +10,7 @@ pub mod render;
 pub mod state;
 
 pub use content::EMPTY_TOPIC;
-pub use content::{topic_at, topic_count};
+pub use content::{block_count, topic_at, topic_count};
 
 use crate::display::fb;
 use crate::wm::controls::{self, drag, scroll};
@@ -162,7 +162,7 @@ mod tests {
         let mut titles: Vec<&str> = Vec::new();
         for topic in topics {
             assert!(
-                topic.blocks.len() >= 3,
+                content::block_count(topic) >= 3,
                 "topic {:?} has fewer than 3 blocks",
                 topic.title
             );

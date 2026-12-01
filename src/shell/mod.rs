@@ -1136,7 +1136,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
                 "helpapp: topic {} {} blocks={}\r\n",
                 index,
                 topic.title,
-                topic.blocks.len()
+                crate::apps::help::block_count(topic)
             ));
             0
         }

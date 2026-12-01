@@ -76,18 +76,19 @@ fn sidebar(ui: &mut Ui, l: &layout::Layout, selected: usize) {
     }
 }
 
-/// Draw the selected topic's title above the content.
+/// Draw the selected topic's title once, with the same left padding as the
+/// body text (`l.content_x`).
 fn title(ui: &mut Ui, l: &layout::Layout, st: &state::State) {
     let th = theme::current();
     let topics = content::topics();
     let title = topics.get(st.selected).map_or("Help", |t| t.title);
     let s = style(Face::UiBold, TITLE_PX, th.label_text);
     let top = l.title.y + (l.title.h.saturating_sub(text::line_height(&s)) / 2) as i32;
-    ui.text(l.viewport.x, top, title, &s);
+    ui.text(l.content_x, top, title, &s);
 }
 
 /// Draw the selected topic's wrapped content and the scrollbar.
-/// Returns nothing; stores the measured content height in `st`.
+/// Stores the measured content height in `st`.
 fn content(ui: &mut Ui, l: &layout::Layout, st: &mut state::State) {
     st.scroll = state::clamp_scroll(st.scroll, st.content_h, l.viewport.h);
     st.view_h = l.viewport.h;
@@ -97,8 +98,10 @@ fn content(ui: &mut Ui, l: &layout::Layout, st: &mut state::State) {
     let mut y = l.viewport.y + 8;
     let topics = content::topics();
     let topic = topics.get(st.selected).unwrap_or(&content::EMPTY_TOPIC);
-    for block in topic.blocks {
-        y = draw_block(ui, x, l.content_w, y, block, th);
+    for slice in topic.blocks {
+        for block in slice.iter() {
+            y = draw_block(ui, x, l.content_w, y, block, th);
+        }
     }
     st.content_h = y.saturating_sub(l.viewport.y) as u32;
     ui.set_view(l.scrollbar, (0, 0));
@@ -112,6 +115,7 @@ fn content(ui: &mut Ui, l: &layout::Layout, st: &mut state::State) {
 }
 
 /// Draw one block at `(x, y)` wrapped to `content_w`, returning the next y.
+/// Keeps under the 40-line limit by delegating to per-kind helpers.
 fn draw_block(
     ui: &mut Ui,
     x: i32,
@@ -121,76 +125,99 @@ fn draw_block(
     th: &crate::wm::theme::Theme,
 ) -> i32 {
     match block {
-        Block::Heading(text) => {
-            let s = style(Face::UiBold, BODY_PX + 4, th.label_text);
-            ui.text(x, y, text, &s);
-            y + text::line_height(&s) as i32 + HEADING_GAP as i32
-        }
-        Block::Paragraph(text) => {
-            let s = style(Face::Ui, BODY_PX, th.label_text);
-            let next = draw_wrapped(ui, x, content_w, y, text, &s);
-            next + BLOCK_GAP as i32
-        }
-        Block::Bullet(text) => {
-            let s = style(Face::Ui, BODY_PX, th.label_text);
-            let bullet = "\u{2022}  ";
-            let bw = text::width(bullet, &s);
-            ui.text(x, y, bullet, &s);
-            let wrapped = wrap_lines(&text[..], content_w.saturating_sub(bw as u32), &s);
-            let mut yy = y;
-            for (n, line) in wrapped.iter().enumerate() {
-                let line_x = if n == 0 { x + bw as i32 } else { x };
-                ui.text(line_x, yy, line, &s);
-                yy += text::line_height(&s) as i32;
-            }
-            yy + BLOCK_GAP as i32
-        }
-        Block::KeyRow { keys, action, .. } => {
-            let ks = style(Face::UiBold, BODY_PX, th.label_text);
-            let as_ = style(Face::Ui, BODY_PX, th.label_text);
-            ui.text(x, y, keys, &ks);
-            let wrapped = wrap_lines(
-                action,
-                content_w.saturating_sub(text::width(keys, &ks) + KEY_GAP),
-                &as_,
-            );
-            let mut yy = y;
-            for (n, line) in wrapped.iter().enumerate() {
-                let line_x = if n == 0 {
-                    x + text::width(keys, &ks) as i32 + KEY_GAP as i32
-                } else {
-                    x
-                };
-                ui.text(line_x, yy, line, &as_);
-                yy += text::line_height(&as_) as i32;
-            }
-            yy + BLOCK_GAP as i32
-        }
+        Block::Heading(text) => draw_heading(ui, x, y, text, th),
+        Block::Paragraph(text) => draw_paragraph(ui, x, content_w, y, text, th),
+        Block::Bullet(text) => draw_bullet(ui, x, content_w, y, text, th),
+        Block::KeyRow { keys, action, .. } => draw_key_row(ui, x, content_w, y, keys, action, th),
         Block::CommandRow {
             command,
             description,
-        } => {
-            let cs = style(Face::UiBold, BODY_PX, th.label_text);
-            let ds = style(Face::Ui, BODY_PX, th.label_text);
-            ui.text(x, y, command, &cs);
-            let wrapped = wrap_lines(
-                description,
-                content_w.saturating_sub(text::width(command, &cs) + CMD_GAP),
-                &ds,
-            );
-            let mut yy = y;
-            for (n, line) in wrapped.iter().enumerate() {
-                let line_x = if n == 0 {
-                    x + text::width(command, &cs) as i32 + CMD_GAP as i32
-                } else {
-                    x
-                };
-                ui.text(line_x, yy, line, &ds);
-                yy += text::line_height(&ds) as i32;
-            }
-            yy + BLOCK_GAP as i32
-        }
+        } => draw_command_row(ui, x, content_w, y, command, description, th),
     }
+}
+
+/// Draw a heading block.
+fn draw_heading(ui: &mut Ui, x: i32, y: i32, text: &str, th: &crate::wm::theme::Theme) -> i32 {
+    let s = style(Face::UiBold, BODY_PX + 4, th.label_text);
+    ui.text(x, y, text, &s);
+    y + text::line_height(&s) as i32 + HEADING_GAP as i32
+}
+
+/// Draw a wrapped paragraph block. Every line advances by `line_height` of
+/// its own style.
+fn draw_paragraph(
+    ui: &mut Ui,
+    x: i32,
+    content_w: u32,
+    y: i32,
+    text: &str,
+    th: &crate::wm::theme::Theme,
+) -> i32 {
+    let s = style(Face::Ui, BODY_PX, th.label_text);
+    draw_wrapped(ui, x, y, x, text, content_w, &s) + BLOCK_GAP as i32
+}
+
+/// Draw a bulleted block. The bullet sits on the first line; wrapped
+/// continuation lines start at `x`.
+fn draw_bullet(
+    ui: &mut Ui,
+    x: i32,
+    content_w: u32,
+    y: i32,
+    text: &str,
+    th: &crate::wm::theme::Theme,
+) -> i32 {
+    let s = style(Face::Ui, BODY_PX, th.label_text);
+    let bullet = "\u{2022}  ";
+    let bw = text::width(bullet, &s);
+    ui.text(x, y, bullet, &s);
+    let wrapped = wrap_lines(text, content_w.saturating_sub(bw as u32), &s);
+    let mut yy = y;
+    for line in wrapped.iter() {
+        ui.text(x + bw as i32, yy, line, &s);
+        yy += text::line_height(&s) as i32;
+    }
+    yy + BLOCK_GAP as i32
+}
+
+/// Draw a keyboard-shortcut row. The first action line starts after the
+/// keys; continuation lines start at `x`.
+fn draw_key_row(
+    ui: &mut Ui,
+    x: i32,
+    content_w: u32,
+    y: i32,
+    keys: &str,
+    action: &str,
+    th: &crate::wm::theme::Theme,
+) -> i32 {
+    let ks = style(Face::UiBold, BODY_PX, th.label_text);
+    let as_ = style(Face::Ui, BODY_PX, th.label_text);
+    ui.text(x, y, keys, &ks);
+    let gap = text::width(keys, &ks) + KEY_GAP;
+    let width = content_w.saturating_sub(gap);
+    let first_line_x = x + gap as i32;
+    draw_wrapped(ui, x, y, first_line_x, action, width, &as_) + BLOCK_GAP as i32
+}
+
+/// Draw a shell-command row. The first description line starts after the
+/// command name; continuation lines start at `x`.
+fn draw_command_row(
+    ui: &mut Ui,
+    x: i32,
+    content_w: u32,
+    y: i32,
+    command: &str,
+    description: &str,
+    th: &crate::wm::theme::Theme,
+) -> i32 {
+    let cs = style(Face::UiBold, BODY_PX, th.label_text);
+    let ds = style(Face::Ui, BODY_PX, th.label_text);
+    ui.text(x, y, command, &cs);
+    let gap = text::width(command, &cs) + CMD_GAP;
+    let width = content_w.saturating_sub(gap);
+    let first_line_x = x + gap as i32;
+    draw_wrapped(ui, x, y, first_line_x, description, width, &ds) + BLOCK_GAP as i32
 }
 
 /// Wrap `text` to no more than `max_w` px and return the lines.
@@ -227,18 +254,22 @@ pub fn wrap_lines(text: &str, max_w: u32, style: &text::TextStyle) -> Vec<String
     lines
 }
 
-/// Draw `text` wrapped to `content_w`, returning the y after the last line.
+/// Draw `text` wrapped to `width`. The first line starts at `first_line_x`,
+/// every continuation line at `x`. Each line advances by `line_height` of
+/// `style`.
 fn draw_wrapped(
     ui: &mut Ui,
     x: i32,
-    content_w: u32,
     y: i32,
+    first_line_x: i32,
     text: &str,
+    width: u32,
     style: &text::TextStyle,
 ) -> i32 {
     let mut yy = y;
-    for line in wrap_lines(text, content_w, style) {
-        ui.text(x, yy, &line, style);
+    for (n, line) in wrap_lines(text, width, style).iter().enumerate() {
+        let line_x = if n == 0 { first_line_x } else { x };
+        ui.text(line_x, yy, line, style);
         yy += text::line_height(style) as i32;
     }
     yy
