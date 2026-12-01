@@ -394,12 +394,19 @@ fn handle_key_press(scancode: u8, _extended: bool) {
         return;
     }
 
+    crate::println!(
+        "[wm/input] keypress: scancode=0x{:02X}, ch={:?}",
+        scancode,
+        ch
+    );
+
     // WM keyboard shortcuts (Super+arrow, Super+D, Alt+F4, Alt+1-4)
     crate::wm::handle_shortcut(scancode);
 
     // GUI shell: capture typing when the Terminal window is focused.
     // Echoed chars + command output mirror into the window's VT.
     if crate::wm::gui_shell::handle_key(scancode, ch) {
+        crate::println!("[wm/input] gui_shell consumed key");
         return;
     }
 
