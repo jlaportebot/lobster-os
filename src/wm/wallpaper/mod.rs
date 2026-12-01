@@ -219,11 +219,9 @@ pub fn set_picture(path: &str, mode: FitMode) -> Result<(), WallpaperError> {
 
     persist();
     paint_to_screen();
-    // Mark the full screen damaged so the scene composer (tick_scene →
-    // scene::compose) re-paints the wallpaper from cache into scene.back
-    // and presents it to the device framebuffer on the next tick.
-    // Without this, render_apps() writes directly to FRONT_BUF and can
-    // overwrite the pixels that paint_to_screen() just placed.
+    // Mark full screen damaged so the scene composer re-paints the
+    // wallpaper from cache on the next tick (render_apps writes to
+    // FRONT_BUF directly and can overwrite paint_to_screen's pixels).
     damage_all();
     Ok(())
 }
