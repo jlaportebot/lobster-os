@@ -123,7 +123,7 @@ pub fn next() {
         CACHE = None;
     }
     persist();
-    paint_to_screen();
+    damage_all();
     crate::wm::notifications::info("Wallpaper", active().name);
 }
 
@@ -135,7 +135,7 @@ pub fn set_index(i: usize) {
         CACHE = None;
     }
     persist();
-    paint_to_screen();
+    damage_all();
 }
 
 /// Set a preset by name (case-insensitive). Returns true when found.
@@ -218,10 +218,11 @@ pub fn set_picture(path: &str, mode: FitMode) -> Result<(), WallpaperError> {
     }
 
     persist();
-    paint_to_screen();
-    // Mark full screen damaged so the scene composer re-paints the
-    // wallpaper from cache on the next tick (render_apps writes to
-    // FRONT_BUF directly and can overwrite paint_to_screen's pixels).
+    // Do NOT paint directly to FRONT_BUF — render_apps() in tick_scene()
+    // writes to FRONT_BUF and would overwrite the wallpaper. Instead, mark
+    // the full screen damaged so scene::compose() → paint_into() re-paints
+    // the wallpaper from cache into scene.back, then present() copies it to
+    // the device framebuffer.
     damage_all();
     Ok(())
 }
