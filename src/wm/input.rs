@@ -327,6 +327,12 @@ fn handle_key_press(scancode: u8, _extended: bool) {
         return;
     }
 
+    // Open dropdown list: arrows, Enter and Esc go to it before any window
+    if crate::wm::popup_list::apply(crate::wm::popup_list::handle_key(scancode)) {
+        crate::wm::dirty::mark();
+        return;
+    }
+
     // Start menu keyboard handling (typing searches, arrows navigate, Enter launches)
     if crate::wm::start_menu::handle_key(scancode, ch) {
         return;
@@ -357,6 +363,14 @@ fn handle_key_press(scancode: u8, _extended: bool) {
     // Settings: navigation, focus and text entry when its window is focused
     if crate::wm::window::get_title(crate::wm::window::focused_id()) == crate::apps::settings::TITLE
         && crate::apps::settings::handle_key(scancode, ch)
+    {
+        return;
+    }
+
+    // App Store: search, navigation and activation when its window is focused
+    if crate::wm::window::get_title(crate::wm::window::focused_id())
+        == crate::apps::app_store::TITLE
+        && crate::apps::app_store::handle_key(scancode, ch)
     {
         return;
     }

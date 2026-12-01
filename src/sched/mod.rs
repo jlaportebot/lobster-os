@@ -768,41 +768,31 @@ pub fn spawn_user_process(elf_data: &[u8], priority: Priority) -> Option<Pid> {
 /// Layout pushed at the stack top (grows down):
 ///   [char* argv[argc]][NULL][string bytes...\0 per arg]
 /// Returns (argc, argv_ptr) on success.
-unsafe fn write_argv_block(user_sp: u64, args: &[&str]) -> Option<(u64, u64, u64)> {
+fn write_argv_block(root: u64, user_sp: u64, args: &[&str]) -> Option<(u64, u64, u64)> {
     const MAX_ARGV_BYTES: usize = 4096;
-    let argc = args.len() as u64;
+    const PTR_BYTES: usize = 8;
     let strings_len: usize = args.iter().map(|a| a.len() + 1).sum();
-    let array_len = (args.len() + 1) * 8; // argv[] + NULL terminator
+    let array_len = (args.len() + 1) * PTR_BYTES; // argv[] + NULL terminator
     let total = array_len + strings_len;
     if total > MAX_ARGV_BYTES {
         return None;
     }
-    // Layout (addresses grow up): [argv array + NULL][string bytes...]
-    // SP lands ABOVE the strings so the program's own stack pushes (which
-    // grow DOWN from SP) go below the array, never over the strings.
-    let block_top = user_sp & !0xF;
-    let block_base = block_top - total as u64;
-    let array_ptr = block_base; // array at the bottom, already 8-aligned
-    let strings_base = block_base + array_len as u64;
-    let mut p = strings_base;
-    let mut ptrs: alloc::vec::Vec<u64> = alloc::vec::Vec::new();
+    // SP lands BELOW the block so the program's own stack pushes (which grow
+    // down from SP) never overwrite the strings.
+    let block_base = (user_sp & !0xF) - total as u64;
+    let mut image = alloc::vec::Vec::with_capacity(total);
+    let mut string_va = block_base + array_len as u64;
     for a in args {
-        let sptr = p;
-        for &b in a.as_bytes() {
-            core::ptr::write_volatile(p as *mut u8, b);
-            p += 1;
-        }
-        core::ptr::write_volatile(p as *mut u8, 0);
-        p += 1;
-        ptrs.push(sptr);
+        image.extend_from_slice(&string_va.to_le_bytes());
+        string_va += a.len() as u64 + 1;
     }
-    let mut ap = array_ptr;
-    for ptr in &ptrs {
-        core::ptr::write_volatile(ap as *mut u64, *ptr);
-        ap += 8;
+    image.extend_from_slice(&0u64.to_le_bytes());
+    for a in args {
+        image.extend_from_slice(a.as_bytes());
+        image.push(0);
     }
-    core::ptr::write_volatile(ap as *mut u64, 0); // NULL terminator
-    Some((argc, array_ptr, block_base))
+    uaccess::copy_to_user_in(root, uaccess::UserPtr(block_base), &image).ok()?;
+    Some((args.len() as u64, block_base, block_base))
 }
 
 /// Set the entry registers for argv (call before the task first runs).
@@ -820,9 +810,8 @@ pub fn set_task_argv(pid: Pid, args: &[&str]) -> bool {
         if ttbr0 == 0 {
             return false;
         }
-        // User pages are dual-mapped into the kernel address space at
-        // ELF load time, so the kernel can write the block directly.
-        let Some((argc, argv_ptr, block_base)) = write_argv_block(user_sp, args) else {
+        // The block is written through the target's own page tree.
+        let Some((argc, argv_ptr, block_base)) = write_argv_block(ttbr0, user_sp, args) else {
             return false;
         };
         if let Some(ref mut t) = TASK_TABLE[idx] {
@@ -1036,10 +1025,7 @@ pub unsafe fn do_context_switch() {
             task.state = TaskState::Running;
             task.time_slice = time_slice_for(task.priority);
 
-            // Switch address space if needed (user process)
-            if task.is_user && task.ttbr0_phys != 0 {
-                switch_address_space(task.ttbr0_phys);
-            }
+            enter_address_space(task);
 
             // Restore context of new task
             restore_context(&task.regs);
@@ -1067,81 +1053,58 @@ unsafe fn save_current_context(frame: &mut TrapFrame) {
     asm!("mrs {}, SPSR_EL1", out(reg) frame.spsr);
 }
 
-/// Restore execution context from a TrapFrame
-/// Loads all registers from memory and does eret.
-/// Saves ptr to stack first to avoid it being clobbered by ldr.
+/// Restore execution context from a TrapFrame.
+/// Restores all 31 general registers, SP_EL0, ELR_EL1 and SPSR_EL1, then does eret.
+/// Never returns to the caller.
 pub unsafe fn restore_context(frame: &TrapFrame) {
     let ptr = frame as *const TrapFrame as *const u8;
-    // Debug: print key values before eret (suppressed to reduce serial spam)
-    // crate::println!(
-    //     "[sched] restore_context: entry={:#018x} sp={:#018x} spsr={:#018x}",
-    //     frame.elr, frame.sp, frame.spsr
-    // );
+    // SAFETY: `ptr` points to a valid, aligned TrapFrame that outlives this call. IRQs are
+    // masked by every caller, and the block never returns (eret or noreturn).
     asm!(
-        "sub sp, sp, #16",
-        "str {p}, [sp]",
-        // Load x0-x15
-        "ldr x0, [{p}, #0]",
-        "ldr x1, [{p}, #8]",
-        "ldr x2, [{p}, #16]",
-        "ldr x3, [{p}, #24]",
-        "ldr x4, [{p}, #32]",
-        "ldr x5, [{p}, #40]",
-        "ldr x6, [{p}, #48]",
-        "ldr x7, [{p}, #56]",
-        "ldr x8, [{p}, #64]",
-        "ldr x9, [{p}, #72]",
-        "ldr x10, [{p}, #80]",
-        "ldr x11, [{p}, #88]",
-        "ldr x12, [{p}, #96]",
-        "ldr x13, [{p}, #104]",
-        "ldr x14, [{p}, #112]",
-        "ldr x15, [{p}, #120]",
-        // Load x16-x30
-        "ldr x16, [{p}, #128]",
-        "ldr x17, [{p}, #136]",
-        "ldr x18, [{p}, #144]",
-        "ldr x19, [{p}, #152]",
-        "ldr x20, [{p}, #160]",
-        "ldr x21, [{p}, #168]",
-        "ldr x22, [{p}, #176]",
-        "ldr x23, [{p}, #184]",
-        "ldr x24, [{p}, #192]",
-        "ldr x25, [{p}, #200]",
-        "ldr x26, [{p}, #208]",
-        "ldr x27, [{p}, #216]",
-        "ldr x28, [{p}, #224]",
-        "ldr x29, [{p}, #232]",
-        "ldr x30, [{p}, #240]",
-        // Now reload ptr from stack to a scratch reg for SP/ELR/SPSR
-        "ldr x16, [sp]",            // x16 = saved ptr
-        "ldr x17, [x16, #248]",     // sp (user stack)
-        // Workaround: QEMU doesn't implement direct msr SP_EL0 at EL1.
-        // Switch SP bank to SP_EL0, write SP, switch back to SP_EL1.
-        // SPSel controls which SP bank is active.
-        "mov x18, #0",              // x18 = 0 (select SP_EL0)
-        "msr SPSel, x18",           // SP = SP_EL0 bank
-        "mov sp, x17",              // Write user SP to SP_EL0
-        "mov x18, #1",              // x18 = 1 (select SP_EL1)
-        "msr SPSel, x18",           // SP = SP_EL1 bank (restore kernel SP)
-        "ldr x17, [x16, #256]",     // elr
+        // System registers first, while x17/x18 are still free to use as scratch.
+        "ldr x17, [x16, #248]",     // user SP
+        // QEMU workaround kept from the original: write SP_EL0 through the SPSel bank switch.
+        "mov x18, #0",
+        "msr SPSel, x18",
+        "mov sp, x17",
+        "mov x18, #1",
+        "msr SPSel, x18",
+        "ldr x17, [x16, #256]",     // ELR_EL1
         "msr ELR_EL1, x17",
-        "ldr x17, [x16, #264]",     // spsr
+        "ldr x17, [x16, #264]",     // SPSR_EL1
         "msr SPSR_EL1, x17",
-        "add sp, sp, #16",
+        // General registers: the base moves to x30, which is loaded last.
+        "mov x30, x16",
+        "ldp x0, x1, [x30, #0]",
+        "ldp x2, x3, [x30, #16]",
+        "ldp x4, x5, [x30, #32]",
+        "ldp x6, x7, [x30, #48]",
+        "ldp x8, x9, [x30, #64]",
+        "ldp x10, x11, [x30, #80]",
+        "ldp x12, x13, [x30, #96]",
+        "ldp x14, x15, [x30, #112]",
+        "ldp x16, x17, [x30, #128]",
+        "ldp x18, x19, [x30, #144]",
+        "ldp x20, x21, [x30, #160]",
+        "ldp x22, x23, [x30, #176]",
+        "ldp x24, x25, [x30, #192]",
+        "ldp x26, x27, [x30, #208]",
+        "ldp x28, x29, [x30, #224]",
+        "ldr x30, [x30, #240]",
         "eret",
-        p = in(reg) ptr,
+        in("x16") ptr,
         options(noreturn),
     );
 }
 
-/// Switch to a user process address space
-unsafe fn switch_address_space(ttbr0_phys: u64) {
-    // Set TTBR0_EL1 to the process's page table root
-    asm!("msr TTBR0_EL1, {}", in(reg) ttbr0_phys);
-    // Barrier only — no TLB invalidation needed for first context switch
-    // since the kernel uses TTBR1 for its own pages
-    crate::arch::cpu::isb();
+/// Load the incoming task's translation root: its own for an EL0 process,
+/// the kernel's for a kernel thread.
+fn enter_address_space(task: &Task) {
+    if task.is_user && task.ttbr0_phys != 0 {
+        crate::memory::aspace::activate_user(task.ttbr0_phys);
+    } else {
+        crate::memory::aspace::activate_kernel();
+    }
 }
 
 /// Timer tick handler — called from timer IRQ
@@ -1437,13 +1400,7 @@ pub unsafe extern "C" fn run_and_wait_body(_pid: u64) -> i64 {
             task.state = TaskState::Running;
             task.time_slice = time_slice_for(task.priority);
             preempt::begin_slice();
-            if task.is_user && task.ttbr0_phys != 0 {
-                elf::activate_user_mappings(pid, task.ttbr0_phys);
-            }
-
-            // User pages are dual-mapped into kernel TTBR0 at ELF load time,
-            // so no TTBR0 switch is needed. eret into EL0 will work with the
-            // kernel's page table still active.
+            enter_address_space(task);
             let frame = task.regs;
 
             // Q3: put the task's FP/SIMD state back in the registers right
@@ -1875,28 +1832,11 @@ fn release_task_resources(task: &Task) {
 
 /// Q4: free a user task's data frames (stack, code, heap) by walking its
 /// OWN page tree, then the tree itself. User VAs live in TTBR0, so they
-/// cannot be translated through the kernel's TTBR1 walk. The kernel-TTBR0
-/// mirror is dropped first so no mapping outlives the frames.
+/// cannot be translated through the kernel's TTBR1 walk.
 fn free_user_address_space(task: &Task) {
-    elf::release_user_mappings(task.pid);
-    let root = (crate::memory::PHYS_MAP_OFFSET + task.ttbr0_phys) as *mut [u64; 512];
-    // SAFETY: `ttbr0_phys` is the task's own live tree; the task is dead, so
-    // no CPU walks it, and window pages were unmapped by close_all_for_pid.
-    unsafe { crate::memory::process_vmem::free_user_pages(root, 0) };
-    let space = crate::memory::process_vmem::AddressSpace {
-        ttbr0_phys: task.ttbr0_phys,
-        vmas: [crate::memory::process_vmem::Vma {
-            start: 0,
-            size: 0,
-            prot: 0,
-            file_offset: 0,
-            shared: false,
-            in_use: false,
-        }; crate::memory::process_vmem::MAX_VMAS],
-        vma_count: 0,
-        brk: 0,
-    };
-    crate::memory::process_vmem::destroy_address_space(&space);
+    // The task is dead, so no CPU walks its tree, and window
+    // pages were unmapped by close_all_for_pid before this runs.
+    crate::memory::aspace::free_user_root(task.ttbr0_phys);
 }
 
 /// Kill the current user process and force return to kernel cooperative mode.

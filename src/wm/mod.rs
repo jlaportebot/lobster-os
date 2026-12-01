@@ -33,6 +33,7 @@ pub mod lock;
 pub mod notifications;
 pub mod panel;
 pub mod panel_layout;
+pub mod popup_list;
 pub mod scene;
 pub mod shortcuts;
 pub mod start_menu;
@@ -121,6 +122,7 @@ fn render_apps(content_dirty: bool) {
         render_app(crate::apps::notes::render_to_windows);
         render_app(crate::apps::welcome::render_to_windows);
         render_app(crate::apps::settings::render_settings_window);
+        render_app(crate::apps::app_store::render_window);
         render_app(crate::apps::image_viewer::bmp_view::render_to_windows);
         render_app(crate::wm::user_windows::render_to_windows);
     }
@@ -237,6 +239,7 @@ fn tick_hardware() {
     tray_popups::draw(&fb);
     alt_tab::draw(&fb);
     notifications::draw(&fb);
+    popup_list::draw(&fb);
     context_menu::draw(&fb);
     dialog::draw(&fb);
     if lock::is_active() {
