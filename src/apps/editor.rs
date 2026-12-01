@@ -1131,7 +1131,7 @@ mod tabs {
                 // File does not exist yet: prepare an empty buffer bound to
                 // `path` so that Ctrl+S can save it as a new file.
                 let buf = &mut a.bufs[idx];
-                buf.filename = Some(path.to_string());
+                buf.filename = Some(alloc::string::String::from(path));
                 buf.buffer.clear();
                 buf.buffer.push(String::new());
                 buf.cursor_x = 0;
