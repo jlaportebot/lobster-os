@@ -1121,6 +1121,25 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             }
             0
         }
+        "helpapp" => {
+            let index = if argc > 0 {
+                args[0].parse::<usize>().unwrap_or(0)
+            } else {
+                0
+            };
+            let count = crate::apps::help::topic_count();
+            let index = index.min(count.saturating_sub(1));
+            let _ = crate::apps::help::open_and_select(index);
+            let topic =
+                crate::apps::help::topic_at(index).unwrap_or(&crate::apps::help::EMPTY_TOPIC);
+            out.puts(&alloc::format!(
+                "helpapp: topic {} {} blocks={}\r\n",
+                index,
+                topic.title,
+                topic.blocks.len()
+            ));
+            0
+        }
         "browser" => {
             #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
             {
@@ -6808,6 +6827,51 @@ fn cmd_userlist() -> i32 {
     }
     0
 }
+
+/// Command names accepted by the builtin dispatcher, mirrored here so the
+/// Help app can validate its command table without duplicating the match.
+pub(crate) fn is_command(name: &str) -> bool {
+    COMMANDS.contains(&name)
+}
+
+/// Command names the dispatcher accepts on this build. Kept in sync with
+/// the `run_builtin_out` match arms; every name here is a real command.
+const COMMANDS: &[&str] = &[
+    "help",
+    "?",
+    "dmesg",
+    "clear",
+    "uptime",
+    "frames",
+    "aspace",
+    "lock",
+    "logout",
+    "random",
+    "authbench",
+    "mem",
+    "memory",
+    "ps",
+    "procs",
+    "kill",
+    "echo",
+    "reboot",
+    "halt",
+    "shutdown",
+    "version",
+    "ver",
+    "cpu",
+    "timer",
+    "panic",
+    "yield",
+    "test",
+    "gh",
+    "wmconfig",
+    "theme",
+    "wallpaper",
+    "browser",
+    "browsecmd",
+    "helpapp",
+];
 
 fn cmd_who() -> i32 {
     let pid = crate::sched::current_pid();

@@ -5,23 +5,31 @@
 //! pure function so the mapping is host-testable.
 
 /// Set-1 scancode of the `1` key (workspaces 1-4 are `0x02..=0x05`).
-const SC_DIGIT_1: u8 = 0x02;
+pub(crate) const SC_DIGIT_1: u8 = 0x02;
 /// Set-1 scancode of the `4` key.
-const SC_DIGIT_4: u8 = 0x05;
+pub(crate) const SC_DIGIT_4: u8 = 0x05;
 /// Set-1 scancode of `Tab`.
 pub const SC_TAB: u8 = 0x0F;
 /// Set-1 scancode of `D`.
-const SC_D: u8 = 0x20;
+pub(crate) const SC_D: u8 = 0x20;
 /// Set-1 scancode of `F4`.
-const SC_F4: u8 = 0x3E;
+pub(crate) const SC_F4: u8 = 0x3E;
 /// Set-1 scancode of the up arrow.
-const SC_UP: u8 = 0x48;
+pub(crate) const SC_UP: u8 = 0x48;
 /// Set-1 scancode of the left arrow.
-const SC_LEFT: u8 = 0x4B;
+pub(crate) const SC_LEFT: u8 = 0x4B;
 /// Set-1 scancode of the right arrow.
-const SC_RIGHT: u8 = 0x4D;
+pub(crate) const SC_RIGHT: u8 = 0x4D;
 /// Set-1 scancode of the down arrow.
-const SC_DOWN: u8 = 0x50;
+pub(crate) const SC_DOWN: u8 = 0x50;
+/// Set-1 scancode of Page Up.
+pub(crate) const SC_PAGE_UP: u8 = 0x49;
+/// Set-1 scancode of Page Down.
+pub(crate) const SC_PAGE_DOWN: u8 = 0x51;
+/// Set-1 scancode of Home.
+pub(crate) const SC_HOME: u8 = 0x47;
+/// Set-1 scancode of End.
+pub(crate) const SC_END: u8 = 0x4F;
 
 /// An action a window-manager shortcut asks for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +70,15 @@ pub fn lookup(scancode: u8, super_held: bool, alt_held: bool) -> Option<Shortcut
         SC_DOWN => Some(Shortcut::Minimize),
         _ => None,
     }
+}
+
+/// Whether `(scancode, super_held, alt_held)` is a shortcut the window
+/// manager actually handles. Used by the Help app to validate its shortcut
+/// table against this mapping so the documented keys can never drift from
+/// what `lookup` implements.
+#[must_use]
+pub(crate) fn is_registered(scancode: u8, super_held: bool, alt_held: bool) -> bool {
+    lookup(scancode, super_held, alt_held).is_some()
 }
 
 fn workspace_for(scancode: u8) -> Option<usize> {
@@ -108,5 +125,14 @@ mod tests {
         assert_eq!(lookup(0x02, true, true), Some(Shortcut::Workspace(0)));
         assert_eq!(lookup(0x05, true, true), Some(Shortcut::Workspace(3)));
         assert_eq!(lookup(0x06, true, true), None);
+    }
+
+    #[test]
+    fn is_registered_matches_lookup() {
+        assert!(is_registered(0x48, true, false)); // Super+Up
+        assert!(is_registered(0x3E, false, true)); // Alt+F4
+        assert!(is_registered(0x02, true, true)); // Super+Alt+1
+        assert!(!is_registered(0x48, false, false)); // Up alone is not a shortcut
+        assert!(!is_registered(0x00, true, false)); // nothing
     }
 }

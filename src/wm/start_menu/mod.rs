@@ -120,6 +120,12 @@ pub static APPS: &[AppEntry] = &[
             });
         },
     },
+    AppEntry {
+        name: "Help",
+        launch: || {
+            crate::apps::help::open_window();
+        },
+    },
 ];
 
 /// Search keywords per built-in app, so "console" finds the Terminal.
@@ -136,6 +142,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Browser", "web internet"),
     ("Notes", "memo text"),
     ("About", "system info version"),
+    ("Help", "manual guide docs shortcuts how"),
 ];
 
 /// Action behind a hit region, packed into the region's `tag`.

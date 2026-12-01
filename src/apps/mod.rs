@@ -6,6 +6,7 @@ pub mod calculator;
 pub mod calculator_engine;
 pub mod editor;
 pub mod files;
+pub mod help;
 pub mod image_viewer;
 pub mod network_manager;
 pub mod notes;
@@ -25,6 +26,7 @@ pub fn init() {
     files::init();
     editor::init();
     settings::init();
+    help::init();
     calculator::init();
     sysmon::init();
     image_viewer::init();
@@ -34,5 +36,5 @@ pub fn init() {
     browser::init();
     notes::init();
     welcome::init();
-    println!("[apps] Core desktop applications initialized (13 apps)");
+    println!("[apps] Core desktop applications initialized (14 apps)");
 }
