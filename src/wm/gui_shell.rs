@@ -157,7 +157,7 @@ fn clear_screen() {
 /// pasted text submits the current line (Enter); any trailing text without
 /// a newline is inserted at the end of the line and echoed. Returns true if
 /// anything was pasted.
-fn paste_into_line() -> bool {
+pub fn paste_into_line() -> bool {
     let Some(clip) = crate::wm::clipboard::text() else {
         return false;
     };

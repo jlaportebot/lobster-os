@@ -289,6 +289,18 @@ impl Terminal {
             // Set 1 scancodes: Z=0x2C X=0x2D C=0x2E V=0x2F A=0x1E D=0x20 E=0x12 L=0x26.
             // (Audit Q6: the old table fired Ctrl+C on Ctrl+Z, Ctrl+D on Ctrl+X,
             //  and Ctrl+E on Ctrl+D.)
+            if shift {
+                // Ctrl+Shift+C/V for clipboard (fallback if gui_shell didn't handle)
+                match scancode {
+                    0x2E => {
+                        crate::wm::clipboard::set_text(&crate::wm::gui_shell::current_line());
+                    }
+                    0x2F => {
+                        crate::wm::gui_shell::paste_into_line();
+                    }
+                    _ => {}
+                }
+            }
             match scancode {
                 0x2E => self.send_input(b"\x03"), // Ctrl+C = SIGINT
                 0x2F => self.send_input(b"\x04"), // Ctrl+D = EOF
