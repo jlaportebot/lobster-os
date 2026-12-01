@@ -110,7 +110,11 @@ pub fn terminal_focused() -> bool {
     let fid = window::focused_id();
     if fid != 0 {
         let title = window::get_title(fid);
-        crate::println!("[gui_shell] terminal_focused: fid={}, title='{}'", fid, title);
+        crate::println!(
+            "[gui_shell] terminal_focused: fid={}, title='{}'",
+            fid,
+            title
+        );
         return title == "Terminal";
     }
     false
