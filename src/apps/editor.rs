@@ -1127,11 +1127,18 @@ mod tabs {
                 a.switch(idx);
                 crate::println!("[editor] opened {}", path);
             }
-            Err(err) => {
-                if pushed {
-                    a.bufs.pop();
-                }
-                crate::println!("[editor] open {}: {}", path, err);
+            Err(_) => {
+                // File does not exist yet: prepare an empty buffer bound to
+                // `path` so that Ctrl+S can save it as a new file.
+                let buf = &mut a.bufs[idx];
+                buf.filename = Some(path.to_string());
+                buf.buffer.clear();
+                buf.buffer.push(String::new());
+                buf.cursor_x = 0;
+                buf.cursor_y = 0;
+                buf.modified = false;
+                a.switch(idx);
+                crate::println!("[editor] new file {}", path);
             }
         }
         win_id
