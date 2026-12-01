@@ -305,6 +305,11 @@ impl Terminal {
                     return;
                 }
             }
+            // Also accept plain Ctrl+V for paste (fallback if shift not tracked)
+            if scancode == 0x2F {
+                crate::wm::gui_shell::paste_into_line();
+                return;
+            }
             match scancode {
                 0x2E => self.send_input(b"\x03"), // Ctrl+C = SIGINT
                 0x20 => self.send_input(b"\x04"), // Ctrl+D = EOF (scancode 0x20 = 'D')
