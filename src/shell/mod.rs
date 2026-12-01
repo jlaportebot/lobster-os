@@ -1530,7 +1530,6 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
                         _ => {}
                     },
                 }
-                crate::println!("clock: window opened");
             }
             0
         }
