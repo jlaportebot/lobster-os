@@ -326,8 +326,11 @@ impl Terminal {
                 _ => {}
             }
         } else {
-            // Regular key
-            if let Some(ch) = hid::scancode_to_ascii(scancode, shift) {
+            // Regular key — also handle Shift+V (scancode 0x2F) as paste
+            // in case only Shift modifier is tracked by the injected key event.
+            if shift && scancode == 0x2F {
+                crate::wm::gui_shell::paste_into_line();
+            } else if let Some(ch) = hid::scancode_to_ascii(scancode, shift) {
                 self.handle_key(ch as u8);
             }
         }
