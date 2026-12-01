@@ -12,6 +12,7 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use crate::display::fb::get_info;
 use crate::display::graphics::{draw_rect, draw_rect_outline, fill_rounded_rect};
 use crate::display::text::{self, Face, TextStyle};
+use crate::wm::controls::Rect;
 use crate::wm::notifications;
 use crate::wm::panel;
 use crate::wm::theme;
@@ -290,6 +291,34 @@ fn draw_quick_settings(
     draw_button(fb, theme, x0, y, "Clear All Notifications");
 }
 
+/// Geometry of one slider row. The label and the value share the label's
+/// line — the value is right-aligned to the bar's right edge — and the bar
+/// runs below, so everything stays inside the 50 px row pitch and rows
+/// never collide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct SliderLayout {
+    label: Rect,
+    value: Rect,
+    bar: Rect,
+}
+
+/// Pure layout of the slider whose row starts at `y`. `value_w` is the
+/// measured width of the value text, so the value rectangle is exact.
+fn slider_layout(x0: u32, y: u32, value_w: u32) -> SliderLayout {
+    let bar_w = POPUP_W - 2 * PAD - 4;
+    let bar_x = x0 + PAD + 2;
+    SliderLayout {
+        label: Rect::new(bar_x as i32, y as i32, bar_w, ROW_H),
+        value: Rect::new(
+            (bar_x + bar_w).saturating_sub(value_w) as i32,
+            y as i32,
+            value_w,
+            ROW_H,
+        ),
+        bar: Rect::new(bar_x as i32, y as i32 + 22, bar_w, 10),
+    }
+}
+
 fn draw_slider(
     fb: &crate::display::fb::FramebufferInfo,
     theme: &crate::wm::theme::Theme,
@@ -298,27 +327,47 @@ fn draw_slider(
     label: &str,
     value: u32,
 ) {
-    put(fb, x0 + PAD + 2, y, label, &body(theme.label_text));
-    let bar_w = POPUP_W - 2 * PAD - 4;
-    let bar_x = x0 + PAD + 2;
-    let bar_y = y + 22;
-    // Track
-    draw_rect(fb, bar_x, bar_y, bar_w, 10, theme.menu_border);
-    // Fill
-    let fill = bar_w * value / 100;
-    draw_rect(fb, bar_x, bar_y, fill, 10, crate::wm::theme::accent_color());
-    // Thumb
-    let thumb_x = bar_x + fill.saturating_sub(5);
-    fill_rounded_rect(fb, thumb_x, bar_y - 4, 10, 18, 5, theme.btn_bg_hover);
-    draw_rect_outline(fb, thumb_x, bar_y - 4, 10, 18, theme.btn_border);
-    // Value
+    let value_text = alloc::format!("{}%", value);
+    let value_style = body(theme.label_text_dim);
+    let layout = slider_layout(x0, y, text::width(&value_text, &value_style));
     put(
         fb,
-        x0 + PAD + 2,
-        y + 40,
-        &alloc::format!("{}%", value),
-        &body(theme.label_text_dim),
+        layout.label.x as u32,
+        layout.label.y as u32,
+        label,
+        &body(theme.label_text),
     );
+    put(
+        fb,
+        layout.value.x as u32,
+        layout.value.y as u32,
+        &value_text,
+        &value_style,
+    );
+    let bar = layout.bar;
+    // Track
+    draw_rect(
+        fb,
+        bar.x as u32,
+        bar.y as u32,
+        bar.w,
+        bar.h,
+        theme.menu_border,
+    );
+    // Fill
+    let fill = bar.w * value / 100;
+    draw_rect(
+        fb,
+        bar.x as u32,
+        bar.y as u32,
+        fill,
+        10,
+        crate::wm::theme::accent_color(),
+    );
+    // Thumb
+    let thumb_x = bar.x as u32 + fill.saturating_sub(5);
+    fill_rounded_rect(fb, thumb_x, bar.y as u32 - 4, 10, 18, 5, theme.btn_bg_hover);
+    draw_rect_outline(fb, thumb_x, bar.y as u32 - 4, 10, 18, theme.btn_border);
 }
 
 fn draw_toggle(
@@ -670,4 +719,32 @@ fn draw_battery(
 ) {
     header(fb, theme, x0, y0, "Power");
     bar(fb, theme, x0, y0 + 44, 100, "Battery (AC power)");
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quick_settings_value_labels_do_not_overlap() {
+        let x0 = 300;
+        let y0 = 400;
+        for value_w in [10u32, 20, 30] {
+            let row = slider_layout(x0, y0, value_w);
+            let next = slider_layout(x0, y0 + 50, value_w);
+            for r in [row.label, row.value, row.bar] {
+                for n in [next.label, next.value, next.bar] {
+                    assert!(
+                        !r.intersect(&n),
+                        "slider row at {y0} collides with next row at {}",
+                        y0 + 50
+                    );
+                }
+            }
+            // The value is right-aligned on the bar's right edge.
+            assert_eq!(row.value.right(), row.bar.right());
+            // Everything in the row ends before the next row begins.
+            assert!(row.bar.bottom() <= y0 as i32 + 50);
+        }
+    }
 }

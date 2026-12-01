@@ -24,6 +24,8 @@ const RESTORE: u32 = BASE + 12;
 const DELETE_PERM: u32 = BASE + 13;
 const PROPS: u32 = BASE + 14;
 const EMPTY_TRASH: u32 = BASE + 15;
+/// Show / hide dot-files in the listing (bound to Ctrl+H as well).
+const TOGGLE_HIDDEN: u32 = BASE + 16;
 /// Separator entries carry action id 0.
 const SEPARATOR: (&str, u32, bool) = ("---", 0, false);
 
@@ -76,12 +78,18 @@ fn background_menu(st: &mut State, x: u32, y: u32) {
         ViewMode::List => ("View as icons", VIEW_ICONS, false),
         ViewMode::Icons => ("View as list", VIEW_LIST, false),
     });
+    let hidden = if st.show_hidden {
+        "✓ Show hidden files"
+    } else {
+        "Show hidden files"
+    };
+    items.push((hidden, TOGGLE_HIDDEN, false));
     context_menu::show_with_state(x, y, &items);
 }
 
 /// Run a Files context-menu action; false when the id is not ours.
 pub fn dispatch(id: u32) -> bool {
-    if !(OPEN..=EMPTY_TRASH).contains(&id) {
+    if !(OPEN..=TOGGLE_HIDDEN).contains(&id) {
         return false;
     }
     let Some(st) = super::state::get() else {
@@ -103,6 +111,7 @@ pub fn dispatch(id: u32) -> bool {
         REFRESH => nav::refresh(st),
         VIEW_LIST => actions::set_view(st, ViewMode::List),
         VIEW_ICONS => actions::set_view(st, ViewMode::Icons),
+        TOGGLE_HIDDEN => st.toggle_hidden_files(),
         _ => {}
     }
     crate::wm::dirty::mark();

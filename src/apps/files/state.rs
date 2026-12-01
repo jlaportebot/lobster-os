@@ -87,6 +87,8 @@ pub struct State {
     pub reveal: Option<usize>,
     /// The trash holds something (drives its icon).
     pub trash_full: bool,
+    /// Whether dot-files (names starting with `.`) are shown.
+    pub show_hidden: bool,
     pub props: Option<PropsPanel>,
     pub drag: DragState,
     pub drop: Option<DropTarget>,
@@ -119,6 +121,7 @@ impl State {
             clicks: ClickTracker::new(),
             reveal: None,
             trash_full: false,
+            show_hidden: false,
             props: None,
             drag: DragState::Idle,
             drop: None,
@@ -168,6 +171,12 @@ impl State {
     #[must_use]
     pub fn index_of(&self, name: &str) -> Option<usize> {
         self.entries.iter().position(|e| e.name == name)
+    }
+
+    /// Show or hide dot-files (names starting with `.`) in the listing.
+    /// Bound to Ctrl+H.
+    pub fn toggle_hidden_files(&mut self) {
+        self.show_hidden = !self.show_hidden;
     }
 }
 
@@ -226,5 +235,15 @@ mod tests {
         assert!(st.has_name("a.txt") && !st.has_name("A.txt"));
         assert_eq!(st.index_of("a.txt"), Some(0));
         assert_eq!(st.path_of(0), Some("/a.txt".into()));
+    }
+
+    #[test]
+    fn ctrl_h_toggles_hidden_files() {
+        let mut st = State::new("/home/user");
+        assert!(!st.show_hidden);
+        st.toggle_hidden_files();
+        assert!(st.show_hidden);
+        st.toggle_hidden_files();
+        assert!(!st.show_hidden);
     }
 }

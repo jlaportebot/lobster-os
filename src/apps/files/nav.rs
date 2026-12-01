@@ -95,6 +95,7 @@ pub fn load(st: &mut State) {
         match VfsFs.list(&cwd) {
             Ok(mut entries) => {
                 model::sort_entries(&mut entries, st.sort);
+                model::filter_hidden(&mut entries, st.show_hidden);
                 st.entries = entries;
                 break;
             }

@@ -7,13 +7,28 @@ use super::layout::{self, Layout, Rect};
 use super::model::{self, Item, Mode, PowerAction};
 use super::{screen_layout, state, visible_list, Target};
 use crate::display::fb::FramebufferInfo;
-use crate::display::graphics::{blend_rect, blend_rounded_rect, fill_circle, fill_rounded_rect};
+use crate::display::graphics::{
+    blend_rect, blend_rounded_rect, fill_circle, fill_rounded_rect, fx,
+};
 use crate::display::icons::{self, Glyph};
 use crate::display::text::{self, Face, TextStyle};
 use crate::wm::theme::{self, Theme};
 
-/// Surface opacity: translucent enough to hint at the desktop behind it.
-const SURFACE_ALPHA: u8 = 0xF5;
+/// Filled menu surface: fully opaque so the desktop underneath cannot show
+/// through. (The shadow around it is intentionally translucent.)
+fn draw_surface(fb: &FramebufferInfo, theme: &Theme, menu: Rect) {
+    draw_shadow(fb, menu);
+    fill_rounded_rect(
+        fb,
+        menu.x,
+        menu.y,
+        menu.w,
+        menu.h,
+        layout::MENU_RADIUS,
+        theme.menu_bg,
+    );
+}
+
 /// Layers of the soft shadow and the opacity of each.
 const SHADOW_STEPS: u32 = 6;
 const SHADOW_ALPHA: u8 = 10;
@@ -422,5 +437,24 @@ pub fn draw(fb: &FramebufferInfo) {
     draw_bar(fb, theme, &layout);
     if state().nav.power_open {
         draw_power_menu(fb, theme, &layout);
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn start_menu_surface_is_opaque() {
+        // Bright blue desktop behind the menu.
+        let mut pixels = [0xFF0000FF_u32; 120 * 120];
+        let screen = FramebufferInfo::empty();
+        // SAFETY: `pixels` holds 120*120 u32s and outlives `target`.
+        let target = unsafe { screen.surface(pixels.as_mut_ptr(), 0, 0, 120, 120) };
+        let theme = theme::current();
+        draw_surface(&target, theme, Rect::new(10, 10, 100, 100));
+        // An interior pixel must be exactly the menu background, not a blend
+        // with the desktop behind it.
+        assert_eq!(pixels[50 * 120 + 50], fx(theme.menu_bg));
     }
 }
