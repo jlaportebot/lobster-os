@@ -388,7 +388,7 @@ fn sample(src: &[u32], src_w: u32, src_h: u32, fx: u32, fy: u32, step_x: u32, st
 /// Read one wallpaper row into `dst`: the cached picture row when a picture
 /// is active and the cache matches the framebuffer size, else the gradient.
 pub fn stored_row(y: u32, dst: &mut [u32]) {
-    let fb = get_info();
+    let fb = device_info();
     let row_pixels = fb.width as usize;
     let limit = dst.len().min(row_pixels);
     if limit == 0 {
