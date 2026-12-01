@@ -154,6 +154,7 @@ const APP_NAMES: &[(&[&str], Icon)] = &[
     (&["About", "Help"], Icon::AppAbout),
     (&["Welcome"], Icon::AppWelcome),
     (&["Python"], Icon::AppPython),
+    (&["Clock", "Alarm"], Icon::AppGeneric),
 ];
 
 /// Tile for a start-menu or launcher name (case-insensitive). Unknown names,
@@ -276,6 +277,7 @@ mod tests {
             ("Browser", Icon::AppBrowser),
             ("Notes", Icon::AppNotes),
             ("About", Icon::AppAbout),
+            ("Clock", Icon::AppGeneric),
         ];
         for entry in crate::wm::start_menu::APPS {
             let found = expected.iter().find(|(n, _)| *n == entry.name);

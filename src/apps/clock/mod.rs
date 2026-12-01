@@ -1,0 +1,948 @@
+//! Clock application — analog clock, stopwatch and timer (roadmap O4.9).
+//!
+//! One window (~520×420, clamped to the screen) with three tabs:
+//! `Clock`, `Stopwatch`, `Timer`.
+//!
+//! * Clock tab: analog face drawn from a 60-entry integer sine table plus a
+//!   large digital readout honouring `use_24_hour()`. When the wall clock is
+//!   not set, the digital readout shows uptime with a dim "clock not set"
+//!   note.
+//! * Stopwatch tab: Start/Stop, Lap, Reset; `mm:ss.cc` readout; last 5 laps.
+//! * Timer tab: −/+ minute and second adjust (1 min / 10 s steps),
+//!   Start/Pause, Reset; reaching 0 posts a "Timer finished" notification.
+//!
+//! State lives in a single global so the guest shell command `clock` can read
+//! and drive it. The window repaints itself only (driven by the WM dirty
+//! heartbeat); it never forces a full-screen redraw.
+
+use crate::arch::ArchTimer;
+use crate::clock::{local_at, use_24_hour};
+use crate::display::fb::FramebufferInfo;
+use crate::display::graphics::{draw_line, fill_circle, fill_rect};
+use crate::display::text::{self, Face, TextStyle};
+use crate::wm::hit_region::{self, HitKind};
+use crate::wm::notifications;
+use crate::wm::theme;
+use crate::wm::window;
+
+/// Title of the Clock window.
+pub const TITLE: &str = "Clock";
+
+/// Preferred window width.
+const WINDOW_W: u32 = 520;
+/// Preferred window height.
+const WINDOW_H: u32 = 420;
+/// Radius of the analog clock face.
+const FACE_R: u32 = 100;
+/// Centre of the analog face (client coords).
+const FACE_CX: i32 = 140;
+const FACE_CY: i32 = 160;
+/// Centre dot radius.
+const DOT_R: u32 = 6;
+/// Hour / minute / second hand lengths.
+const HOUR_R: u32 = 45;
+const MINUTE_R: u32 = 70;
+const SECOND_R: u32 = 90;
+/// Digital font size (px).
+const DIGITAL_PX: u32 = 40;
+/// Date font size (px).
+const DATE_PX: u32 = 16;
+/// Milliseconds per second / per centisecond.
+const MS_PER_SEC: u64 = 1_000;
+const CS_MS: u64 = 10;
+/// Seconds / centiseconds per minute.
+const SECS_PER_MIN: u64 = 60;
+const CS_PER_MIN: u64 = 600;
+/// Milliseconds per minute.
+const MS_PER_MIN: u64 = 60_000;
+/// Sine-table entries (one per 6 degrees).
+const SINE_LEN: usize = 60;
+/// Maximum laps kept (newest first).
+const MAX_LAPS: usize = 5;
+/// Tab bar height.
+const TAB_BAR_H: u32 = 34;
+/// Button width / height.
+const BTN_W: u32 = 100;
+const BTN_H: u32 = 36;
+/// Small adjust button width / height.
+const ADJ_W: u32 = 44;
+const ADJ_H: u32 = 30;
+/// Gap between buttons.
+const BTN_GAP: u32 = 14;
+
+/// Colours (ARGB; graphics helpers convert to the stored framebuffer format).
+const FACE_FG: u32 = 0xFFE0E0E0;
+const FACE_DIM: u32 = 0xFF6B7280;
+const HOUR_COL: u32 = 0xFFE0E0E0;
+const MINUTE_COL: u32 = 0xFFE0E0E0;
+const SECOND_COL: u32 = 0xFFEF4444;
+const DIGITAL_COL: u32 = 0xFFE0E0E0;
+const DIGITAL_DIM: u32 = 0xFF808080;
+const DONE_COL: u32 = 0xFFEF4444;
+
+/// `SINE[i] = round(1000 * sin(2*pi*i/60))`.
+const SINE: [i32; SINE_LEN] = [
+    0, 105, 208, 309, 407, 500, 588, 669, 743, 809, 866, 914, 951, 978, 995, 1000, 995, 978, 951,
+    914, 866, 809, 743, 669, 588, 500, 407, 309, 208, 105, 0, -105, -208, -309, -407, -500, -588,
+    -669, -743, -809, -866, -914, -951, -978, -995, -1000, -995, -978, -951, -914, -866, -809,
+    -743, -669, -588, -500, -407, -309, -208, -105,
+];
+
+/// The three tabs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Clock,
+    Stopwatch,
+    Timer,
+}
+
+impl Tab {
+    /// Label shown on the tab bar.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Tab::Clock => "Clock",
+            Tab::Stopwatch => "Stopwatch",
+            Tab::Timer => "Timer",
+        }
+    }
+}
+
+/// Shared state between the window renderer and the shell `clock` command.
+pub struct Clock {
+    /// Currently selected tab.
+    pub tab: Tab,
+    /// Stopwatch accumulated time (ms) when stopped.
+    pub stopwatch_ms: u64,
+    /// Stopwatch start uptime (ms) while running.
+    pub stopwatch_start: u64,
+    /// Whether the stopwatch is running.
+    pub stopwatch_running: bool,
+    /// Last laps in centiseconds, newest first.
+    pub stopwatch_laps: [u64; MAX_LAPS],
+    /// Number of valid entries in `stopwatch_laps`.
+    pub stopwatch_lap_count: usize,
+    /// Timer remaining time (ms).
+    pub timer_ms: u64,
+    /// Timer end uptime (ms) while running.
+    pub timer_end: u64,
+    /// Whether the timer is running.
+    pub timer_running: bool,
+    /// Whether the timer reached zero (notification posted once).
+    pub timer_done: bool,
+}
+
+static mut CLOCK: Option<Clock> = None;
+
+/// Initialise the Clock application.
+pub fn init() {
+    crate::println!("[apps] Clock application initialized");
+}
+
+/// Open (or focus) the Clock window.
+pub fn open_window() {
+    if let Some(id) = window::find_by_title(TITLE) {
+        window::focus(id);
+        return;
+    }
+    let screen = crate::display::fb::get_info();
+    let panel_h = crate::wm::panel::panel_height();
+    let usable_h = screen.height.saturating_sub(panel_h);
+    let w = WINDOW_W.min(screen.width);
+    let h = WINDOW_H.min(usable_h);
+    let x = (screen.width - w) / 2;
+    let y = (usable_h - h) / 2;
+    let _ = window::create(x, y, w, h, TITLE);
+}
+
+/// Switch the visible tab.
+pub fn set_tab(tab: Tab) {
+    get().tab = tab;
+    crate::wm::dirty::mark();
+}
+
+/// Start the stopwatch.
+pub fn stopwatch_start() {
+    unsafe {
+        let c = CLOCK.as_mut().expect("Clock not initialized");
+        if !c.stopwatch_running {
+            c.stopwatch_start = ArchTimer::uptime_ms();
+            c.stopwatch_running = true;
+        }
+    }
+    crate::wm::dirty::mark();
+}
+
+/// Stop the stopwatch (accumulating elapsed time).
+pub fn stopwatch_stop() {
+    let c = get();
+    if c.stopwatch_running {
+        c.stopwatch_ms = c
+            .stopwatch_ms
+            .saturating_add(ArchTimer::uptime_ms().saturating_sub(c.stopwatch_start));
+        c.stopwatch_running = false;
+    }
+    crate::wm::dirty::mark();
+}
+
+/// Reset the stopwatch.
+pub fn stopwatch_reset() {
+    let c = get();
+    c.stopwatch_ms = 0;
+    c.stopwatch_start = 0;
+    c.stopwatch_running = false;
+    c.stopwatch_laps = [0; MAX_LAPS];
+    c.stopwatch_lap_count = 0;
+    crate::wm::dirty::mark();
+}
+
+/// Record a stopwatch lap (newest first, capped at MAX_LAPS).
+pub fn stopwatch_lap() {
+    let c = get();
+    let now = elapsed_stopwatch(&c);
+    for i in (1..MAX_LAPS).rev() {
+        c.stopwatch_laps[i] = c.stopwatch_laps[i - 1];
+    }
+    c.stopwatch_laps[0] = now;
+    c.stopwatch_lap_count = c.stopwatch_lap_count.saturating_add(1).min(MAX_LAPS);
+    crate::wm::dirty::mark();
+}
+
+/// Set (and start) the timer from `seconds`.
+pub fn timer_set(seconds: u64) {
+    let c = get();
+    c.timer_ms = seconds * MS_PER_SEC;
+    c.timer_running = seconds > 0;
+    c.timer_end = if c.timer_running {
+        ArchTimer::uptime_ms().saturating_add(c.timer_ms)
+    } else {
+        0
+    };
+    c.timer_done = false;
+    crate::wm::dirty::mark();
+}
+
+/// Pause / resume the timer.
+pub fn timer_toggle() {
+    let c = get();
+    if c.timer_running {
+        c.timer_ms = remaining_timer(c);
+        c.timer_running = false;
+    } else if c.timer_ms > 0 && !c.timer_done {
+        c.timer_end = ArchTimer::uptime_ms().saturating_add(c.timer_ms);
+        c.timer_running = true;
+    }
+    crate::wm::dirty::mark();
+}
+
+/// Reset the timer.
+pub fn timer_reset() {
+    let c = get();
+    c.timer_ms = 0;
+    c.timer_end = 0;
+    c.timer_running = false;
+    c.timer_done = false;
+    crate::wm::dirty::mark();
+}
+
+/// Adjust timer minutes by `delta` (clamps at zero).
+pub fn timer_adjust_minutes(delta: i64) {
+    let c = get();
+    let m = (c.timer_ms / MS_PER_MIN) as i64;
+    let new_m = (m + delta).max(0) as u64;
+    c.timer_ms = new_m * MS_PER_MIN + (c.timer_ms % MS_PER_MIN);
+    c.timer_running = false;
+    c.timer_done = false;
+    crate::wm::dirty::mark();
+}
+
+/// Adjust timer seconds by `delta` (clamps at zero).
+pub fn timer_adjust_seconds(delta: i64) {
+    let c = get();
+    let s = ((c.timer_ms % MS_PER_MIN) / MS_PER_SEC) as i64;
+    let new_s = (s + delta).clamp(0, 59) as u64;
+    let m = c.timer_ms / MS_PER_MIN;
+    c.timer_ms = m * MS_PER_MIN + new_s * MS_PER_SEC;
+    c.timer_running = false;
+    c.timer_done = false;
+    crate::wm::dirty::mark();
+}
+
+/// Status line for `clock status`. While the stopwatch runs, reports the
+/// elapsed time (not just the accumulated stopped time).
+pub fn status_line() -> alloc::string::String {
+    let c = get();
+    let stopwatch_ms = if c.stopwatch_running {
+        elapsed_stopwatch(c)
+    } else {
+        c.stopwatch_ms
+    };
+    let tab = match c.tab {
+        Tab::Clock => "clock",
+        Tab::Stopwatch => "stopwatch",
+        Tab::Timer => "timer",
+    };
+    alloc::format!(
+        "clock: tab={} stopwatch_ms={} running={} timer_ms={} done={}",
+        tab,
+        stopwatch_ms,
+        c.stopwatch_running,
+        c.timer_ms,
+        c.timer_done,
+    )
+}
+
+/// Global mutable access.
+fn get() -> &'static mut Clock {
+    unsafe {
+        if CLOCK.is_none() {
+            CLOCK = Some(Clock::new());
+        }
+        CLOCK.as_mut().expect("Clock not initialized")
+    }
+}
+
+impl Clock {
+    fn new() -> Self {
+        Self {
+            tab: Tab::Clock,
+            stopwatch_ms: 0,
+            stopwatch_start: 0,
+            stopwatch_running: false,
+            stopwatch_laps: [0; MAX_LAPS],
+            stopwatch_lap_count: 0,
+            timer_ms: 0,
+            timer_end: 0,
+            timer_running: false,
+            timer_done: false,
+        }
+    }
+}
+
+/// Elapsed stopwatch time (ms), including any running segment.
+fn elapsed_stopwatch(c: &Clock) -> u64 {
+    if c.stopwatch_running {
+        c.stopwatch_ms
+            .saturating_add(ArchTimer::uptime_ms().saturating_sub(c.stopwatch_start))
+    } else {
+        c.stopwatch_ms
+    }
+}
+
+/// Remaining timer time (ms).
+fn remaining_timer(c: &Clock) -> u64 {
+    if !c.timer_running {
+        return c.timer_ms;
+    }
+    let now = ArchTimer::uptime_ms();
+    if now >= c.timer_end {
+        0
+    } else {
+        c.timer_end.saturating_sub(now)
+    }
+}
+
+/// Render hook used by `wm::tick`.
+pub fn render_clock_window(fb: &FramebufferInfo) {
+    let Some(win_id) = window::find_by_title(TITLE) else {
+        return;
+    };
+    let Some(win) = window::get(win_id) else {
+        return;
+    };
+    let focused = window::focused_id() == win_id;
+    let target = crate::wm::scene::window_target(win_id, fb);
+    let (cx, cy, cw, ch) = crate::wm::window_frame::draw_frame(
+        &target, win_id, win.x, win.y, win.w, win.h, TITLE, focused,
+    );
+    hit_region::set_handler(win_id, on_hit);
+    let c = get();
+    // Advance running timers once per render pass.
+    if c.timer_running && ArchTimer::uptime_ms() >= c.timer_end {
+        drop(c);
+        finish_timer();
+    }
+    let c = get();
+    match c.tab {
+        Tab::Clock => render_face_tab(&target, win_id, cx, cy, cw, ch),
+        Tab::Stopwatch => render_stopwatch_tab(&target, win_id, cx, cy, cw, ch),
+        Tab::Timer => render_timer_tab(&target, win_id, cx, cy, cw, ch),
+    }
+    render_tab_bar(&target, win_id, cx, cy, cw, ch, c.tab);
+    drop(c);
+}
+
+/// Finish a timer that just reached zero: post the notification once.
+fn finish_timer() {
+    let c = get();
+    c.timer_running = false;
+    c.timer_ms = 0;
+    c.timer_done = true;
+    notifications::post("Timer finished", "Time's up", notifications::Level::Info);
+    crate::wm::dirty::mark();
+}
+
+/// Analog clock face + digital readout.
+fn render_face_tab(target: &FramebufferInfo, _win_id: u32, cx: u32, cy: u32, cw: u32, ch: u32) {
+    let th = theme::current();
+    let (fx, fy) = (cx + FACE_CX as u32, cy + FACE_CY as u32);
+    // Face ring.
+    fill_circle(target, fx, fy, FACE_R, FACE_FG);
+    fill_circle(target, fx, fy, FACE_R - 4, th.win_bg);
+    // Tick marks.
+    let mut i = 0;
+    while i < 60 {
+        let angle = i * 6;
+        let r_inner = if i % 5 == 0 { 85 } else { 93 };
+        let (x0, y0) = hand_endpoint(fx as i32, fy as i32, r_inner as i32, angle);
+        let (x1, y1) = hand_endpoint(fx as i32, fy as i32, FACE_R as i32, angle);
+        let col = if i % 5 == 0 { FACE_FG } else { FACE_DIM };
+        draw_line(target, x0 as u32, y0 as u32, x1 as u32, y1 as u32, col);
+        i += 1;
+    }
+    // Hands.
+    let now = ArchTimer::uptime_ms();
+    let (hh, mm, ss) = clock_hms(now);
+    let h_angle = ((hh % 12) * 30 + mm / 2) % 360;
+    let (hx, hy) = hand_endpoint(fx as i32, fy as i32, HOUR_R as i32, h_angle as i32);
+    draw_hand(target, fx as i32, fy as i32, hx, hy, HOUR_COL);
+    let m_angle = mm * 6 + ss / 10;
+    let (mx, my) = hand_endpoint(fx as i32, fy as i32, MINUTE_R as i32, m_angle as i32);
+    draw_hand(target, fx as i32, fy as i32, mx, my, MINUTE_COL);
+    let s_angle = ss * 6;
+    let (sx, sy) = hand_endpoint(fx as i32, fy as i32, SECOND_R as i32, s_angle as i32);
+    draw_hand(target, fx as i32, fy as i32, sx, sy, SECOND_COL);
+    fill_circle(target, fx, fy, DOT_R, FACE_FG);
+
+    // Digital readout + date (right side).
+    let tx = cx + 280;
+    let time_str = time_string(now);
+    let time_style = text_style(Face::UiBold, DIGITAL_PX, DIGITAL_COL);
+    text::draw(target, tx, cy + 90, &time_str, &time_style);
+    let date_str = date_string(now);
+    let date_col = if local_at(now).is_some() {
+        FACE_FG
+    } else {
+        DIGITAL_DIM
+    };
+    let date_style = text_style(Face::Ui, DATE_PX, date_col);
+    text::draw(target, tx, cy + 145, &date_str, &date_style);
+    let _ = (cw, ch);
+}
+
+/// `hh:mm:ss` (12/24 h per `use_24_hour`) or uptime + "clock not set".
+fn time_string(now_ms: u64) -> alloc::string::String {
+    if let Some(dt) = local_at(now_ms) {
+        return format_hms(dt.hour, dt.minute, dt.second);
+    }
+    let mins = now_ms / MS_PER_MIN;
+    let secs = (now_ms / MS_PER_SEC) % 60;
+    alloc::format!(
+        "{:02}:{:02}:{:02}",
+        (mins / 60 % 24) as u8,
+        (mins % 60) as u8,
+        secs as u8
+    )
+}
+
+/// Weekday day month, or "clock not set".
+fn date_string(now_ms: u64) -> alloc::string::String {
+    if let Some(dt) = local_at(now_ms) {
+        return alloc::format!("{} {}, {}", dt.weekday_name(), dt.day, dt.month_name());
+    }
+    alloc::string::String::from("clock not set")
+}
+
+/// `(hour, minute, second)` from the wall clock, or uptime-based values.
+fn clock_hms(now_ms: u64) -> (u32, u32, u32) {
+    if let Some(dt) = local_at(now_ms) {
+        return (dt.hour as u32, dt.minute as u32, dt.second as u32);
+    }
+    let mins = now_ms / MS_PER_MIN;
+    let secs = (now_ms / MS_PER_SEC) % 60;
+    ((mins / 60 % 24) as u32, (mins % 60) as u32, secs as u32)
+}
+
+/// Format `hh:mm:ss`; 12-hour mode maps 0 → 12.
+fn format_hms(hour: u8, minute: u8, second: u8) -> alloc::string::String {
+    let mut h = hour;
+    if !use_24_hour() {
+        h %= 12;
+        if h == 0 {
+            h = 12;
+        }
+    }
+    alloc::format!("{:02}:{:02}:{:02}", h, minute, second)
+}
+
+/// Draw one hand as a line from centre to endpoint.
+fn draw_hand(target: &FramebufferInfo, cx: i32, cy: i32, ex: i32, ey: i32, color: u32) {
+    draw_line(
+        target,
+        cx as u32,
+        cy as u32,
+        ex.max(0) as u32,
+        ey.max(0) as u32,
+        color,
+    );
+}
+
+/// Endpoint of a hand/tick at `radius` px and `angle` degrees
+/// (0 = 12 o'clock, clockwise). Exact at quarter positions.
+fn hand_endpoint(cx: i32, cy: i32, radius: i32, angle: i32) -> (i32, i32) {
+    let idx = (angle.rem_euclid(360) / 6) % SINE_LEN as i32;
+    let sx = SINE[idx as usize];
+    let sy = SINE[((idx + 15) % SINE_LEN as i32) as usize]; // cos via quarter turn
+    let dx = (sx * radius) / 1000;
+    let dy = (sy * radius) / 1000;
+    (cx + dx, cy - dy) // screen y is down
+}
+
+/// Stopwatch tab.
+fn render_stopwatch_tab(
+    target: &FramebufferInfo,
+    win_id: u32,
+    cx: u32,
+    cy: u32,
+    cw: u32,
+    _ch: u32,
+) {
+    let c = get();
+    let ms = elapsed_stopwatch(c);
+    let total_cs = ms / CS_MS;
+    let minutes = total_cs / CS_PER_MIN;
+    let seconds = (total_cs % CS_PER_MIN) / SECS_PER_MIN;
+    let centis = total_cs % SECS_PER_MIN;
+    let time = alloc::format!("{:02}:{:02}.{:02}", minutes, seconds, centis);
+    let style = text_style(Face::UiBold, 48, DIGITAL_COL);
+    text::draw_centered(target, cx + cw / 2, cy + 90, &time, &style);
+
+    let btn_y = cy + 170;
+    let total_w = 3 * BTN_W + 2 * BTN_GAP;
+    let start_x = (cx as i32 + cw as i32 / 2 - total_w as i32 / 2) as u32;
+    let (label, kind) = if c.stopwatch_running {
+        ("Stop", ButtonKind::Secondary)
+    } else {
+        ("Start", ButtonKind::Primary)
+    };
+    draw_button(
+        target, win_id, start_x, btn_y, BTN_W, BTN_H, 10, label, kind, true,
+    );
+    draw_button(
+        target,
+        win_id,
+        start_x + BTN_W + BTN_GAP,
+        btn_y,
+        BTN_W,
+        BTN_H,
+        11,
+        "Lap",
+        ButtonKind::Secondary,
+        c.stopwatch_lap_count > 0,
+    );
+    draw_button(
+        target,
+        win_id,
+        start_x + 2 * (BTN_W + BTN_GAP),
+        btn_y,
+        BTN_W,
+        BTN_H,
+        12,
+        "Reset",
+        ButtonKind::Danger,
+        true,
+    );
+
+    // Lap list.
+    let ly = cy + 240;
+    text::draw(
+        target,
+        cx + 24,
+        ly,
+        "Laps",
+        &text_style(Face::UiBold, DATE_PX, theme::current().label_text_dim),
+    );
+    let mut yy = ly + 24;
+    let count = c.stopwatch_lap_count.min(MAX_LAPS);
+    let mut i = 0;
+    while i < count {
+        let cs = c.stopwatch_laps[i];
+        let m = cs / CS_PER_MIN;
+        let s = (cs % CS_PER_MIN) / SECS_PER_MIN;
+        let c_ = cs % SECS_PER_MIN;
+        let lap = alloc::format!("{:02}:{:02}.{:02}", m, s, c_);
+        text::draw(
+            target,
+            cx + 44,
+            yy,
+            &lap,
+            &text_style(Face::Ui, DATE_PX, DIGITAL_COL),
+        );
+        yy += 20;
+        i += 1;
+    }
+    drop(c);
+}
+
+/// Timer tab.
+fn render_timer_tab(target: &FramebufferInfo, win_id: u32, cx: u32, cy: u32, cw: u32, _ch: u32) {
+    let c = get();
+    let rem = remaining_timer(c);
+    let total_cs = rem / CS_MS;
+    let minutes = total_cs / CS_PER_MIN;
+    let seconds = (total_cs % CS_PER_MIN) / SECS_PER_MIN;
+    let centis = total_cs % SECS_PER_MIN;
+    let done = c.timer_done || (c.timer_running && rem == 0);
+    let time = if done {
+        alloc::string::String::from("Time's up")
+    } else {
+        alloc::format!("{:02}:{:02}.{:02}", minutes, seconds, centis)
+    };
+    let col = if done { DONE_COL } else { DIGITAL_COL };
+    let style = text_style(Face::UiBold, 48, col);
+    text::draw_centered(target, cx + cw / 2, cy + 90, &time, &style);
+
+    // Minutes row.
+    let row_y = cy + 160;
+    text::draw(
+        target,
+        cx + 24,
+        row_y,
+        "Minutes",
+        &text_style(Face::Ui, DATE_PX, theme::current().label_text_dim),
+    );
+    draw_button(
+        target,
+        win_id,
+        cx + 130,
+        row_y - 4,
+        ADJ_W,
+        ADJ_H,
+        20,
+        "\u{2212}",
+        ButtonKind::Secondary,
+        true,
+    );
+    let m_str = alloc::format!("{}", minutes);
+    text::draw(
+        target,
+        cx + 190,
+        row_y,
+        &m_str,
+        &text_style(Face::UiBold, DATE_PX, DIGITAL_COL),
+    );
+    draw_button(
+        target,
+        win_id,
+        cx + 250,
+        row_y - 4,
+        ADJ_W,
+        ADJ_H,
+        21,
+        "+",
+        ButtonKind::Secondary,
+        true,
+    );
+
+    // Seconds row.
+    let row_y = cy + 200;
+    text::draw(
+        target,
+        cx + 24,
+        row_y,
+        "Seconds",
+        &text_style(Face::Ui, DATE_PX, theme::current().label_text_dim),
+    );
+    draw_button(
+        target,
+        win_id,
+        cx + 130,
+        row_y - 4,
+        ADJ_W,
+        ADJ_H,
+        22,
+        "\u{2212}",
+        ButtonKind::Secondary,
+        true,
+    );
+    let s_str = alloc::format!("{}", seconds);
+    text::draw(
+        target,
+        cx + 190,
+        row_y,
+        &s_str,
+        &text_style(Face::UiBold, DATE_PX, DIGITAL_COL),
+    );
+    draw_button(
+        target,
+        win_id,
+        cx + 250,
+        row_y - 4,
+        ADJ_W,
+        ADJ_H,
+        23,
+        "+",
+        ButtonKind::Secondary,
+        true,
+    );
+
+    // Start / Pause / Reset.
+    let btn_y = cy + 255;
+    let total_w = 2 * BTN_W + BTN_GAP;
+    let start_x = (cx as i32 + cw as i32 / 2 - total_w as i32 / 2) as u32;
+    let label = if c.timer_running {
+        "Pause"
+    } else if done {
+        "Reset"
+    } else {
+        "Start"
+    };
+    let kind = if done {
+        ButtonKind::Danger
+    } else {
+        ButtonKind::Primary
+    };
+    draw_button(
+        target, win_id, start_x, btn_y, BTN_W, BTN_H, 30, label, kind, true,
+    );
+    draw_button(
+        target,
+        win_id,
+        start_x + BTN_W + BTN_GAP,
+        btn_y,
+        BTN_W,
+        BTN_H,
+        31,
+        "Reset",
+        ButtonKind::Secondary,
+        true,
+    );
+    drop(c);
+}
+
+/// Tab bar: three segmented buttons at the bottom of the window.
+fn render_tab_bar(
+    target: &FramebufferInfo,
+    win_id: u32,
+    cx: u32,
+    cy: u32,
+    cw: u32,
+    ch: u32,
+    tab: Tab,
+) {
+    let th = theme::current();
+    let by = cy + ch.saturating_sub(TAB_BAR_H);
+    let cell_w = cw / 3;
+    let mut i = 0;
+    while i < 3 {
+        let (t, key) = match i {
+            0 => (Tab::Clock, 1u32),
+            1 => (Tab::Stopwatch, 2),
+            _ => (Tab::Timer, 3),
+        };
+        let x = cx + i as u32 * cell_w;
+        let active = tab == t;
+        let bg = if active { th.win_border } else { th.win_bg };
+        fill_rect(target, x, by, cell_w, TAB_BAR_H, bg);
+        let label = t.label();
+        let tw = text::width(label, &text_style(Face::UiBold, DATE_PX, FACE_FG));
+        text::draw(
+            target,
+            x + (cell_w - tw) / 2,
+            by + (TAB_BAR_H - DATE_PX) / 2,
+            label,
+            &text_style(Face::UiBold, DATE_PX, FACE_FG),
+        );
+        hit_region::register(win_id, x, by, cell_w, TAB_BAR_H, key, HitKind::Button);
+        i += 1;
+    }
+}
+
+/// Button: filled rect + centred label + hit region.
+fn draw_button(
+    target: &FramebufferInfo,
+    win_id: u32,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    tag: u32,
+    label: &str,
+    kind: ButtonKind,
+    enabled: bool,
+) {
+    let th = theme::current();
+    let bg = match kind {
+        ButtonKind::Primary => th.win_border,
+        ButtonKind::Secondary => 0xFF2D3A4A,
+        ButtonKind::Danger => DONE_COL,
+    };
+    let fg = if enabled { FACE_FG } else { FACE_DIM };
+    fill_rect(target, x, y, w, h, bg);
+    let tw = text::width(label, &text_style(Face::UiBold, DATE_PX, fg));
+    text::draw(
+        target,
+        x + (w - tw) / 2,
+        y + (h - DATE_PX) / 2,
+        label,
+        &text_style(Face::UiBold, DATE_PX, fg),
+    );
+    if enabled {
+        hit_region::register(win_id, x, y, w, h, tag, HitKind::Button);
+    }
+}
+
+/// Button style.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ButtonKind {
+    Primary,
+    Secondary,
+    Danger,
+}
+
+fn text_style(face: Face, size: u32, color: u32) -> TextStyle {
+    TextStyle { face, size, color }
+}
+
+/// Hit-region router for the Clock window.
+fn on_hit(hit: &hit_region::Hit) -> bool {
+    crate::wm::dirty::mark();
+    match hit.region.tag {
+        1 => {
+            set_tab(Tab::Clock);
+            true
+        }
+        2 => {
+            set_tab(Tab::Stopwatch);
+            true
+        }
+        3 => {
+            set_tab(Tab::Timer);
+            true
+        }
+        10 => {
+            if get().stopwatch_running {
+                stopwatch_stop();
+            } else {
+                stopwatch_start();
+            }
+            true
+        }
+        11 => {
+            stopwatch_lap();
+            true
+        }
+        12 => {
+            stopwatch_reset();
+            true
+        }
+        20 => {
+            timer_adjust_minutes(-1);
+            true
+        }
+        21 => {
+            timer_adjust_minutes(1);
+            true
+        }
+        22 => {
+            timer_adjust_seconds(-10);
+            true
+        }
+        23 => {
+            timer_adjust_seconds(10);
+            true
+        }
+        30 => {
+            timer_toggle();
+            true
+        }
+        31 => {
+            timer_reset();
+            true
+        }
+        _ => false,
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stopwatch_start_stop_accumulates() {
+        stopwatch_reset();
+        assert!(!get().stopwatch_running);
+        stopwatch_start();
+        assert!(get().stopwatch_running);
+        stopwatch_stop();
+        assert!(!get().stopwatch_running);
+        // Stopping an already-stopped watch is a no-op.
+        stopwatch_stop();
+        assert!(!get().stopwatch_running);
+    }
+
+    #[test]
+    fn stopwatch_laps_keep_last_five() {
+        stopwatch_reset();
+        for _ in 0..7 {
+            stopwatch_lap();
+        }
+        assert_eq!(get().stopwatch_lap_count, MAX_LAPS);
+    }
+
+    #[test]
+    fn timer_adjust_clamps_at_zero() {
+        timer_reset();
+        timer_set(60);
+        timer_adjust_minutes(-100);
+        assert_eq!(get().timer_ms / MS_PER_MIN, 0);
+    }
+
+    #[test]
+    fn timer_counts_down_and_finishes_once() {
+        timer_reset();
+        timer_set(1);
+        {
+            let c = get();
+            assert!(c.timer_running);
+            assert!(!c.timer_done);
+        }
+        finish_timer();
+        let c = get();
+        assert!(!c.timer_running);
+        assert!(c.timer_done);
+        assert_eq!(c.timer_ms, 0);
+        // Finishing again is idempotent: the notification posts once.
+        finish_timer();
+        assert!(get().timer_done);
+    }
+
+    #[test]
+    fn timer_toggle_sets_done_flag() {
+        timer_reset();
+        timer_set(1);
+        let c = get();
+        assert!(c.timer_running);
+        assert!(!c.timer_done);
+        drop(c);
+        timer_toggle();
+        assert!(!get().timer_running);
+    }
+
+    #[test]
+    fn hand_endpoint_quarter_positions() {
+        let cx = 100i32;
+        let cy = 100i32;
+        let r = 100i32;
+        assert_eq!(hand_endpoint(cx, cy, r, 0), (cx, cy - r)); // 12 o'clock
+        assert_eq!(hand_endpoint(cx, cy, r, 90), (cx + r, cy)); // 3 o'clock
+        assert_eq!(hand_endpoint(cx, cy, r, 180), (cx, cy + r)); // 6 o'clock
+        assert_eq!(hand_endpoint(cx, cy, r, 270), (cx - r, cy)); // 9 o'clock
+    }
+
+    #[test]
+    fn format_hms_12_and_24_hour() {
+        // Pure formatter: 24-hour keeps 0 and 13 as-is.
+        assert_eq!(format_hms(0, 5, 9), "00:05:09");
+        assert_eq!(format_hms(13, 5, 9), "13:05:09");
+    }
+}

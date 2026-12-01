@@ -62,6 +62,12 @@ pub static APPS: &[AppEntry] = &[
         },
     },
     AppEntry {
+        name: "Clock",
+        launch: || {
+            crate::apps::clock::open_window();
+        },
+    },
+    AppEntry {
         name: "Task Manager",
         launch: || {
             crate::apps::task_manager::open();
@@ -128,6 +134,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Files", "file manager explorer folders"),
     ("Editor", "text code write"),
     ("Calculator", "math calc numbers"),
+    ("Clock", "time date stopwatch timer alarm"),
     ("Task Manager", "processes monitor kill"),
     ("Settings", "preferences control options"),
     ("Network", "wifi ethernet internet"),

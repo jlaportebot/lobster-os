@@ -4,6 +4,7 @@ pub mod app_store;
 pub mod browser;
 pub mod calculator;
 pub mod calculator_engine;
+pub mod clock;
 pub mod editor;
 pub mod files;
 pub mod image_viewer;
@@ -34,5 +35,6 @@ pub fn init() {
     browser::init();
     notes::init();
     welcome::init();
-    println!("[apps] Core desktop applications initialized (13 apps)");
+    clock::init();
+    println!("[apps] Core desktop applications initialized (14 apps)");
 }

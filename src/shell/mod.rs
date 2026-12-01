@@ -1499,6 +1499,41 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             }
             0
         }
+        "clock" => {
+            #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+            {
+                match argc {
+                    1 => {
+                        crate::apps::clock::open_window();
+                        crate::println!("{}", crate::apps::clock::status_line());
+                    }
+                    _ => match args[1] {
+                        "tab" if argc >= 3 => match args[2] {
+                            "clock" => crate::apps::clock::set_tab(crate::apps::clock::Tab::Clock),
+                            "stopwatch" => {
+                                crate::apps::clock::set_tab(crate::apps::clock::Tab::Stopwatch)
+                            }
+                            "timer" => crate::apps::clock::set_tab(crate::apps::clock::Tab::Timer),
+                            _ => {}
+                        },
+                        "start" => crate::apps::clock::stopwatch_start(),
+                        "stop" => crate::apps::clock::stopwatch_stop(),
+                        "reset" => crate::apps::clock::stopwatch_reset(),
+                        "timer" if argc >= 3 => {
+                            if let Some(secs) = args[2].parse::<u64>().ok() {
+                                crate::apps::clock::timer_set(secs);
+                            }
+                        }
+                        "status" => {
+                            crate::println!("{}", crate::apps::clock::status_line());
+                        }
+                        _ => {}
+                    },
+                }
+                crate::println!("clock: window opened");
+            }
+            0
+        }
         "notes" => {
             #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
             {
