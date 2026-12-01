@@ -10,7 +10,7 @@
 
 use crate::apps::settings::store;
 use crate::arch::ArchTimer;
-use crate::display::fb::get_info;
+use crate::display::fb::{device_info, get_info};
 use crate::display::graphics;
 use crate::display::image;
 use crate::fs::vfs;
@@ -424,12 +424,15 @@ pub unsafe fn paint(fb: &crate::display::fb::FramebufferInfo, back_buf: *mut u32
 }
 
 /// Paint the wallpaper DIRECTLY to the device framebuffer (QEMU path).
+/// Uses [`device_info`] rather than [`get_info`] so that, when a window has
+/// installed itself as the render target, we still write to the screen
+/// and not to the window's off-screen buffer.
 pub fn paint_to_screen() {
-    let fb = get_info();
+    let fb = device_info();
     if fb.width == 0 || fb.virt_addr == 0 {
         return;
     }
-    // SAFETY: `fb.virt_addr` points to the framebuffer, `fb.height` rows of
+    // SAFETY: `fb.virt_addr` points to the device framebuffer, `fb.height` rows of
     // `fb.width` pixels each.
     unsafe {
         paint(&fb, fb.virt_addr as *mut u32);
