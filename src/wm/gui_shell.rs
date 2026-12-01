@@ -108,7 +108,12 @@ fn ctrl_down() -> bool {
 /// Whether the Terminal window currently owns keyboard input.
 pub fn terminal_focused() -> bool {
     let fid = window::focused_id();
-    fid != 0 && window::get_title(fid) == "Terminal"
+    if fid != 0 {
+        let title = window::get_title(fid);
+        crate::println!("[gui_shell] terminal_focused: fid={}, title='{}'", fid, title);
+        return title == "Terminal";
+    }
+    false
 }
 
 /// Write text into the active Terminal tab through the UART mirror.
