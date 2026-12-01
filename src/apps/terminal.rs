@@ -502,6 +502,9 @@ pub fn create_terminal_window(
     // Create the window
     let win_id = crate::wm::window::create(x, y, w, h, "Terminal")?;
 
+    // Focus the new window so it receives keyboard input
+    crate::wm::window::focus(win_id);
+
     // Initialize the terminal widget inside the window
     term.init_widget(registry, x, y, w, h);
 
