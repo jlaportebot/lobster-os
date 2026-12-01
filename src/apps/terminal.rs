@@ -300,6 +300,10 @@ impl Terminal {
                     }
                     _ => {}
                 }
+                // Don't fall through to the ctrl-only handlers for these keys
+                if scancode == 0x2E || scancode == 0x2F {
+                    return;
+                }
             }
             match scancode {
                 0x2E => self.send_input(b"\x03"), // Ctrl+C = SIGINT
