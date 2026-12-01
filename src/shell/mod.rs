@@ -1522,8 +1522,8 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
                 if argc >= 2 && args[1] == "state" {
                     crate::println!("{}", crate::apps::app_store::describe());
                 } else if argc >= 2 && args[1] == "search-focus" {
-                    crate::apps::app_store::controls().focus =
-                        crate::apps::app_store::Action::Search.key();
+                    crate::apps::app_store::state::controls().focus =
+                        crate::apps::app_store::actions::Action::Search.key();
                     crate::println!("store: search field focused");
                 } else {
                     let id = crate::apps::app_store::open_window();
