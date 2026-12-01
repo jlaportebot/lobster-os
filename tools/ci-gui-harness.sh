@@ -1,0 +1,180 @@
+#!/usr/bin/env bash
+#
+# ci-gui-harness.sh - build the kernel, provision lobster-qemu, run the GUI test harness
+#
+# Usage:
+#   ci-gui-harness.sh --emulator <emulator checkout> --out <dir>
+#       [--platform linux-aarch64|linux-x86_64]
+#       [--qemu <path to qemu-system-aarch64>]
+#
+# Steps:
+#   1. print the kernel, emulator and qemu-nightly release commits
+#   2. build the QEMU-feature kernel (build/kernel8.img)
+#   3. unless --qemu: download the qemu-nightly archive for --platform plus
+#      SHA256SUMS from jlaportebot/lobster-qemu, verify the checksum and
+#      extract into <out>/qemu
+#   4. build the ext2 base disk with the emulator's mkbase.py into <out>/base.img
+#   5. run tools/gui_test_vm.py with LOBSTER_KERNEL/QEMU/BASE_DISK/DTB/
+#      LOBSTERVM_HOME/LOBSTERVM_RUNTIME/TMPDIR derived from <out>
+#   6. copy the junit XML + screenshots into <out>/harness; exit with the
+#      harness exit code
+#
+# Environment:
+#   GH_TOKEN        GitHub token for the qemu-nightly release download
+#                   (GitHub Actions: ${{ github.token }})
+#   LOBSTER_* / TMPDIR  derived from --out unless already set
+
+set -euo pipefail
+
+usage() {
+    cat <<EOF
+Usage: $(basename "$0") --emulator <emulator checkout> --out <dir>
+    [--platform linux-aarch64|linux-x86_64]
+    [--qemu <path to qemu-system-aarch64>]
+
+Requires: gh (authenticated), git, cargo, python3, Pillow, e2fsprogs.
+EOF
+}
+
+EMULATOR=""
+OUT=""
+PLATFORM=""
+QEMU_BIN=""
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -h|--help)
+            usage
+            exit 0
+            ;;
+        --emulator)
+            EMULATOR="$2"
+            shift 2
+            ;;
+        --out)
+            OUT="$2"
+            shift 2
+            ;;
+        --platform)
+            PLATFORM="$2"
+            shift 2
+            ;;
+        --qemu)
+            QEMU_BIN="$2"
+            shift 2
+            ;;
+        *)
+            echo "error: unknown argument: $1" >&2
+            usage >&2
+            exit 2
+            ;;
+    esac
+done
+
+if [[ -z "$EMULATOR" || -z "$OUT" ]]; then
+    echo "error: --emulator and --out are required" >&2
+    usage >&2
+    exit 2
+fi
+
+if [[ ! -d "$EMULATOR" ]]; then
+    echo "error: emulator checkout not found: $EMULATOR" >&2
+    exit 1
+fi
+
+REPO="$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)"
+cd "$REPO"
+
+if [[ -z "$PLATFORM" ]]; then
+    case "$(uname -m)" in
+        aarch64)  PLATFORM=linux-aarch64 ;;
+        x86_64)   PLATFORM=linux-x86_64 ;;
+        *)        echo "error: unsupported platform: $(uname -m)" >&2; exit 1 ;;
+    esac
+fi
+
+mkdir -p "$OUT"
+
+# --- commits, printed at the start ---
+KERNEL_COMMIT="$(git -C "$REPO" rev-parse --short HEAD)"
+EMULATOR_COMMIT="$(git -C "$EMULATOR" rev-parse --short HEAD)"
+if [[ -z "$QEMU_BIN" ]]; then
+    QEMU_COMMIT="$(gh release view qemu-nightly -R jlaportebot/lobster-qemu \
+        --json targetCommitish -q '.targetCommitish')"
+else
+    QEMU_COMMIT="user-provided (--qemu)"
+fi
+echo "kernel commit:    $KERNEL_COMMIT"
+echo "qemu commit:      $QEMU_COMMIT  (qemu-nightly, jlaportebot/lobster-qemu)"
+echo "emulator commit:  $EMULATOR_COMMIT"
+
+# --- 1. build the kernel ---
+EMULATOR_REPO=/nonexistent tools/install-kernel.sh >/dev/null
+KERNEL_IMG="$REPO/build/kernel8.img"
+if [[ ! -f "$KERNEL_IMG" ]]; then
+    echo "error: kernel build did not produce $KERNEL_IMG" >&2
+    exit 1
+fi
+echo "kernel built: $KERNEL_IMG"
+
+# --- 2. provision qemu ---
+if [[ -z "$QEMU_BIN" ]]; then
+    ARCHIVE="lobster-qemu-${PLATFORM}.tar.gz"
+    QEMU_DIR="$OUT/qemu"
+    rm -rf "$QEMU_DIR"
+    mkdir -p "$QEMU_DIR"
+    gh release download qemu-nightly -R jlaportebot/lobster-qemu \
+        -p "$ARCHIVE" -D "$QEMU_DIR"
+    gh release download qemu-nightly -R jlaportebot/lobster-qemu \
+        -p SHA256SUMS -D "$QEMU_DIR"
+    (cd "$QEMU_DIR" && sha256sum -c --ignore-missing SHA256SUMS)
+    tar -xzf "$QEMU_DIR/$ARCHIVE" -C "$QEMU_DIR" --strip-components=1
+    QEMU_BIN="$QEMU_DIR/bin/qemu-system-aarch64"
+    if [[ ! -x "$QEMU_BIN" ]]; then
+        echo "error: qemu-system-aarch64 not found in bundle: $QEMU_BIN" >&2
+        exit 1
+    fi
+else
+    if [[ ! -x "$QEMU_BIN" ]]; then
+        echo "error: --qemu is not executable: $QEMU_BIN" >&2
+        exit 1
+    fi
+fi
+echo "qemu binary: $QEMU_BIN"
+
+# --- 3. base disk ---
+python3 "$EMULATOR/tools/mkbase.py" --output "$OUT/base.img" --force
+
+# --- 4. harness environment (state dirs live under <out>) ---
+LOBSTER_KERNEL="${LOBSTER_KERNEL:-$KERNEL_IMG}"
+LOBSTER_QEMU="${LOBSTER_QEMU:-$QEMU_BIN}"
+LOBSTER_BASE_DISK="${LOBSTER_BASE_DISK:-$OUT/base.img}"
+LOBSTER_DTB="${LOBSTER_DTB:-$EMULATOR/bcm2712-rpi-5-b.dtb}"
+LOBSTERVM_HOME="${LOBSTERVM_HOME:-$OUT/vmhome}"
+LOBSTERVM_RUNTIME="${LOBSTERVM_RUNTIME:-$OUT/vmrun}"
+TMPDIR="${TMPDIR:-$OUT/tmp}"
+export LOBSTER_KERNEL LOBSTER_QEMU LOBSTER_BASE_DISK LOBSTER_DTB
+export LOBSTERVM_HOME LOBSTERVM_RUNTIME TMPDIR
+mkdir -p "$LOBSTERVM_HOME" "$LOBSTERVM_RUNTIME" "$TMPDIR"
+
+# --- 5. run the harness ---
+RUN="$OUT/harness-run"
+mkdir -p "$RUN"
+echo "running GUI harness with kernel $LOBSTER_KERNEL ..."
+HARNESS_RC=0
+set +e
+python3 "$EMULATOR/tools/gui_test_vm.py" \
+    --kernel "$LOBSTER_KERNEL" \
+    --junit "$RUN/results.xml" \
+    --output-dir "$RUN"
+HARNESS_RC=$?
+set -e
+
+# --- 6. copy junit + screenshots into <out>/harness ---
+HARNESS_DIR="$OUT/harness"
+mkdir -p "$HARNESS_DIR"
+cp "$RUN/results.xml" "$HARNESS_DIR/results.xml"
+# screenshots are written directly into --output-dir
+cp "$RUN"/*.png "$HARNESS_DIR/" 2>/dev/null || true
+
+exit "$HARNESS_RC"
