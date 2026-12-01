@@ -942,7 +942,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             0
         }
         "scrollpos" => {
-            let app = if argc > 0 { args[0] } else { "" };
+            let app = if argc > 1 { args[1] } else { "" };
             match crate::wm::scrollpos::offset_for(app) {
                 Some(offset) => out.puts(&alloc::format!("scrollpos: {app} {offset}\r\n")),
                 None => out.puts(&alloc::format!("scrollpos: {app} closed\r\n")),
