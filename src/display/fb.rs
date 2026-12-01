@@ -400,25 +400,15 @@ pub fn init(width: u32, height: u32, bpp: u32) -> Result<FramebufferInfo, FbErro
             clip_y1: resp_height,
         };
 
-        // On QEMU raspi5b, the framebuffer is in VC RAM (physical 0x3C100000)
-        // but QEMU's display reads from GPU bus address 0xFC100000 (4th RAM alias).
-        // Map GPU bus 4th alias at DEVICE_MAP_START + 0x300000 (kernel VA 0xFFFF_C000_0300_0000).
-        // GPU bus 0xFC100000 is offset 0x3C100000 into the 4th alias (0xC0000000..).
-        // So kernel VA = 0xFFFF_C000_0300_0000 + 0x3C100000 = 0xFFFF_C000_3C10_0000
+        // On QEMU raspi5b the framebuffer is in VC RAM: draw through its Device-memory mapping.
         #[cfg(feature = "qemu_raspi5b")]
         {
-            const GPU_BUS_4TH_ALIAS_BASE: u64 = 0xC000_0000;
-            const GPU_BUS_FB_ADDR: u64 = 0xFC10_0000; // vcram_base + FB_OFFSET
-            const KERNEL_VA_BASE: u64 = 0xFFFF_C000_0300_0000; // DEVICE_MAP_START + 0x300000 (3MB)
-
-            if fb_addr >= 0x3C00_0000 && fb_addr < 0x4000_0000 {
-                // fb_addr is physical VC RAM address. Framebuffer is at GPU bus 0xFC100000.
-                // Offset in 4th alias = 0xFC100000 - 0xC0000000 = 0x3C100000
-                let offset_in_4th_alias = GPU_BUS_FB_ADDR - GPU_BUS_4TH_ALIAS_BASE; // = 0x3C100000
-                info.virt_addr = KERNEL_VA_BASE + offset_in_4th_alias;
+            use crate::memory::mmu::{VC_RAM_PHYS, VC_RAM_SIZE, VC_RAM_VA};
+            if (VC_RAM_PHYS..VC_RAM_PHYS + VC_RAM_SIZE).contains(&fb_addr) {
+                info.virt_addr = VC_RAM_VA + (fb_addr - VC_RAM_PHYS);
                 println!(
-                    "[fb] Using GPU bus 4th alias mapping: virt_addr={:#x} (GPU bus {:#x})",
-                    info.virt_addr, GPU_BUS_FB_ADDR
+                    "[fb] VC RAM framebuffer: virt_addr={:#x} (phys {:#x})",
+                    info.virt_addr, fb_addr
                 );
             }
         }
