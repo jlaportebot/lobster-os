@@ -436,7 +436,11 @@ impl Terminal {
             let line = self.screen.get_row_string(row);
             // Strip trailing cursor block (█ U+2588) and whitespace
             let trimmed = line.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{2588}');
-            if trimmed.is_empty() || trimmed == prompt {
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Skip the prompt row: it may have the prompt as a prefix (with cursor after)
+            if trimmed == prompt || trimmed.starts_with(&prompt) {
                 continue;
             }
             return Some(trimmed.to_string());
