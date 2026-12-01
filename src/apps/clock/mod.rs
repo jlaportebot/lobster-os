@@ -553,37 +553,58 @@ fn render_stopwatch_buttons(
     let btn_y = cy + 170;
     let total_w = 3 * BTN_W + 2 * BTN_GAP;
     let start_x = (cx as i32 + cw as i32 / 2 - total_w as i32 / 2) as u32;
-    let (label, kind) = if c.stopwatch_running {
+    let running = c.stopwatch_running;
+    let (label, kind) = if running {
         ("Stop", ButtonKind::Secondary)
     } else {
         ("Start", ButtonKind::Primary)
     };
-    draw_button(
-        target, win_id, start_x, btn_y, BTN_W, BTN_H, 10, label, kind, true,
-    );
-    draw_button(
+    sw_button(target, win_id, start_x, btn_y, 0, label, kind, true);
+    sw_button(
         target,
         win_id,
-        start_x + BTN_W + BTN_GAP,
+        start_x,
         btn_y,
-        BTN_W,
-        BTN_H,
-        11,
+        1,
         "Lap",
         ButtonKind::Secondary,
-        c.stopwatch_running,
+        running,
     );
-    draw_button(
+    sw_button(
         target,
         win_id,
-        start_x + 2 * (BTN_W + BTN_GAP),
+        start_x,
         btn_y,
-        BTN_W,
-        BTN_H,
-        12,
+        2,
         "Reset",
         ButtonKind::Danger,
         elapsed_stopwatch(c) > 0,
+    );
+}
+
+/// One stopwatch row button at `which` (0=Start/Stop, 1=Lap, 2=Reset).
+fn sw_button(
+    target: &FramebufferInfo,
+    win_id: u32,
+    start_x: u32,
+    btn_y: u32,
+    which: usize,
+    label: &str,
+    kind: ButtonKind,
+    enabled: bool,
+) {
+    let x = start_x + which as u32 * (BTN_W + BTN_GAP);
+    draw_button(
+        target,
+        win_id,
+        x,
+        btn_y,
+        BTN_W,
+        BTN_H,
+        10 + which as u32,
+        label,
+        kind,
+        enabled,
     );
 }
 
@@ -674,42 +695,55 @@ fn render_timer_adjust_row(
     minus_tag: u32,
     plus_tag: u32,
 ) {
+    let th = theme::current();
+    tlabel(target, cx, row_y, label, th.label_text_dim);
+    adj_btn(target, win_id, cx, row_y, 130, minus_tag, "\u{2212}");
+    tvalue(target, cx, row_y, value, DIGITAL_COL);
+    adj_btn(target, win_id, cx, row_y, 250, plus_tag, "+");
+}
+
+/// Row label text.
+fn tlabel(target: &FramebufferInfo, cx: u32, row_y: u32, label: &str, color: u32) {
     text::draw(
         target,
         cx + 24,
         row_y,
         label,
-        &text_style(Face::Ui, DATE_PX, theme::current().label_text_dim),
+        &text_style(Face::Ui, DATE_PX, color),
     );
-    draw_button(
-        target,
-        win_id,
-        cx + 130,
-        row_y - 4,
-        ADJ_W,
-        ADJ_H,
-        minus_tag,
-        "\u{2212}",
-        ButtonKind::Secondary,
-        true,
-    );
+}
+
+/// Centred row value.
+fn tvalue(target: &FramebufferInfo, cx: u32, row_y: u32, value: u64, color: u32) {
     let v_str = alloc::format!("{}", value);
     text::draw(
         target,
         cx + 190,
         row_y,
         &v_str,
-        &text_style(Face::UiBold, DATE_PX, DIGITAL_COL),
+        &text_style(Face::UiBold, DATE_PX, color),
     );
+}
+
+/// Timer −/+ adjust button.
+fn adj_btn(
+    target: &FramebufferInfo,
+    win_id: u32,
+    cx: u32,
+    row_y: u32,
+    x: u32,
+    tag: u32,
+    symbol: &str,
+) {
     draw_button(
         target,
         win_id,
-        cx + 250,
+        cx + x,
         row_y - 4,
         ADJ_W,
         ADJ_H,
-        plus_tag,
-        "+",
+        tag,
+        symbol,
         ButtonKind::Secondary,
         true,
     );
