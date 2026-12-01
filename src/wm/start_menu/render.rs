@@ -7,9 +7,9 @@ use super::layout::{self, Layout, Rect};
 use super::model::{self, Item, Mode, PowerAction};
 use super::{screen_layout, state, visible_list, Target};
 use crate::display::fb::FramebufferInfo;
-use crate::display::graphics::{
-    blend_rect, blend_rounded_rect, fill_circle, fill_rounded_rect, fx,
-};
+#[cfg(all(test, feature = "std"))]
+use crate::display::graphics::fx;
+use crate::display::graphics::{blend_rect, blend_rounded_rect, fill_circle, fill_rounded_rect};
 use crate::display::icons::{self, Glyph};
 use crate::display::text::{self, Face, TextStyle};
 use crate::wm::theme::{self, Theme};
@@ -73,12 +73,6 @@ fn draw_shadow(fb: &FramebufferInfo, menu: Rect) {
         );
         blend_rounded_rect(fb, rect, layout::MENU_RADIUS + step, BLACK, SHADOW_ALPHA);
     }
-}
-
-fn draw_surface(fb: &FramebufferInfo, theme: &Theme, menu: Rect) {
-    draw_shadow(fb, menu);
-    let rect = (menu.x, menu.y, menu.w, menu.h);
-    blend_rounded_rect(fb, rect, layout::MENU_RADIUS, theme.menu_bg, SURFACE_ALPHA);
 }
 
 fn draw_search(fb: &FramebufferInfo, theme: &Theme, layout: &Layout) {
