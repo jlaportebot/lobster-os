@@ -15,6 +15,7 @@ const SC_V: u8 = 0x2F;
 const SC_N: u8 = 0x31;
 const SC_F2: u8 = 0x3C;
 const SC_F5: u8 = 0x3F;
+const SC_H: u8 = 0x23;
 const SC_HOME: u8 = 0x47;
 const SC_UP: u8 = 0x48;
 const SC_PAGE_UP: u8 = 0x49;
@@ -69,6 +70,7 @@ fn ctrl_key(st: &mut State, scancode: u8, shift: bool) -> bool {
         SC_X => ops::copy_selection(st, true),
         SC_V => ops::paste(st),
         SC_N if shift => ops::ask_new(st, true),
+        SC_H => st.toggle_hidden_files(),
         _ => return false,
     }
     true

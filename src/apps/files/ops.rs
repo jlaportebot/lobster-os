@@ -285,7 +285,10 @@ pub fn delete_selection(st: &mut State) {
     super::nav::load(st);
     crate::wm::notifications::info(
         "Files",
-        &alloc::format!("Moved {} item(s) to Trash", targets.len()),
+        &alloc::format!(
+            "Moved {} to Trash",
+            super::model::count_label(targets.len(), "item")
+        ),
     );
     crate::wm::dirty::mark();
 }
@@ -398,7 +401,11 @@ pub fn move_selection(st: &mut State, dir: &str) {
     st.selection.clear();
     super::nav::load(st);
     if moved > 0 {
-        let note = alloc::format!("Moved {moved} item(s) to {}", paths::file_name(dir));
+        let note = alloc::format!(
+            "Moved {} to {}",
+            super::model::count_label(moved, "item"),
+            paths::file_name(dir)
+        );
         crate::wm::notifications::info("Files", &note);
     }
     crate::wm::dirty::mark();

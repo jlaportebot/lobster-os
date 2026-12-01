@@ -156,6 +156,21 @@ pub fn names(entries: &[Entry]) -> Vec<String> {
     entries.iter().map(|e| e.name.clone()).collect()
 }
 
+/// `n` copies of `noun`, spelled out: "1 item" / "3 items" — never "(s)".
+#[must_use]
+pub fn count_label(n: usize, noun: &str) -> String {
+    if n == 1 {
+        format!("1 {noun}")
+    } else {
+        format!("{n} {noun}s")
+    }
+}
+
+/// Drop dot-files (names starting with `.`) unless hidden files are shown.
+pub fn filter_hidden(entries: &mut Vec<Entry>, show_hidden: bool) {
+    entries.retain(|e| show_hidden || !e.name.starts_with('.'));
+}
+
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
@@ -279,5 +294,27 @@ mod tests {
     fn dates_are_formatted_or_dashed() {
         assert_eq!(date_text(0), "\u{2014}");
         assert_eq!(date_text(1_700_000_000), "2023-11-14 22:13");
+    }
+
+    #[test]
+    fn count_label_singular_and_plural() {
+        assert_eq!(count_label(1, "item"), "1 item");
+        assert_eq!(count_label(3, "item"), "3 items");
+        assert_eq!(count_label(0, "item"), "0 items");
+    }
+
+    #[test]
+    fn hidden_files_are_filtered_by_default() {
+        let mut visible = vec![file(".bashrc", 1, 0), file("profile", 2, 0)];
+        filter_hidden(&mut visible, false);
+        assert_eq!(names(&visible), ["profile"]);
+
+        let mut all = vec![
+            file(".bashrc", 1, 0),
+            file("profile", 2, 0),
+            file(".cache", 3, 0),
+        ];
+        filter_hidden(&mut all, true);
+        assert_eq!(names(&all), [".bashrc", "profile", ".cache"]);
     }
 }

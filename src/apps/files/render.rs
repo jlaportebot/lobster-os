@@ -304,14 +304,14 @@ fn status(ui: &mut Ui, l: &Layout, st: &State) {
 
 fn status_text(st: &State) -> String {
     let n = st.entries.len();
-    let noun = if n == 1 { "item" } else { "items" };
     let picked = st.selection.count();
     if picked == 0 {
-        return alloc::format!("{n} {noun}");
+        return model::count_label(n, "item");
     }
     let bytes = nav::selected_bytes(st);
     alloc::format!(
-        "{n} {noun}  |  {picked} selected ({})",
+        "{}  |  {picked} selected ({})",
+        model::count_label(n, "item"),
         model::size_text(bytes)
     )
 }
@@ -361,7 +361,7 @@ fn drag_label(ui: &Ui, st: &State) {
     let th = theme::current();
     let (px, py) = crate::wm::input::cursor_pos();
     let (ox, oy) = st.client_origin;
-    let text = alloc::format!("Move {} item(s)", st.selection.count());
+    let text = alloc::format!("Move {}", model::count_label(st.selection.count(), "item"));
     let s = style(Face::UiBold, LABEL_PX - 1, th.label_text);
     let w = text::width(&text, &s) + 2 * LABEL_PAD;
     let x = px as i32 - ox as i32 + LABEL_OFFSET;
