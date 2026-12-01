@@ -545,6 +545,7 @@ pub fn mirror_serial_byte(byte: u8) {
     // Feed through the VT100 parser into the screen buffer
     term.nl_filter
         .feed(byte, &mut term.parser, &mut term.screen);
+    crate::wm::dirty::mark();
 }
 
 /// x offset (from the client area's left edge) of tab-bar button `i`
