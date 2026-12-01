@@ -440,6 +440,16 @@ fn mark_range(
     write_dir_cluster(dev, geo, start_lba, cache, pending, cluster, &buf)
 }
 
+/// Cluster number a ".." entry stores for `parent`: 0 when the parent is the root
+/// directory (FAT spec: the ".." of a root child holds 0, never `BPB_RootClus`).
+fn dotdot_cluster(geo: &FatGeometry, parent: u32) -> u32 {
+    if parent == geo.root_cluster() {
+        0
+    } else {
+        parent
+    }
+}
+
 /// Create "." and ".." entries in a newly allocated directory cluster.
 fn init_new_dir(
     dev: &dyn BlockDevice,
@@ -452,7 +462,14 @@ fn init_new_dir(
     ts: &FatTimestamp,
 ) -> Result<(), FatError> {
     let dot = super::dir::build_short_entry(b".          ", 0x10, 0, own_cluster, 0, ts);
-    let dotdot = super::dir::build_short_entry(b"..         ", 0x10, 0, parent_cluster, 0, ts);
+    let dotdot = super::dir::build_short_entry(
+        b"..         ",
+        0x10,
+        0,
+        dotdot_cluster(geo, parent_cluster),
+        0,
+        ts,
+    );
     let mut buffer = vec![0u8; geo.cluster_bytes()];
     buffer[0..DIR_ENTRY_SIZE].copy_from_slice(&dot.bytes);
     buffer[DIR_ENTRY_SIZE..2 * DIR_ENTRY_SIZE].copy_from_slice(&dotdot.bytes);
@@ -481,7 +498,14 @@ fn update_dotdot(
         &mut buffer,
     )?;
     // ".." is the second entry (index 1)
-    let entry = super::dir::build_short_entry(b"..         ", 0x10, 0, new_parent, 0, ts);
+    let entry = super::dir::build_short_entry(
+        b"..         ",
+        0x10,
+        0,
+        dotdot_cluster(geo, new_parent),
+        0,
+        ts,
+    );
     buffer[DIR_ENTRY_SIZE..2 * DIR_ENTRY_SIZE].copy_from_slice(&entry.bytes);
     write_dir_cluster(dev, geo, start_lba, cache, pending, dir_cluster, &buffer)
 }
@@ -1363,5 +1387,43 @@ mod unit_tests {
             .expect("write");
         let after = vol.free_clusters().expect("free2");
         assert!(after < before);
+    }
+
+    /// First cluster stored in the ".." slot (entry 1) of directory `cluster`.
+    fn dotdot_of(vol: &FatVolume, cluster: u32) -> u32 {
+        let mut buf = vec![0u8; vol.geo.cluster_bytes()];
+        read_dir_cluster(
+            vol.dev,
+            &vol.geo,
+            vol.start_lba,
+            &vol.fat,
+            &vol.pending,
+            cluster,
+            &mut buf,
+        )
+        .expect("read dir cluster");
+        parse_entry(&buf[DIR_ENTRY_SIZE..2 * DIR_ENTRY_SIZE])
+            .expect("parse ..")
+            .cluster()
+    }
+
+    #[test]
+    fn dotdot_of_root_child_is_zero_and_nested_points_to_parent() {
+        let dev = MockDev(RefCell::new(formatted_image()));
+        let mut vol = FatVolume::mount(&dev, 0).expect("mount");
+        vol.create_dir("/top").expect("mkdir /top");
+        vol.create_dir("/top/sub").expect("mkdir /top/sub");
+        vol.create_dir("/other").expect("mkdir /other");
+        let top = vol.dir_cluster_of("/top").expect("cluster of /top");
+        let sub = vol.dir_cluster_of("/top/sub").expect("cluster of /top/sub");
+        assert_eq!(dotdot_of(&vol, top), 0);
+        assert_eq!(dotdot_of(&vol, sub), top);
+        vol.rename("/top/sub", "/moved")
+            .expect("move sub to the root");
+        assert_eq!(dotdot_of(&vol, sub), 0);
+        vol.rename("/moved", "/other/moved")
+            .expect("move under /other");
+        let other = vol.dir_cluster_of("/other").expect("cluster of /other");
+        assert_eq!(dotdot_of(&vol, sub), other);
     }
 }
