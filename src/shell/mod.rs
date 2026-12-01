@@ -1520,7 +1520,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
                         "stop" => crate::apps::clock::stopwatch_stop(),
                         "reset" => crate::apps::clock::stopwatch_reset(),
                         "timer" if argc >= 3 => {
-                            if let Some(secs) = args[2].parse::<u64>().ok() {
+                            if let Ok(secs) = args[2].parse::<u64>() {
                                 crate::apps::clock::timer_set(secs);
                             }
                         }
