@@ -749,6 +749,27 @@ pub fn handle_key(scancode: u8) -> bool {
         _ => {}
     }
 
+    // Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A in the focused text input,
+    // shared with every other single-line field through wm::clipboard.
+    if let Some(input) = &mut dialog.text_input {
+        if input.state == WidgetState::Focused {
+            let ctrl = crate::usb::hid::ctrl_held();
+            let shift = crate::usb::hid::shift_held();
+            if let Some(action) = crate::wm::clipboard::edit_shortcut(scancode, ctrl, shift) {
+                let mut text = input.text_str().to_string();
+                let mut cursor = input.cursor_pos;
+                crate::wm::clipboard::apply(&mut text, &mut cursor, action);
+                let bytes = text.as_bytes();
+                let len = bytes.len().min(input.text.len());
+                input.text[..len].copy_from_slice(&bytes[..len]);
+                input.text_len = len;
+                input.cursor_pos = cursor.min(len);
+                crate::wm::compositor::mark_full_redraw();
+                return true;
+            }
+        }
+    }
+
     // Handle text input keys
     if let Some(input) = &mut dialog.text_input {
         if input.state == WidgetState::Focused {

@@ -919,9 +919,31 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             cmd_clear(out);
             0
         }
+        "clip" => {
+            #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+            {
+                cmd_clip(args, argc, out)
+            }
+            #[cfg(not(all(target_arch = "aarch64", feature = "qemu_raspi5b")))]
+            {
+                out.puts("clip: not available on this build\r\n");
+                0
+            }
+        }
         "uptime" => {
             cmd_uptime(out);
             0
+        }
+        "term" => {
+            #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+            {
+                cmd_term(args, argc, out)
+            }
+            #[cfg(not(all(target_arch = "aarch64", feature = "qemu_raspi5b")))]
+            {
+                out.puts("term: not available on this build\r\n");
+                0
+            }
         }
         "frames" => {
             let (total, used, _) = crate::memory::frame_alloc::stats();
@@ -1499,6 +1521,10 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             {
                 if argc >= 2 && args[1] == "state" {
                     crate::println!("{}", crate::apps::app_store::describe());
+                } else if argc >= 2 && args[1] == "search-focus" {
+                    crate::apps::app_store::controls().focus =
+                        crate::apps::app_store::Action::Search.key();
+                    crate::println!("store: search field focused");
                 } else {
                     let id = crate::apps::app_store::open_window();
                     crate::println!("store: window {}", id);
@@ -1876,6 +1902,62 @@ fn cmd_dmesg(out: &ShellOut) {
 fn cmd_clear(out: &ShellOut) {
     // ANSI escape: clear screen + cursor home
     out.puts("\x1B[2J\x1B[H");
+}
+
+/// `clip <set|get|gen>`: guest diagnostic for the system-wide clipboard.
+///
+/// - `clip set <text…>` stores the rest of the line as the clipboard text.
+/// - `clip get` prints `clip: <text>` or `clip: (empty)`.
+/// - `clip gen` prints `clip: gen=<n>`.
+fn cmd_clip(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
+    if argc < 2 {
+        out.puts("clip: usage: clip set <text> | clip get | clip gen\r\n");
+        return 0;
+    }
+    if args[1] == "set" {
+        if argc < 3 {
+            out.puts("clip: usage: clip set <text>\r\n");
+            return 0;
+        }
+        let mut text = alloc::string::String::from(args[2]);
+        let mut i = 3usize;
+        while i < argc {
+            text.push(' ');
+            text.push_str(args[i]);
+            i += 1;
+        }
+        crate::wm::clipboard::set_text(&text);
+        return 0;
+    }
+    if args[1] == "get" {
+        match crate::wm::clipboard::text() {
+            Some(t) if !t.is_empty() => out.puts(&alloc::format!("clip: {}\r\n", t)),
+            _ => out.puts("clip: (empty)\r\n"),
+        }
+        return 0;
+    }
+    if args[1] == "gen" {
+        out.puts(&alloc::format!(
+            "clip: gen={}\r\n",
+            crate::wm::clipboard::generation()
+        ));
+        return 0;
+    }
+    out.puts("clip: usage: clip set <text> | clip get | clip gen\r\n");
+    0
+}
+
+/// `term last`: print the last non-empty output line of the focused Terminal.
+fn cmd_term(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
+    if argc < 2 || args[1] != "last" {
+        out.puts("term: usage: term last\r\n");
+        return 0;
+    }
+    match crate::apps::terminal::get_terminal().last_output_line() {
+        Some(line) => out.puts(&alloc::format!("term: {}\r\n", line)),
+        None => out.puts("term: (empty)\r\n"),
+    }
+    0
 }
 
 fn cmd_uptime(out: &ShellOut) {

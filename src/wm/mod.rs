@@ -13,6 +13,7 @@
 
 pub mod alt_tab;
 pub mod calendar;
+pub mod clipboard;
 pub mod compositor;
 pub mod config;
 pub mod context_menu;

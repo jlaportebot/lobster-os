@@ -186,6 +186,15 @@ fn key_in_url_field(st: &mut state::State, scancode: u8, ch: Option<char>) -> bo
     if state::controls().focus != Action::UrlField.key() {
         return false;
     }
+    // Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A on the URL field, shared with every
+    // other single-line field through wm::clipboard.
+    let ctrl = crate::usb::hid::ctrl_held();
+    let shift = crate::usb::hid::shift_held();
+    if let Some(action) = crate::wm::clipboard::edit_shortcut(scancode, ctrl, shift) {
+        let mut cursor = st.url.len();
+        crate::wm::clipboard::apply(&mut st.url, &mut cursor, action);
+        return true;
+    }
     match (scancode, ch) {
         (SC_BACKSPACE, _) => {
             st.url.pop();

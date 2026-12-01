@@ -424,6 +424,22 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
     if !is_open() {
         return false;
     }
+    // Ctrl+C / Ctrl+X / Ctrl+V on the search field, shared with every other
+    // single-line field through wm::clipboard. Plain chords only: with a
+    // modifier held the existing chord filter below ignores the key anyway.
+    if crate::usb::hid::ctrl_held()
+        && !crate::usb::hid::shift_held()
+        && !crate::usb::hid::alt_held()
+        && !crate::usb::hid::gui_held()
+    {
+        if let Some(action) =
+            crate::wm::clipboard::edit_shortcut(scancode, true, crate::usb::hid::shift_held())
+        {
+            let mut cursor = state().nav.query.len();
+            crate::wm::clipboard::apply(&mut state().nav.query, &mut cursor, action);
+            return true;
+        }
+    }
     let chord =
         crate::usb::hid::alt_held() || crate::usb::hid::ctrl_held() || crate::usb::hid::gui_held();
     let Some(key) = key_from_scancode(scancode, ch).filter(|_| !chord) else {

@@ -427,6 +427,20 @@ impl Terminal {
     pub fn paste_from_clipboard(&mut self) -> Option<String> {
         self.clipboard.clone()
     }
+
+    /// Last non-empty visible line on the terminal screen, excluding the
+    /// current shell prompt. Used by the `term last` diagnostic.
+    pub fn last_output_line(&self) -> Option<alloc::string::String> {
+        let prompt = crate::shell::gui_prompt();
+        for row in (0..self.screen.rows).rev() {
+            let line = self.screen.get_row_string(row).trim_end().to_string();
+            if line.is_empty() || line == prompt {
+                continue;
+            }
+            return Some(line);
+        }
+        None
+    }
 }
 
 impl Default for Terminal {

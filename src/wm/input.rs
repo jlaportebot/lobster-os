@@ -382,6 +382,13 @@ fn handle_key_press(scancode: u8, _extended: bool) {
         return;
     }
 
+    // Notes: typing and clipboard chords when its window is focused.
+    if crate::wm::window::get_title(crate::wm::window::focused_id()) == crate::apps::notes::TITLE
+        && crate::apps::notes::handle_key(scancode, ch)
+    {
+        return;
+    }
+
     // Files: navigation, selection and file operations when focused
     if crate::apps::files::handle_key(scancode) {
         return;

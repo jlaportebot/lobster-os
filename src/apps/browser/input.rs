@@ -5,6 +5,7 @@ use super::url::MAX_URL_BYTES;
 use super::view::{
     KEY_ADDRESS, KEY_BACK, KEY_FORWARD, KEY_LINK_BASE, KEY_RELOAD, KEY_SCROLL, KEY_STAR,
 };
+use crate::wm::clipboard::ClipAction;
 use crate::wm::controls::{drag, scroll, Track};
 use crate::wm::hit_region::Hit;
 use alloc::string::String;
@@ -138,6 +139,18 @@ fn leave_address(b: &mut Browser) {
 }
 
 fn address_key(b: &mut Browser, scancode: u8, ch: Option<char>) -> bool {
+    let ctrl = crate::usb::hid::ctrl_held();
+    let shift = crate::usb::hid::shift_held();
+    // Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A on the address bar, shared with
+    // every other single-line field through wm::clipboard.
+    if let Some(action) = crate::wm::clipboard::edit_shortcut(scancode, ctrl, shift) {
+        let mut cursor = b.address.len();
+        crate::wm::clipboard::apply(&mut b.address, &mut cursor, action);
+        if matches!(action, ClipAction::Cut | ClipAction::Paste) {
+            b.replace_on_type = false;
+        }
+        return true;
+    }
     match (scancode, ch) {
         (SC_ENTER, _) => {
             let target = b.address.clone();
