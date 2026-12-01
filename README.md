@@ -203,6 +203,15 @@ GitHub Actions pipeline (`.github/workflows/ci.yml`):
 - `cargo fmt --check`
 - Release build verification
 
+### GUI harness
+
+`.github/workflows/gui-harness.yml` runs on every push to master (and on pull
+requests and `workflow_dispatch`): on an `ubuntu-24.04-arm` runner it builds the
+QEMU kernel, provisions the lobster-qemu nightly bundle, builds the ext2 base
+disk and runs the emulator's GUI test harness (`tools/gui_test_vm.py`, 18
+tests) via `tools/ci-gui-harness.sh`. JUnit results and screenshots are
+uploaded as a workflow artifact kept for 7 days.
+
 ## Boot Sequence
 
 1. EL2 entry, BSS zeroing
