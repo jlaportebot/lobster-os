@@ -19,7 +19,7 @@ pub mod view;
 
 pub use state::Browser;
 
-use crate::wm::controls::ControlState;
+use crate::wm::controls::{scroll, ControlState};
 use crate::wm::hit_region::Hit;
 use crate::wm::window;
 
@@ -165,10 +165,22 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
     let (cx, cy, cw, ch) =
         crate::wm::window_frame::draw_frame(&target, win_id, x, y, w, h, &title, focused);
     crate::wm::hit_region::set_handler(win_id, on_hit);
+    crate::wm::hit_region::set_wheel_handler(win_id, on_wheel);
     let mut ui = crate::wm::controls::Ui::new(&target, win_id, (cx, cy), (cw, ch), controls());
     view::frame(&mut ui, b, (cx, cy), (cw, ch));
     ui.finish();
     b.tick_queue();
+}
+
+/// Wheel: scroll the page by one notch per wheel tick. `dy > 0` (wheel up)
+/// scrolls toward the top of the page.
+fn on_wheel(_dx: i16, dy: i16) -> bool {
+    let Some(b) = instance() else {
+        return false;
+    };
+    b.scroll_by(-scroll::WHEEL_STEP_PX * dy as i32);
+    crate::wm::dirty::mark();
+    true
 }
 
 #[cfg(all(test, feature = "std"))]
@@ -180,5 +192,55 @@ mod tests {
         assert_eq!(window_size(1920, 1080, 40), (WINDOW_W, WINDOW_H));
         let (w, h) = window_size(800, 600, 40);
         assert!(w <= 800 - 2 * SCREEN_MARGIN && h <= 600 - 40 - 2 * SCREEN_MARGIN);
+    }
+
+    #[test]
+    fn browser_wheel_scroll_clamps() {
+        // Install a fresh browser instance as the global that `on_wheel` reads.
+        unsafe {
+            INSTANCE = Some(Browser::new());
+        }
+        {
+            let b = instance().expect("browser initialized");
+            b.view_h = 300;
+            b.page = Some(crate::apps::browser::state::Page {
+                doc: dom::Document::default(),
+                layout: layout::Layout {
+                    height: 2000,
+                    ..Default::default()
+                },
+                layout_width: 800,
+                info: pages::LoadInfo {
+                    status: 200,
+                    bytes: 0,
+                    load_ms: 0,
+                    layout_ms: 0,
+                    truncated: false,
+                },
+            });
+        } // borrow of INSTANCE ends here so `on_wheel` can re-borrow
+
+        assert_eq!(instance().expect("browser").scroll, 0);
+
+        // Wheel down one notch: scroll grows.
+        on_wheel(0, -1);
+        assert_eq!(instance().expect("browser").scroll, scroll::WHEEL_STEP_PX);
+
+        // Wheel down past the end: clamped at max_scroll.
+        for _ in 0..100 {
+            on_wheel(0, -1);
+        }
+        assert_eq!(
+            instance().expect("browser").scroll,
+            scroll::max_scroll(2000, 300)
+        );
+
+        // Wheel back up: returns to 0 and never goes below.
+        for _ in 0..100 {
+            on_wheel(0, 1);
+        }
+        assert_eq!(instance().expect("browser").scroll, 0);
+        on_wheel(0, 1);
+        assert_eq!(instance().expect("browser").scroll, 0);
     }
 }

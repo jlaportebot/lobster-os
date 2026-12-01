@@ -133,6 +133,17 @@ pub fn route_button(ev: &ButtonEv) -> Option<&'static str> {
     None
 }
 
+/// Wheel events are not walked through the button stages. `route_wheel`
+/// delivers the event to the topmost window under the pointer (focused or
+/// not) via its wheel handler; nothing under the pointer is ignored.
+/// Returns true when a window consumed the event.
+pub fn route_wheel(screen_x: u32, screen_y: u32, dx: i16, dy: i16) -> bool {
+    let Some(win_id) = hit_region::topmost_window_at(screen_x, screen_y) else {
+        return false;
+    };
+    hit_region::dispatch_wheel(win_id, dx, dy)
+}
+
 // ─── Gestures handled outside the table ──────────────────────────────
 
 /// Right-button press: toggle/show the desktop context menu. Always consumes.

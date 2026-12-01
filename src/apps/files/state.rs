@@ -74,6 +74,8 @@ pub struct State {
     pub scroll: i32,
     /// Height of all items, measured in the last frame.
     pub content_h: u32,
+    /// Client-area height of the last frame.
+    pub view_h: u32,
     /// Window layout of the last frame (for hit-testing presses).
     pub layout: Option<Layout>,
     /// Grid columns of the last frame (1 in the list view).
@@ -111,6 +113,7 @@ impl State {
             view: ViewMode::List,
             scroll: 0,
             content_h: 0,
+            view_h: 0,
             layout: None,
             cols: 1,
             clipboard: None,
@@ -226,5 +229,39 @@ mod tests {
         assert!(st.has_name("a.txt") && !st.has_name("A.txt"));
         assert_eq!(st.index_of("a.txt"), Some(0));
         assert_eq!(st.path_of(0), Some("/a.txt".into()));
+    }
+
+    #[test]
+    fn files_wheel_scroll_clamps() {
+        use crate::wm::controls::scroll;
+
+        let mut st = State::new("/home/user");
+        st.content_h = 1000;
+        st.view_h = 300;
+        st.scroll = 0;
+
+        // Mirror of `on_wheel` in `files::mod`.
+        let mut wheel = |st: &mut State, dy: i16| {
+            st.scroll = st.scroll.saturating_sub(scroll::WHEEL_STEP_PX * dy as i32);
+            st.scroll = scroll::clamp_scroll(st.scroll, st.content_h, st.view_h);
+        };
+
+        // Wheel down one notch.
+        wheel(&mut st, -1);
+        assert_eq!(st.scroll, scroll::WHEEL_STEP_PX);
+
+        // Wheel down past the end: clamped at max_scroll.
+        for _ in 0..100 {
+            wheel(&mut st, -1);
+        }
+        assert_eq!(st.scroll, scroll::max_scroll(1000, 300));
+
+        // Wheel back up: returns to 0 and never goes below.
+        for _ in 0..100 {
+            wheel(&mut st, 1);
+        }
+        assert_eq!(st.scroll, 0);
+        wheel(&mut st, 1);
+        assert_eq!(st.scroll, 0);
     }
 }

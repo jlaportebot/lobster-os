@@ -77,6 +77,10 @@ pub struct Hit {
 /// Per-window click handler; returns true when the press was consumed.
 pub type HitHandler = fn(&Hit) -> bool;
 
+/// Per-window wheel handler. `dy > 0` is wheel up (content moves toward the
+/// top of the view). Returns true when the wheel event was consumed.
+pub type WheelHandler = fn(dx: i16, dy: i16) -> bool;
+
 /// Maximum hit regions per window.
 const MAX_HIT_REGIONS: usize = 128;
 
@@ -87,6 +91,7 @@ pub struct HitRegistry {
     regions: [Option<HitRegion>; MAX_HIT_REGIONS],
     count: usize,
     handler: Option<HitHandler>,
+    wheel_handler: Option<WheelHandler>,
 }
 
 impl HitRegistry {
@@ -96,12 +101,18 @@ impl HitRegistry {
             regions: [None; MAX_HIT_REGIONS],
             count: 0,
             handler: None,
+            wheel_handler: None,
         }
     }
 
     /// Install the window's dispatch handler.
     pub fn set_handler(&mut self, handler: HitHandler) {
         self.handler = Some(handler);
+    }
+
+    /// Install the window's wheel-dispatch handler. Survives `clear`.
+    pub fn set_wheel_handler(&mut self, handler: WheelHandler) {
+        self.wheel_handler = Some(handler);
     }
 
     /// Drop all regions but keep the handler: apps re-register regions on
@@ -196,6 +207,28 @@ pub fn set_handler(win_id: u32, handler: HitHandler) {
     }
 }
 
+/// Public API: install the wheel-dispatch handler for a window. Survives
+/// `clear`. Apps register it while drawing, exactly like `set_handler`.
+pub fn set_wheel_handler(win_id: u32, handler: WheelHandler) {
+    if let Some(reg) = registry_for(win_id) {
+        reg.set_wheel_handler(handler);
+    }
+}
+
+/// Run the window's handler for a resolved hit. False when the window has no
+/// handler or the handler declined the press.
+pub fn dispatch(hit: &Hit) -> bool {
+    let handler = registry_for(hit.win_id).and_then(|reg| reg.handler);
+    handler.is_some_and(|handler| handler(hit))
+}
+
+/// Dispatch a wheel event to the window's wheel handler. False when the
+/// window has no handler or the handler declined the event.
+pub fn dispatch_wheel(win_id: u32, dx: i16, dy: i16) -> bool {
+    let handler = registry_for(win_id).and_then(|reg| reg.wheel_handler);
+    handler.is_some_and(|handler| handler(dx, dy))
+}
+
 /// Result of geometric window picking: the window and, when the point is in
 /// its client area, the client-local position (None over the chrome).
 type Pick = (u32, Option<(u32, u32)>);
@@ -253,18 +286,12 @@ pub fn route_hit(screen_x: u32, screen_y: u32) -> Option<Hit> {
     })
 }
 
-/// Run the window's handler for a resolved hit. False when the window has no
-/// handler or the handler declined the press.
-pub fn dispatch(hit: &Hit) -> bool {
-    let handler = registry_for(hit.win_id).and_then(|reg| reg.handler);
-    handler.is_some_and(|handler| handler(hit))
-}
-
 /// Called when a window is destroyed: drop its regions and handler.
 pub fn on_window_destroyed(win_id: u32) {
     if let Some(reg) = registry_for(win_id) {
         reg.clear();
         reg.handler = None;
+        reg.wheel_handler = None;
     }
 }
 
@@ -435,5 +462,71 @@ mod tests {
             HitKind::Custom,
         ];
         assert_eq!(kinds.len(), 9);
+    }
+
+    static mut WHEEL_CALLS: [Option<(i16, i16)>; 2] = [None, None];
+
+    fn wheel_win_a(dx: i16, dy: i16) -> bool {
+        unsafe {
+            WHEEL_CALLS[0] = Some((dx, dy));
+        }
+        true
+    }
+
+    fn wheel_win_b(dx: i16, dy: i16) -> bool {
+        unsafe {
+            WHEEL_CALLS[1] = Some((dx, dy));
+        }
+        true
+    }
+
+    #[test]
+    fn wheel_dispatch_calls_registered_handler() {
+        let _guard = crate::test_support::serial_guard();
+        const WIN_A: u32 = 27;
+        const WIN_B: u32 = 28;
+        unsafe {
+            WHEEL_CALLS = [None, None];
+        }
+        set_wheel_handler(WIN_A, wheel_win_a);
+        set_wheel_handler(WIN_B, wheel_win_b);
+
+        assert!(dispatch_wheel(WIN_A, 5, -2));
+        assert_eq!(unsafe { WHEEL_CALLS[0] }, Some((5, -2)));
+        assert_eq!(unsafe { WHEEL_CALLS[1] }, None);
+
+        assert!(!dispatch_wheel(31, 1, 1));
+        on_window_destroyed(WIN_A);
+        assert!(!dispatch_wheel(WIN_A, 1, 1));
+    }
+
+    #[test]
+    fn wheel_goes_to_window_under_pointer() {
+        let _guard = crate::test_support::serial_guard();
+        const WIN_A: u32 = 25;
+        const WIN_B: u32 = 26;
+        unsafe {
+            WHEEL_CALLS = [None, None];
+        }
+        set_wheel_handler(WIN_A, wheel_win_a);
+        set_wheel_handler(WIN_B, wheel_win_b);
+
+        // Both windows cover the point; `pick_window` uses `.find()` on the
+        // top_first list, so the first entry (topmost, highest z-order) wins.
+        let top = pick_window(
+            &[(WIN_A, (0, 0, 100, 100)), (WIN_B, (0, 0, 100, 100))],
+            50,
+            50,
+        )
+        .map(|(id, _)| id);
+        assert_eq!(top, Some(WIN_A));
+        assert!(dispatch_wheel(WIN_A, 0, 3));
+        assert_eq!(unsafe { WHEEL_CALLS[0] }, Some((0, 3)));
+        assert_eq!(unsafe { WHEEL_CALLS[1] }, None);
+
+        // Nothing under the pointer: no window is consulted.
+        assert_eq!(pick_window(&[(WIN_A, (0, 0, 10, 10))], 50, 50), None);
+        on_window_destroyed(WIN_A);
+        on_window_destroyed(WIN_B);
     }
 }

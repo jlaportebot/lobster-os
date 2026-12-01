@@ -37,6 +37,7 @@ const EV_MOUSE_MOVE: u8 = 1;
 const EV_MOUSE_BTN: u8 = 2;
 const EV_KEY_PRESS: u8 = 3;
 const EV_KEY_RELEASE: u8 = 4;
+const EV_MOUSE_WHEEL: u8 = 5;
 
 /// Modifier flag bits
 pub(crate) const MOD_SHIFT: u8 = 0x01;
@@ -129,26 +130,34 @@ pub fn poll() -> Option<HidEvent> {
         MODIFIERS = raw.flags;
 
         // Convert raw event to HidEvent
-        // Read fields individually to avoid alignment issues with packed struct
-        let ev_type = raw.ev_type;
-        let _flags = raw.flags;
-        let x = raw.x;
-        let y = raw.y;
-        let _dx_raw = raw.dx;
-        let _dy_raw = raw.dy;
-        let btn = raw.btn;
-        let key = raw.key;
+        raw_to_event(raw)
+    }
+}
 
-        match ev_type {
-            EV_MOUSE_MOVE => {
-                // QEMU sends absolute x/y; compute delta for the WM
-                let cur_x = x as i32;
-                let cur_y = y as i32;
-                // The QEMU device reports ABSOLUTE positions. On the first
-                // event, jump the cursor to the absolute position (the WM
-                // cursor starts at screen center, which would otherwise
-                // eat the first coordinate as a zero-delta baseline).
-                let (dx, dy) = if FIRST_MOVE {
+/// Convert one raw ring-buffer slot into a HidEvent. Pure: no MMIO access,
+/// so it can be unit-tested on the host.
+/// Read fields individually to avoid alignment issues with the packed struct.
+fn raw_to_event(raw: RawEvent) -> Option<HidEvent> {
+    let ev_type = raw.ev_type;
+    let _flags = raw.flags;
+    let x = raw.x;
+    let y = raw.y;
+    let dx = raw.dx;
+    let dy = raw.dy;
+    let btn = raw.btn;
+    let key = raw.key;
+
+    match ev_type {
+        EV_MOUSE_MOVE => {
+            // QEMU sends absolute x/y; compute delta for the WM
+            let cur_x = x as i32;
+            let cur_y = y as i32;
+            // The QEMU device reports ABSOLUTE positions. On the first
+            // event, jump the cursor to the absolute position (the WM
+            // cursor starts at screen center, which would otherwise
+            // eat the first coordinate as a zero-delta baseline).
+            let (dx, dy) = unsafe {
+                if FIRST_MOVE {
                     FIRST_MOVE = false;
                     PREV_X = cur_x;
                     PREV_Y = cur_y;
@@ -163,24 +172,58 @@ pub fn poll() -> Option<HidEvent> {
                     PREV_X = cur_x;
                     PREV_Y = cur_y;
                     (dx as i16, dy as i16)
-                };
-                Some(HidEvent::MouseMove { dx, dy })
-            }
-            EV_MOUSE_BTN => Some(HidEvent::MouseButton {
-                left: (btn & 0x01) != 0,
-                right: (btn & 0x02) != 0,
-                middle: (btn & 0x04) != 0,
-            }),
-            EV_KEY_PRESS => Some(HidEvent::KeyPress {
-                scancode: key,
-                extended: false,
-            }),
-            EV_KEY_RELEASE => Some(HidEvent::KeyRelease {
-                scancode: key,
-                extended: false,
-            }),
-            _ => None,
+                }
+            };
+            Some(HidEvent::MouseMove { dx, dy })
         }
+        EV_MOUSE_BTN => Some(HidEvent::MouseButton {
+            left: (btn & 0x01) != 0,
+            right: (btn & 0x02) != 0,
+            middle: (btn & 0x04) != 0,
+        }),
+        EV_KEY_PRESS => Some(HidEvent::KeyPress {
+            scancode: key,
+            extended: false,
+        }),
+        EV_KEY_RELEASE => Some(HidEvent::KeyRelease {
+            scancode: key,
+            extended: false,
+        }),
+        EV_MOUSE_WHEEL => Some(HidEvent::MouseWheel { dx, dy }),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(ev_type: u8, dx: i16, dy: i16) -> RawEvent {
+        RawEvent {
+            ev_type,
+            flags: 0,
+            x: 0,
+            y: 0,
+            dx,
+            dy,
+            btn: 0,
+            key: 0,
+            reserved: [0; 6],
+        }
+    }
+
+    #[test]
+    fn wheel_event_decodes_notches() {
+        assert_eq!(
+            raw_to_event(raw(EV_MOUSE_WHEEL, 0, -1)),
+            Some(HidEvent::MouseWheel { dx: 0, dy: -1 })
+        );
+        assert_eq!(
+            raw_to_event(raw(EV_MOUSE_WHEEL, 0, 1)),
+            Some(HidEvent::MouseWheel { dx: 0, dy: 1 })
+        );
+        // Unknown event types stay dropped
+        assert_eq!(raw_to_event(raw(0xFF, 0, 0)), None);
     }
 }
 

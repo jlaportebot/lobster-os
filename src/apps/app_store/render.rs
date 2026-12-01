@@ -199,6 +199,7 @@ fn list(ui: &mut Ui, l: &Layout, st: &mut State) {
     }
     let shown = model::visible(&st.entries, &st.section, &st.query);
     st.content_h = layout::content_height(shown.len());
+    st.view_h = l.list.h;
     st.scroll = scroll::clamp_scroll(st.scroll, st.content_h, l.list.h);
     ui.set_view(l.list, (0, -st.scroll));
     if shown.is_empty() {

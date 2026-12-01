@@ -97,7 +97,9 @@ pub fn render_settings_window(fb: &crate::display::fb::FramebufferInfo) {
         &target, win_id, win.x, win.y, win.w, win.h, TITLE, focused,
     );
     hit_region::set_handler(win_id, on_hit);
+    hit_region::set_wheel_handler(win_id, on_wheel);
     let st = state::get();
+    st.view_h = ch;
     let mut ui =
         crate::wm::controls::Ui::new(&target, win_id, (cx, cy), (cw, ch), state::controls());
     render::frame(&mut ui, (cw, ch), st);
@@ -123,6 +125,16 @@ fn on_hit(hit: &Hit) -> bool {
         Action::Volume | Action::PageScroll => begin_drag(action, hit),
         other => actions::perform(other),
     }
+    crate::wm::dirty::mark();
+    true
+}
+
+/// Wheel: scroll the settings view by one notch per wheel tick. `dy > 0`
+/// (wheel up) scrolls toward the top of the page.
+fn on_wheel(_dx: i16, dy: i16) -> bool {
+    let st = state::get();
+    st.scroll = st.scroll.saturating_sub(scroll::WHEEL_STEP_PX * dy as i32);
+    st.scroll = scroll::clamp_scroll(st.scroll, st.content_h, st.view_h);
     crate::wm::dirty::mark();
     true
 }
@@ -256,5 +268,37 @@ fn activate_focus() -> bool {
             actions::perform(action);
             true
         }
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_wheel_scroll_clamps() {
+        let _guard = crate::test_support::serial_guard();
+        let st = state::get();
+        st.content_h = 1000;
+        st.view_h = 300;
+        st.scroll = 0;
+
+        // Wheel down one notch.
+        on_wheel(0, -1);
+        assert_eq!(st.scroll, scroll::WHEEL_STEP_PX);
+
+        // Wheel down past the end: clamped at max_scroll.
+        for _ in 0..100 {
+            on_wheel(0, -1);
+        }
+        assert_eq!(st.scroll, scroll::max_scroll(1000, 300));
+
+        // Wheel back up: returns to 0 and never goes below.
+        for _ in 0..100 {
+            on_wheel(0, 1);
+        }
+        assert_eq!(st.scroll, 0);
+        on_wheel(0, 1);
+        assert_eq!(st.scroll, 0);
     }
 }

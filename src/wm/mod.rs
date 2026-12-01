@@ -35,6 +35,7 @@ pub mod panel;
 pub mod panel_layout;
 pub mod popup_list;
 pub mod scene;
+pub mod scrollpos;
 pub mod shortcuts;
 pub mod start_menu;
 pub mod theme;
