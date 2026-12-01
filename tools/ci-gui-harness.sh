@@ -94,6 +94,9 @@ if [[ -z "$PLATFORM" ]]; then
 fi
 
 mkdir -p "$OUT"
+# Absolute paths: qemu-img resolves a relative backing file against the overlay's own directory.
+OUT="$(cd "$OUT" && pwd)"
+EMULATOR="$(cd "$EMULATOR" && pwd)"
 
 # --- commits, printed at the start ---
 KERNEL_COMMIT="$(git -C "$REPO" rev-parse --short HEAD)"
