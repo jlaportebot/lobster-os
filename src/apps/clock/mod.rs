@@ -368,6 +368,11 @@ pub fn render_clock_window(fb: &FramebufferInfo) {
         Tab::Timer => render_timer_tab(&target, win_id, cx, cy, cw, ch),
     }
     render_tab_bar(&target, win_id, cx, cy, cw, ch, c.tab);
+    // Keep repainting while a timer or stopwatch runs so timer completion is
+    // detected and the stopwatch display advances (heartbeat cadence).
+    if c.timer_running || c.stopwatch_running {
+        crate::wm::dirty::mark();
+    }
     drop(c);
 }
 
