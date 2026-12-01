@@ -1113,7 +1113,7 @@ mod tabs {
             && !cur.modified
             && cur.buffer.len() <= 1
             && cur.buffer.first().map_or(true, |l| l.is_empty());
-        let (idx, pushed) = if pristine {
+        let (idx, _pushed) = if pristine {
             (a.active, false)
         } else if a.bufs.len() < MAX_BUFS {
             a.bufs.push(new_buffer());
