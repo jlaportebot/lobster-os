@@ -307,7 +307,7 @@ impl Terminal {
             }
             match scancode {
                 0x2E => self.send_input(b"\x03"), // Ctrl+C = SIGINT
-                0x2F => self.send_input(b"\x04"), // Ctrl+D = EOF
+                0x20 => self.send_input(b"\x04"), // Ctrl+D = EOF (scancode 0x20 = 'D')
                 0x1E => self.send_input(b"\x01"), // Ctrl+A = start of line
                 0x12 => self.send_input(b"\x05"), // Ctrl+E = end of line
                 0x26 => self.send_input(b"\x0C"), // Ctrl+L = clear screen
