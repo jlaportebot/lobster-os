@@ -55,6 +55,8 @@ pub struct State {
     pub scroll: i32,
     /// Content height measured in the last frame.
     pub content_h: u32,
+    /// View (client-area) height measured in the last frame.
+    pub view_h: u32,
     pub resolution_menu: Dropdown,
     pub confirm: Confirm,
     pub net_test: NetTest,
@@ -75,6 +77,7 @@ impl State {
             page: Page::Appearance,
             scroll: 0,
             content_h: 0,
+            view_h: 0,
             resolution_menu: Dropdown::new(),
             confirm: Confirm::new(),
             net_test: NetTest::Idle,

@@ -21,6 +21,10 @@ mod editor_impl {
         redo_stack: Vec<(Vec<String>, usize, usize, bool)>,
         /// Max undo history size
         max_undo: usize,
+        /// First visible line (render-time vertical scroll)
+        pub top: usize,
+        /// Number of text rows visible in the last frame (render-time).
+        pub view_rows: usize,
     }
 
     impl Editor {
@@ -35,6 +39,8 @@ mod editor_impl {
                 undo_stack: Vec::new(),
                 redo_stack: Vec::new(),
                 max_undo: 100,
+                top: 0,
+                view_rows: 0,
             }
         }
 
@@ -243,6 +249,18 @@ mod editor_impl {
             self.buffer.join("\n")
         }
 
+        /// Scroll `delta_lines` lines (negative = down). `top` is clamped
+        /// to 0..=buffer.len()-view_rows so it never runs past the end.
+        pub fn scroll_lines(&mut self, delta_lines: i32) {
+            let max = self.buffer.len().saturating_sub(self.view_rows) as i32;
+            let new_top = if delta_lines >= 0 {
+                (self.top as i32 + delta_lines).min(max)
+            } else {
+                (self.top as i32 + delta_lines).max(0)
+            };
+            self.top = new_top.clamp(0, max) as usize;
+        }
+
         /// Simple syntax highlighting for Rust
         pub fn highlight_line(&self, line: &str) -> Vec<(usize, usize, &'static str)> {
             let mut spans = Vec::new();
@@ -338,6 +356,9 @@ mod editor_impl {
         }
     }
 
+    /// Window title used when the editor is opened as a window.
+    pub const APP_NAME: &str = "Editor";
+
     /// Global editor instance
     static mut EDITOR: Editor = Editor {
         buffer: Vec::new(),
@@ -349,6 +370,8 @@ mod editor_impl {
         undo_stack: Vec::new(),
         redo_stack: Vec::new(),
         max_undo: 100,
+        top: 0,
+        view_rows: 0,
     };
 
     /// Initialize the editor
@@ -384,6 +407,8 @@ mod editor_stub {
         pub modified: bool,
         /// First visible line (render-time vertical scroll)
         pub top: usize,
+        /// Number of text rows visible in the last frame (render-time).
+        pub view_rows: usize,
     }
 
     impl Editor {
@@ -395,6 +420,7 @@ mod editor_stub {
                 filename: None,
                 modified: false,
                 top: 0,
+                view_rows: 0,
             }
         }
         pub fn new_file(&mut self) {
@@ -405,6 +431,18 @@ mod editor_stub {
             self.filename = None;
             self.modified = false;
             self.top = 0;
+        }
+
+        /// Scroll `delta_lines` lines (negative = down). `top` is clamped
+        /// to 0..=buffer.len()-view_rows so it never runs past the end.
+        pub fn scroll_lines(&mut self, delta_lines: i32) {
+            let max = self.buffer.len().saturating_sub(self.view_rows) as i32;
+            let new_top = if delta_lines >= 0 {
+                (self.top as i32 + delta_lines).min(max)
+            } else {
+                (self.top as i32 + delta_lines).max(0)
+            };
+            self.top = new_top.clamp(0, max) as usize;
         }
         pub fn open(&mut self, path: &str) -> Result<(), &'static str> {
             let data = crate::fs::vfs::read_file(path).map_err(|_| "cannot read file")?;
@@ -580,7 +618,7 @@ mod tabs {
     const GUTTER: u32 = 40;
     const FRAME_BORDER: u32 = 2;
     const FRAME_TITLE: u32 = 24;
-    const APP_NAME: &str = "Editor";
+    pub const APP_NAME: &str = "Editor";
     const MAX_PROMPT: usize = 120;
 
     // Set-1 scancodes (same set as gui_shell / task_manager)
@@ -1022,6 +1060,7 @@ mod tabs {
         }
         let theme = crate::wm::theme::current();
         register_tab_strip(win_id, cw);
+        crate::wm::hit_region::set_wheel_handler(win_id, on_wheel);
 
         // Client background
         g::draw_rect(fb, cx, cy, cw, ch, 0xFFFFFFFF);
@@ -1079,6 +1118,7 @@ mod tabs {
         let hl = a.hl;
         let prompt_open = a.prompt.is_some();
         let e = &mut a.bufs[a.active];
+        e.view_rows = rows;
 
         // Keep the cursor visible
         if e.cursor_y < e.top {
@@ -1180,6 +1220,16 @@ mod tabs {
             theme.menu_bg,
         );
     }
+
+    /// Wheel: scroll the active buffer by `WHEEL_STEP_LINES` lines per
+    /// notch. `dy > 0` (wheel up) moves `top` toward the start of the file.
+    fn on_wheel(_dx: i16, dy: i16) -> bool {
+        let a = app();
+        let e = &mut a.bufs[a.active];
+        e.scroll_lines(-(dy as i32) * crate::wm::controls::scroll::WHEEL_STEP_LINES);
+        crate::wm::dirty::mark();
+        true
+    }
 }
 
 #[cfg(feature = "qemu_raspi5b")]
@@ -1189,4 +1239,40 @@ pub use tabs::{feed_key, handle_click, handle_key, open_file, render_to_windows,
 #[cfg(not(feature = "qemu_raspi5b"))]
 pub fn handle_click(_cx: u32, _cy: u32) -> bool {
     false
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn editor_wheel_moves_top_line() {
+        use crate::wm::controls::scroll;
+
+        let mut e = Editor::new();
+        e.view_rows = 4;
+        for i in 0..20 {
+            e.buffer.push(alloc::format!("line {i}"));
+        }
+
+        // Wheel down 3 notches = 9 lines.
+        for _ in 0..3 {
+            e.scroll_lines(scroll::WHEEL_STEP_LINES);
+        }
+        assert_eq!(e.top, 9);
+
+        // Wheel up 3 notches: back to 0.
+        for _ in 0..3 {
+            e.scroll_lines(-scroll::WHEEL_STEP_LINES);
+        }
+        assert_eq!(e.top, 0);
+
+        // Never below 0.
+        e.scroll_lines(-scroll::WHEEL_STEP_LINES);
+        assert_eq!(e.top, 0);
+
+        // Never past the end: 20 lines, 4 visible -> max top is 16.
+        e.scroll_lines(1000);
+        assert_eq!(e.top, 16);
+    }
 }

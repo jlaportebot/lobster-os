@@ -22,7 +22,7 @@ pub enum HidType {
 }
 
 /// HID event
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HidEvent {
     KeyPress {
         scancode: u8,
@@ -40,6 +40,13 @@ pub enum HidEvent {
         left: bool,
         right: bool,
         middle: bool,
+    },
+    /// Mouse wheel movement. `dy > 0` means the wheel was pulled toward the
+    /// user (wheel up): content moves toward the top of the view. `dy < 0`
+    /// is wheel down. Horizontal motion `dx` is ignored by the window manager.
+    MouseWheel {
+        dx: i16,
+        dy: i16,
     },
 }
 

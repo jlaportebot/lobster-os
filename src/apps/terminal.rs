@@ -68,7 +68,7 @@ pub struct Terminal {
     /// Scrollback buffer (stores rendered text lines)
     scrollback: Vec<String>,
     /// Current scrollback offset (0 = at bottom)
-    scrollback_offset: usize,
+    pub scrollback_offset: usize,
     /// Shell PID
     shell_pid: Option<u64>,
     /// Terminal size
@@ -674,6 +674,7 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
         let theme = crate::wm::theme::current();
 
         register_tab_strip(id, client_w);
+        crate::wm::hit_region::set_wheel_handler(id, on_wheel);
 
         // Clear client area with terminal background color
         crate::wm::widget::fill_rect(fb, client_x, client_y, client_w, client_h, 0xFF000000);
@@ -758,5 +759,59 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
                 crate::wm::widget::fill_rect(fb, cx, cy, char_width, line_height, 0xFFFFFFFF);
             }
         }
+    }
+}
+
+/// Wheel: scroll the terminal scrollback by `WHEEL_STEP_LINES` lines per
+/// notch. `dy > 0` (wheel up) shows older output.
+#[cfg(any(feature = "qemu_raspi5b", test))]
+fn on_wheel(_dx: i16, dy: i16) -> bool {
+    let term = get_terminal();
+    for _ in 0..crate::wm::controls::scroll::WHEEL_STEP_LINES {
+        match dy.cmp(&0) {
+            core::cmp::Ordering::Greater => term.scroll_up(),
+            core::cmp::Ordering::Less => term.scroll_down(),
+            core::cmp::Ordering::Equal => {}
+        }
+    }
+    crate::wm::dirty::mark();
+    true
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn terminal_wheel_scrolls_scrollback() {
+        let _guard = crate::test_support::serial_guard();
+        let term = get_terminal();
+        term.scrollback_offset = 0;
+        term.scrollback.clear();
+        for i in 0..12 {
+            term.scrollback.push(alloc::format!("line {i}"));
+        }
+
+        // Wheel up 3 notches = 9 lines of older output.
+        for _ in 0..3 {
+            on_wheel(0, 1);
+        }
+        assert_eq!(term.scrollback_offset, 9);
+
+        // Wheel down 3 notches: back to 0.
+        for _ in 0..3 {
+            on_wheel(0, -1);
+        }
+        assert_eq!(term.scrollback_offset, 0);
+
+        // Never below 0.
+        on_wheel(0, -1);
+        assert_eq!(term.scrollback_offset, 0);
+
+        // Never past the end.
+        for _ in 0..100 {
+            on_wheel(0, 1);
+        }
+        assert_eq!(term.scrollback_offset, term.scrollback.len());
     }
 }

@@ -187,6 +187,7 @@ fn items(ui: &mut Ui, l: &Layout, st: &mut State) {
     let n = st.entries.len();
     st.cols = layout::view_cols(st.view, l.body.w);
     st.content_h = layout::content_h(st.view, n, st.cols);
+    st.view_h = l.body.h;
     if let Some(i) = st.reveal.take() {
         let r = layout::item_rect(st.view, i, st.cols, l.body.w);
         st.scroll = layout::scroll_to_show(st.scroll, r.y, r.h, l.body.h);

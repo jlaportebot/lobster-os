@@ -553,6 +553,11 @@ pub fn handle_event(evt: crate::usb::hid::HidEvent) {
         } => {
             handle_mouse_button(left, right, middle);
         }
+        crate::usb::hid::HidEvent::MouseWheel { .. } => {
+            // Wheels are routed to the topmost window under the pointer by
+            // `wm::input::pump_events` via `event_router::route_wheel`; the
+            // focused-window fallback does nothing with them.
+        }
     }
 }
 

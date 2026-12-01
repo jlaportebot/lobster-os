@@ -3,6 +3,13 @@
 /// Shortest scrollbar thumb, so it stays grabbable for very long content.
 pub const MIN_THUMB: u32 = 24;
 
+/// One mouse-wheel notch, in pixels, for pixel-scrolled views (Files,
+/// Settings, Browser, App Store). Matches the keyboard scroll step.
+pub const WHEEL_STEP_PX: i32 = 48;
+/// One mouse-wheel notch, in lines, for line-scrolled views (Terminal
+/// scrollback, Editor `top`).
+pub const WHEEL_STEP_LINES: i32 = 3;
+
 /// Largest valid scroll offset for `content_h` shown in `view_h` px.
 #[must_use]
 pub fn max_scroll(content_h: u32, view_h: u32) -> i32 {

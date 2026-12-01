@@ -16,6 +16,8 @@ pub struct State {
     pub scroll: i32,
     /// List height measured in the last frame.
     pub content_h: u32,
+    /// View (client-area) height measured in the last frame.
+    pub view_h: u32,
     pub job: Option<Job>,
     /// The job's current stage has been drawn; the next tick runs it.
     pub stage_shown: bool,
@@ -38,6 +40,7 @@ impl State {
             selected: None,
             scroll: 0,
             content_h: 0,
+            view_h: 0,
             job: None,
             stage_shown: false,
             offline: false,

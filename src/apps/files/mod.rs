@@ -29,7 +29,7 @@ mod testfs;
 pub mod trash;
 pub mod typeahead;
 
-use crate::wm::controls::Ui;
+use crate::wm::controls::{scroll, Ui};
 use crate::wm::hit_region::{self, Hit};
 use crate::wm::window;
 
@@ -88,6 +88,7 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
         &target, win_id, win.x, win.y, win.w, win.h, TITLE, focused,
     );
     hit_region::set_handler(win_id, on_hit);
+    hit_region::set_wheel_handler(win_id, on_wheel);
     ops::tick(st);
     actions::drag_tick(st);
     st.client_origin = (cx, cy);
@@ -102,6 +103,18 @@ fn on_hit(hit: &Hit) -> bool {
         return false;
     };
     actions::press(st, hit)
+}
+
+/// Wheel: scroll the file list by one notch per wheel tick. `dy > 0`
+/// (wheel up) scrolls toward the top of the folder.
+fn on_wheel(_dx: i16, dy: i16) -> bool {
+    let Some(st) = state::get() else {
+        return false;
+    };
+    st.scroll = st.scroll.saturating_sub(scroll::WHEEL_STEP_PX * dy as i32);
+    st.scroll = scroll::clamp_scroll(st.scroll, st.content_h, st.view_h);
+    crate::wm::dirty::mark();
+    true
 }
 
 /// Keyboard input while the Files window is focused. True when consumed.

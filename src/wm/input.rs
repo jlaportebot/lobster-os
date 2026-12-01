@@ -132,6 +132,10 @@ pub fn pump_events() {
             }) => {
                 handle_mouse_button(left, right, middle);
             }
+            Some(HidEvent::MouseWheel { dx, dy }) => {
+                let (cx, cy) = cursor_pos();
+                event_router::route_wheel(cx, cy, dx, dy);
+            }
             None => break, // No more events
         }
     }
@@ -271,6 +275,9 @@ pub fn pump_events_user_only() {
             }
             // Keys wait for the main loop; replayed by the next pump_events()
             HidEvent::KeyPress { .. } | HidEvent::KeyRelease { .. } => defer(ev),
+            // Wheels are ignored inside nested pumps: they are delivered to
+            // windows by the main loop's route_wheel.
+            HidEvent::MouseWheel { .. } => {}
         }
     }
 }
@@ -486,6 +493,10 @@ fn route_locked(ev: &HidEvent) -> bool {
             }
         }
         HidEvent::KeyRelease { .. } => {}
+        HidEvent::MouseWheel { .. } => {
+            // While the overlay is up the wheel is ignored: it neither
+            // scrolls anything behind the overlay nor moves the cursor.
+        }
     }
     true
 }
