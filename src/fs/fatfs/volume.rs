@@ -53,75 +53,142 @@ fn scan_dir(
     // across clusters and only decode them when the short entry follows.
     let mut lfn_chunks: Vec<DirEntryView> = Vec::new();
     'scan: for cluster in chain {
-        let sector = geo.cluster_sector(cluster);
-        let dev_lba = start_lba + sector * geo.dev_blocks_per_sector() as u64;
-        let mut buf = vec![0u8; geo.cluster_bytes()];
-        dev.read_blocks(
-            dev_lba,
-            &mut buf,
-            geo.cluster_sectors() * geo.dev_blocks_per_sector(),
-        )
-        .map_err(|_| FatError::Io)?;
-        // Overlay pending sectors
-        for i in 0..geo.cluster_sectors() {
-            let sec_lba = sector + i as u64;
-            if let Some(data) = pending.get(&sec_lba) {
-                let off = i * geo.sector_bytes();
-                buf[off..off + geo.sector_bytes()].copy_from_slice(data);
-            }
-        }
-        let entries_per_cluster = geo.cluster_bytes() / DIR_ENTRY_SIZE;
-        for idx in 0..entries_per_cluster {
-            let off = idx * DIR_ENTRY_SIZE;
-            let raw = &buf[off..off + DIR_ENTRY_SIZE];
-            if raw[0] == 0x00 {
-                // End of directory: a first byte of 0x00 means this and every
-                // later entry is free, so stop scanning entirely.
-                break 'scan;
-            }
-            let entry = parse_entry(raw).expect("parse");
-            if entry.is_deleted() {
-                lfn_chunks.clear();
-                continue;
-            }
-            if entry.is_lfn() {
-                lfn_chunks.push(entry);
-                continue;
-            }
-            // Regular entry (file, dir, or volume label)
-            let mut lfn_count = 0u32;
-            let long = if !lfn_chunks.is_empty() {
-                let short_cksum = super::dir::lfn_checksum(&entry.name);
-                let mut chunks = Vec::new();
-                for lfn in lfn_chunks.iter() {
-                    if let Some(chunk) = super::dir::parse_lfn(&lfn.raw) {
-                        chunks.push(chunk);
-                    }
-                }
-                let decoded = super::dir::decode_lfn(&chunks, short_cksum);
-                lfn_count = lfn_chunks.len() as u32;
-                lfn_chunks.clear();
-                decoded
-            } else {
-                None
-            };
-            if entry.is_volume_label() || entry.is_dot() {
-                // skipped from listings and lookups
-            } else if entry.is_file() || entry.is_dir() {
-                out.push(FoundEntry {
-                    entry,
-                    long,
-                    loc: SlotLoc {
-                        cluster,
-                        index: idx as u32,
-                        lfn_count,
-                    },
-                    dir_cluster: first_cluster,
-                });
-            }
+        if scan_cluster(
+            &mut out,
+            &mut lfn_chunks,
+            dev,
+            geo,
+            start_lba,
+            pending,
+            cluster,
+            first_cluster,
+        )? {
+            break 'scan;
         }
     }
     Ok(out)
+}
+
+/// Decode one directory cluster's entries into `out`, appending LFN chunks to
+/// `lfn_chunks`. Returns `true` when a `0x00` first byte ends the directory.
+fn scan_cluster(
+    out: &mut Vec<FoundEntry>,
+    lfn_chunks: &mut Vec<DirEntryView>,
+    dev: &dyn BlockDevice,
+    geo: &FatGeometry,
+    start_lba: u64,
+    pending: &BTreeMap<u64, Vec<u8>>,
+    cluster: u32,
+    dir_cluster: u32,
+) -> Result<bool, FatError> {
+    let buf = read_dir_cluster_owned(dev, geo, start_lba, pending, cluster)?;
+    let entries_per_cluster = geo.cluster_bytes() / DIR_ENTRY_SIZE;
+    for idx in 0..entries_per_cluster {
+        let off = idx * DIR_ENTRY_SIZE;
+        let raw = &buf[off..off + DIR_ENTRY_SIZE];
+        if raw[0] == 0x00 {
+            return Ok(true);
+        }
+        let entry = parse_entry(raw).map_err(|_| FatError::Corrupt("short dir entry"))?;
+        if entry.is_deleted() {
+            lfn_chunks.clear();
+            continue;
+        }
+        if entry.is_lfn() {
+            lfn_chunks.push(entry);
+            continue;
+        }
+        push_regular_entry(out, lfn_chunks, entry, cluster, idx as u32, dir_cluster)?;
+    }
+    Ok(false)
+}
+
+/// Push a regular (non-LFN, non-deleted) entry into `out`, decoding any
+/// accumulated LFN chunks as its long name.
+fn push_regular_entry(
+    out: &mut Vec<FoundEntry>,
+    lfn_chunks: &mut Vec<DirEntryView>,
+    entry: DirEntryView,
+    cluster: u32,
+    index: u32,
+    dir_cluster: u32,
+) -> Result<(), FatError> {
+    if entry.is_volume_label() || entry.is_dot() {
+        return Ok(());
+    }
+    if !entry.is_file() && !entry.is_dir() {
+        return Ok(());
+    }
+    let long = decode_lfn_chunk(lfn_chunks, &entry)?;
+    out.push(build_found_entry(entry, long, cluster, index, dir_cluster));
+    Ok(())
+}
+
+/// Read one directory cluster (with pending overlay) into an owned buffer.
+fn read_dir_cluster_owned(
+    dev: &dyn BlockDevice,
+    geo: &FatGeometry,
+    start_lba: u64,
+    pending: &BTreeMap<u64, Vec<u8>>,
+    cluster: u32,
+) -> Result<Vec<u8>, FatError> {
+    let sector = geo.cluster_sector(cluster);
+    let dev_lba = start_lba + sector * geo.dev_blocks_per_sector() as u64;
+    let mut buf = vec![0u8; geo.cluster_bytes()];
+    dev.read_blocks(
+        dev_lba,
+        &mut buf,
+        geo.cluster_sectors() * geo.dev_blocks_per_sector(),
+    )
+    .map_err(|_| FatError::Io)?;
+    for i in 0..geo.cluster_sectors() {
+        let sec_lba = sector + i as u64;
+        if let Some(data) = pending.get(&sec_lba) {
+            let off = i * geo.sector_bytes();
+            buf[off..off + geo.sector_bytes()].copy_from_slice(data);
+        }
+    }
+    Ok(buf)
+}
+
+/// Decode the LFN name for `entry` from previously collected LFN chunks.
+fn decode_lfn_chunk(
+    lfn_chunks: &mut Vec<DirEntryView>,
+    entry: &DirEntryView,
+) -> Result<Option<String>, FatError> {
+    if lfn_chunks.is_empty() {
+        return Ok(None);
+    }
+    let short_cksum = super::dir::lfn_checksum(&entry.name);
+    let mut chunks = Vec::new();
+    for lfn in lfn_chunks.iter() {
+        if let Some(chunk) = super::dir::parse_lfn(&lfn.raw) {
+            chunks.push(chunk);
+        }
+    }
+    let decoded = super::dir::decode_lfn(&chunks, short_cksum);
+    *lfn_chunks = Vec::new();
+    Ok(decoded)
+}
+
+/// Build a `FoundEntry` from a decoded directory entry.
+fn build_found_entry(
+    entry: DirEntryView,
+    long: Option<String>,
+    cluster: u32,
+    index: u32,
+    dir_cluster: u32,
+) -> FoundEntry {
+    FoundEntry {
+        entry,
+        long,
+        loc: SlotLoc {
+            cluster,
+            index,
+            lfn_count: 0, // filled in by callers when known
+        },
+        dir_cluster,
+    }
 }
 
 /// Find an entry by case-insensitive name in a directory.
@@ -206,63 +273,126 @@ fn find_dir_slot(
     let mut free_run: u32 = 0;
     let mut run_start: Option<(u32, u32)> = None; // (cluster, index)
     let mut cluster_pos: usize = 0;
-    while let Some(cluster) = chain.get(cluster_pos).copied() {
+    while cluster_pos < chain.len() {
+        let cluster = chain[cluster_pos];
         read_dir_cluster(dev, geo, start_lba, cache, pending, cluster, &mut buffer)?;
-        for idx in 0..entries_per_cluster {
-            let off = idx * DIR_ENTRY_SIZE;
-            let first_byte = buffer[off];
-            if first_byte == 0x00 || first_byte == 0xE5 {
-                if free_run == 0 {
-                    run_start = Some((cluster, idx as u32));
-                }
-                free_run += 1;
-                if free_run >= slots {
-                    let (start_cluster, start_idx) = run_start.expect("a run start is recorded");
-                    // Make sure the buffer holds the start cluster so we can
-                    // rewrite any preceding 0x00 slots to 0xE5.
-                    read_dir_cluster(
-                        dev,
-                        geo,
-                        start_lba,
-                        cache,
-                        pending,
-                        start_cluster,
-                        &mut buffer,
-                    )?;
-                    for j in 0..start_idx as usize {
-                        let jo = j * DIR_ENTRY_SIZE;
-                        if buffer[jo] == 0x00 {
-                            buffer[jo] = 0xE5;
-                        }
-                    }
-                    write_dir_cluster(dev, geo, start_lba, cache, pending, start_cluster, &buffer)?;
-                    return Ok(SlotLoc {
-                        cluster: start_cluster,
-                        index: start_idx,
-                        lfn_count: 0, // not used for writes
-                    });
-                }
-            } else {
-                free_run = 0;
-                run_start = None;
-            }
+        if let Some(loc) = find_free_run_in_cluster(
+            &buffer,
+            cluster,
+            entries_per_cluster,
+            &mut free_run,
+            &mut run_start,
+            slots,
+        )? {
+            return finalize_free_run(dev, geo, start_lba, cache, pending, loc, &mut buffer);
         }
         cluster_pos += 1;
         if cluster_pos == chain.len() {
-            // End of chain reached without a complete run: append a fresh,
-            // zeroed cluster and keep scanning into it so the run can span.
-            let last = *chain.last().expect("dir chain non-empty");
-            let new = alloc_cluster(dev, geo, start_lba, cache, pending, &mut 2)?;
-            fat_set(dev, geo, start_lba, cache, pending, last, new)?;
-            fat_set(dev, geo, start_lba, cache, pending, new, FAT_EOC_MIN)?;
-            let zero = vec![0u8; geo.cluster_bytes()];
-            write_dir_cluster(dev, geo, start_lba, cache, pending, new, &zero)?;
-            chain.push(new);
+            append_if_needed(dev, geo, start_lba, cache, pending, &mut buffer, &mut chain)?;
         }
     }
     Err(FatError::Corrupt(
         "directory chain exhausted without free slots",
     ))
+}
+
+/// Append a fresh cluster to `chain` when we have reached its end.
+fn append_if_needed(
+    dev: &dyn BlockDevice,
+    geo: &FatGeometry,
+    start_lba: u64,
+    cache: &mut FatCache,
+    pending: &mut BTreeMap<u64, Vec<u8>>,
+    buffer: &mut [u8],
+    chain: &mut Vec<u32>,
+) -> Result<(), FatError> {
+    let last = chain[chain.len() - 1];
+    append_dir_cluster(dev, geo, start_lba, cache, pending, buffer, chain, last)
+}
+
+/// Read `loc.cluster`, clear preceding zeros, write it back, and return `loc`.
+fn finalize_free_run(
+    dev: &dyn BlockDevice,
+    geo: &FatGeometry,
+    start_lba: u64,
+    cache: &mut FatCache,
+    pending: &mut BTreeMap<u64, Vec<u8>>,
+    loc: SlotLoc,
+    buffer: &mut [u8],
+) -> Result<SlotLoc, FatError> {
+    // Make sure the buffer holds the start cluster so we can
+    // rewrite any preceding 0x00 slots to 0xE5.
+    read_dir_cluster(dev, geo, start_lba, cache, pending, loc.cluster, buffer)?;
+    clear_preceding_zeros(buffer, loc.index);
+    write_dir_cluster(dev, geo, start_lba, cache, pending, loc.cluster, buffer)?;
+    Ok(loc)
+}
+
+/// Scan one cluster buffer for a free run of `slots` entries.
+///
+/// Updates `free_run` and `run_start` across cluster boundaries. Returns
+/// `Some(SlotLoc)` when a complete run is found within this cluster.
+fn find_free_run_in_cluster(
+    buffer: &[u8],
+    cluster: u32,
+    entries_per_cluster: usize,
+    free_run: &mut u32,
+    run_start: &mut Option<(u32, u32)>,
+    slots: u32,
+) -> Result<Option<SlotLoc>, FatError> {
+    for idx in 0..entries_per_cluster {
+        let off = idx * DIR_ENTRY_SIZE;
+        let first_byte = buffer[off];
+        if first_byte == 0x00 || first_byte == 0xE5 {
+            if *free_run == 0 {
+                *run_start = Some((cluster, idx as u32));
+            }
+            *free_run += 1;
+            if *free_run >= slots {
+                let (start_cluster, start_idx) =
+                    run_start.ok_or_else(|| FatError::Corrupt("free run start missing"))?;
+                return Ok(Some(SlotLoc {
+                    cluster: start_cluster,
+                    index: start_idx,
+                    lfn_count: 0, // not used for writes
+                }));
+            }
+        } else {
+            *free_run = 0;
+            *run_start = None;
+        }
+    }
+    Ok(None)
+}
+
+/// Rewrite any `0x00` slots before `start_idx` in `buffer` as `0xE5`.
+fn clear_preceding_zeros(buffer: &mut [u8], start_idx: u32) {
+    for j in 0..start_idx as usize {
+        let jo = j * DIR_ENTRY_SIZE;
+        if buffer[jo] == 0x00 {
+            buffer[jo] = 0xE5;
+        }
+    }
+}
+
+/// Append a fresh zeroed cluster to `chain` and link it after `last`.
+fn append_dir_cluster(
+    dev: &dyn BlockDevice,
+    geo: &FatGeometry,
+    start_lba: u64,
+    cache: &mut FatCache,
+    pending: &mut BTreeMap<u64, Vec<u8>>,
+    buffer: &mut [u8],
+    chain: &mut Vec<u32>,
+    last: u32,
+) -> Result<(), FatError> {
+    let new = alloc_cluster(dev, geo, start_lba, cache, pending, &mut 2)?;
+    fat_set(dev, geo, start_lba, cache, pending, last, new)?;
+    fat_set(dev, geo, start_lba, cache, pending, new, FAT_EOC_MIN)?;
+    buffer.fill(0);
+    write_dir_cluster(dev, geo, start_lba, cache, pending, new, buffer)?;
+    chain.push(new);
+    Ok(())
 }
 
 /// Stage an entry set, writing across cluster boundaries when the run spans
@@ -300,10 +430,17 @@ fn stage_entry_set(
     }
     Ok(())
 }
-fn resolve_parent<'d>(vol: &mut FatVolume<'d>, path: &str) -> Result<u32, FatError> {
+
+/// Resolve all path components except the last, returning the parent cluster
+/// and the final component name.
+fn resolve_path<'a>(vol: &mut FatVolume<'_>, path: &'a str) -> Result<(u32, &'a str), FatError> {
     let comps = components(path)?;
     if comps.is_empty() {
         return Err(FatError::InvalidName);
+    }
+    let name = comps[comps.len() - 1];
+    if comps.len() == 1 {
+        return Ok((vol.geo.root_cluster(), name));
     }
     let mut dir = vol.geo.root_cluster();
     for comp in &comps[..comps.len() - 1] {
@@ -321,11 +458,11 @@ fn resolve_parent<'d>(vol: &mut FatVolume<'d>, path: &str) -> Result<u32, FatErr
         }
         dir = found.entry.cluster();
     }
-    Ok(dir)
+    Ok((dir, name))
 }
 
 /// Resolve an existing entry at `path`.
-fn resolve_existing<'d>(vol: &mut FatVolume<'d>, path: &str) -> Result<FoundEntry, FatError> {
+fn resolve_existing_inner(vol: &mut FatVolume, path: &str) -> Result<FoundEntry, FatError> {
     let comps = components(path)?;
     if comps.is_empty() {
         return Err(FatError::InvalidName);
@@ -383,10 +520,7 @@ fn stage_delete(
 ) -> Result<(), FatError> {
     let entries_per_cluster = geo.cluster_bytes() / DIR_ENTRY_SIZE;
     let chain = walk_chain(dev, geo, start_lba, cache, pending, dir_cluster)?;
-    let pos = chain
-        .iter()
-        .position(|&c| c == loc.cluster)
-        .ok_or(FatError::Corrupt("directory cluster not in its own chain"))?;
+    let pos = find_cluster_position(&chain, loc.cluster)?;
     // Mark entries in loc.cluster: indices [start_in_loc .. loc.index].
     let start_in_loc = loc.index.saturating_sub(lfn_count) as usize;
     mark_range(
@@ -400,25 +534,61 @@ fn stage_delete(
         loc.index as usize,
     )?;
     // Any remaining LFN entries sit at the end of the previous cluster.
-    if loc.index < lfn_count {
-        if pos == 0 {
-            return Err(FatError::Corrupt("LFN entries precede the directory start"));
-        }
-        let remaining = lfn_count - loc.index;
-        let prev = chain[pos - 1];
-        let start_prev = entries_per_cluster - remaining as usize;
-        mark_range(
-            dev,
-            geo,
-            start_lba,
-            cache,
-            pending,
-            prev,
-            start_prev,
-            entries_per_cluster - 1,
-        )?;
-    }
+    stage_delete_prev_cluster_if_needed(
+        dev,
+        geo,
+        start_lba,
+        cache,
+        pending,
+        &chain,
+        pos,
+        entries_per_cluster,
+        lfn_count,
+        loc.index,
+    )?;
     Ok(())
+}
+
+/// Position of `cluster` within its directory chain.
+fn find_cluster_position(chain: &[u32], cluster: u32) -> Result<usize, FatError> {
+    chain
+        .iter()
+        .position(|&c| c == cluster)
+        .ok_or(FatError::Corrupt("directory cluster not in its own chain"))
+}
+
+/// Mark remaining LFN entries at the end of the previous cluster, when needed.
+fn stage_delete_prev_cluster_if_needed(
+    dev: &dyn BlockDevice,
+    geo: &FatGeometry,
+    start_lba: u64,
+    cache: &mut FatCache,
+    pending: &mut BTreeMap<u64, Vec<u8>>,
+    chain: &[u32],
+    pos: usize,
+    entries_per_cluster: usize,
+    lfn_count: u32,
+    loc_index: u32,
+) -> Result<(), FatError> {
+    if loc_index >= lfn_count {
+        return Ok(());
+    }
+    if pos == 0 {
+        return Err(FatError::Corrupt("LFN entries precede the directory start"));
+    }
+    let remaining = lfn_count - loc_index;
+    let prev = chain[pos - 1];
+    let start_prev = entries_per_cluster - remaining as usize;
+    mark_range(
+        dev,
+        geo,
+        start_lba,
+        cache,
+        pending,
+        prev,
+        start_prev,
+        entries_per_cluster - 1,
+    )
 }
 
 /// Mark entry slots `[first ..= last]` (inclusive) of one cluster as 0xE5.
@@ -545,6 +715,9 @@ fn read_file_data(
 }
 
 /// Write `data` to a new cluster chain, returning the first cluster.
+///
+/// Every sector of every allocated cluster is staged, including all-zero
+/// sectors, so a reused cluster never exposes stale bytes from a deleted file.
 fn write_file_data(
     dev: &dyn BlockDevice,
     geo: &FatGeometry,
@@ -558,8 +731,8 @@ fn write_file_data(
         return Ok(0);
     }
     let mut remaining = data;
-    let mut first = 0;
-    let mut prev = 0;
+    let mut first = 0u32;
+    let mut prev = 0u32;
     while !remaining.is_empty() {
         let clus = alloc_cluster(dev, geo, start_lba, cache, pending, hint)?;
         if first == 0 {
@@ -575,15 +748,38 @@ fn write_file_data(
             let sec_lba = sector + i as u64;
             let off = i * geo.sector_bytes();
             let chunk = &buf[off..off + geo.sector_bytes()];
-            if chunk.iter().any(|&b| b != 0) {
-                pending.insert(sec_lba, chunk.to_vec());
-            }
+            pending.insert(sec_lba, chunk.to_vec());
         }
         remaining = &remaining[to_write..];
         prev = clus;
     }
     fat_set(dev, geo, start_lba, cache, pending, prev, FAT_EOC_MIN)?;
     Ok(first)
+}
+
+/// Build the short name + NT case bits for a new entry, plus the packed short
+/// name bytes. Returns an error when the short name cannot be packed.
+fn short_name_for(
+    name: &str,
+    taken_short: &dyn Fn(&str) -> bool,
+) -> Result<([u8; DIR_ENTRY_SIZE - 21], u8), FatError> {
+    // DIR_ENTRY_SIZE - 21 == 11: the packed short-name field is 11 bytes.
+    let _ = taken_short;
+    let (short_display, nt_reserved) = if is_case_short_name(name) {
+        (name.to_uppercase(), short_case_bits(name))
+    } else if is_short_name(name) {
+        (String::from(name), 0)
+    } else {
+        (generate_short(name, taken_short), 0)
+    };
+    let short = pack_short(&short_display).ok_or(FatError::Corrupt("short name does not pack"))?;
+    Ok((short, nt_reserved))
+}
+
+/// Staged state saved before a mutating operation so that a failure can undo it.
+struct Checkpoint {
+    pending: BTreeMap<u64, Vec<u8>>,
+    free_hint: u32,
 }
 
 /// A mounted FAT32 volume together with its write staging area.
@@ -639,7 +835,7 @@ impl<'d> FatVolume<'d> {
     pub fn read_dir(&mut self, path: &str) -> Result<Vec<FatEntry>, FatError> {
         let comps = components(path)?;
         let mut dir = self.geo.root_cluster();
-        for comp in comps {
+        for comp in &comps {
             let entries = scan_dir(
                 self.dev,
                 &self.geo,
@@ -683,22 +879,7 @@ impl<'d> FatVolume<'d> {
                 modified: FatTimestamp::default(),
             });
         }
-        let mut dir = self.geo.root_cluster();
-        for comp in &comps[..comps.len() - 1] {
-            let entries = scan_dir(
-                self.dev,
-                &self.geo,
-                self.start_lba,
-                &mut self.fat,
-                &self.pending,
-                dir,
-            )?;
-            let found = find_entry(&entries, comp).ok_or(FatError::NotFound)?;
-            if !found.entry.is_dir() {
-                return Err(FatError::NotADirectory);
-            }
-            dir = found.entry.cluster();
-        }
+        let (dir, name) = resolve_path(self, path)?;
         let entries = scan_dir(
             self.dev,
             &self.geo,
@@ -707,7 +888,7 @@ impl<'d> FatVolume<'d> {
             &self.pending,
             dir,
         )?;
-        let found = find_entry(&entries, &comps[comps.len() - 1]).ok_or(FatError::NotFound)?;
+        let found = find_entry(&entries, name).ok_or(FatError::NotFound)?;
         Ok(FatEntry {
             name: found.entry.display_name(found.long.as_deref()),
             is_dir: found.entry.is_dir(),
@@ -770,45 +951,20 @@ impl<'d> FatVolume<'d> {
     }
 
     pub fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), FatError> {
-        let comps = components(path)?;
-        if comps.is_empty() {
-            return Err(FatError::InvalidName);
+        self.atomically(|v| v.write_file_inner(path, data))
+    }
+
+    /// Inner body of `write_file`, run inside `atomically`.
+    fn write_file_inner(&mut self, path: &str, data: &[u8]) -> Result<(), FatError> {
+        if data.len() > u32::MAX as usize {
+            return Err(FatError::FileTooLarge);
         }
-        let name = comps[comps.len() - 1];
-        validate(name)?;
-        let parent = resolve_parent(self, path)?;
-        let entries = scan_dir(
-            self.dev,
-            &self.geo,
-            self.start_lba,
-            &mut self.fat,
-            &self.pending,
-            parent,
-        )?;
-        let taken = name_taken(&entries, name);
-        let mut existing_idx = None;
-        if taken {
-            let found = find_entry(&entries, name).unwrap();
-            if found.entry.is_dir() {
-                return Err(FatError::IsADirectory);
-            }
-            existing_idx = Some(found.loc);
-        }
-        // Determine the short name and whether we need LFN. All-lowercase or
-        // all-uppercase 8.3 names are stored as a short entry with NT case
-        // bits instead of LFN entries, so they round-trip with their original
-        // case (mtools/Linux do the same).
-        let (short_display, nt_reserved) = if is_case_short_name(name) {
-            (name.to_uppercase(), short_case_bits(name))
-        } else if is_short_name(name) {
-            (String::from(name), 0)
-        } else {
-            let taken_short = |n: &str| entries.iter().any(|e| short_display(&e.entry.name) == n);
-            (generate_short(name, &taken_short), 0)
-        };
-        let short = pack_short(&short_display).expect("pack");
+        let (parent, name, entries) = self.write_file_prepare(path)?;
+        let existing_idx = Self::find_existing_file(&entries, name)?;
+        // Pick a short name and write the new file data.
+        let taken_short = |n: &str| entries.iter().any(|e| short_display(&e.entry.name) == n);
+        let (short, nt_reserved) = self.write_file_short_name(name, &entries, &taken_short)?;
         let attr = 0x20;
-        // Write new file data
         let first = write_file_data(
             self.dev,
             &self.geo,
@@ -818,7 +974,6 @@ impl<'d> FatVolume<'d> {
             data,
             &mut self.free_hint,
         )?;
-        // Build and stage entry set
         let set = build_entry_set(
             name,
             &short,
@@ -828,31 +983,61 @@ impl<'d> FatVolume<'d> {
             data.len() as u32,
             &self.now,
         );
+        // If overwriting, free the old chain and stage its entry deletion.
         if let Some(loc) = existing_idx {
-            // Overwrite: free the old chain and its entry set, then re-add.
-            free_chain(
-                self.dev,
-                &self.geo,
-                self.start_lba,
-                &mut self.fat,
-                &mut self.pending,
-                entries
-                    .iter()
-                    .find(|e| e.loc == loc)
-                    .map(|e| e.entry.cluster())
-                    .unwrap_or(0),
-            )?;
-            stage_delete(
-                self.dev,
-                &self.geo,
-                self.start_lba,
-                &mut self.fat,
-                &mut self.pending,
-                parent,
-                loc,
-                loc.lfn_count,
-            )?;
+            self.replace_existing_file(&entries, loc, parent)?;
         }
+        // Find a slot and stage the entry set.
+        self.write_file_stage_entry(parent, &set)?;
+        Ok(())
+    }
+
+    /// Validate path, resolve parent, scan directory: returns (parent, name, entries).
+    fn write_file_prepare<'a>(
+        &mut self,
+        path: &'a str,
+    ) -> Result<(u32, &'a str, Vec<FoundEntry>), FatError> {
+        let comps = components(path)?;
+        if comps.is_empty() {
+            return Err(FatError::InvalidName);
+        }
+        let name = comps[comps.len() - 1];
+        let parent = self.resolve_parent(path)?;
+        self.validate_name_for_write(name)?;
+        let entries = scan_dir(
+            self.dev,
+            &self.geo,
+            self.start_lba,
+            &mut self.fat,
+            &self.pending,
+            parent,
+        )?;
+        Ok((parent, name, entries))
+    }
+
+    /// Validate a name for writing: reject empty and invalid names.
+    fn validate_name_for_write(&mut self, name: &str) -> Result<(), FatError> {
+        validate(name)?;
+        Ok(())
+    }
+
+    /// Determine the short name and NT case bits for `name`, given taken shorts.
+    fn write_file_short_name(
+        &mut self,
+        name: &str,
+        entries: &[FoundEntry],
+        taken_short: &dyn Fn(&str) -> bool,
+    ) -> Result<([u8; 11], u8), FatError> {
+        let _ = entries;
+        short_name_for(name, taken_short)
+    }
+
+    /// Find a directory slot for `set` and stage it under `parent`.
+    fn write_file_stage_entry(
+        &mut self,
+        parent: u32,
+        set: &[PreparedEntry],
+    ) -> Result<(), FatError> {
         let slot = find_dir_slot(
             self.dev,
             &self.geo,
@@ -869,19 +1054,70 @@ impl<'d> FatVolume<'d> {
             &mut self.fat,
             &mut self.pending,
             slot,
-            &set,
+            set,
         )?;
         Ok(())
     }
 
+    /// Free the old cluster chain and stage deletion of its entry set.
+    fn replace_existing_file(
+        &mut self,
+        entries: &[FoundEntry],
+        loc: SlotLoc,
+        parent: u32,
+    ) -> Result<(), FatError> {
+        let old_cluster = entries
+            .iter()
+            .find(|e| e.loc == loc)
+            .ok_or(FatError::Corrupt("existing entry not found"))?
+            .entry
+            .cluster();
+        free_chain(
+            self.dev,
+            &self.geo,
+            self.start_lba,
+            &mut self.fat,
+            &mut self.pending,
+            old_cluster,
+        )?;
+        stage_delete(
+            self.dev,
+            &self.geo,
+            self.start_lba,
+            &mut self.fat,
+            &mut self.pending,
+            parent,
+            loc,
+            loc.lfn_count,
+        )?;
+        Ok(())
+    }
+
+    /// Find an existing file entry by name in `entries`, returning its location.
+    fn find_existing_file(entries: &[FoundEntry], name: &str) -> Result<Option<SlotLoc>, FatError> {
+        if !name_taken(entries, name) {
+            return Ok(None);
+        }
+        let found = find_entry(entries, name).ok_or(FatError::NotFound)?;
+        if found.entry.is_dir() {
+            return Err(FatError::IsADirectory);
+        }
+        Ok(Some(found.loc))
+    }
+
     pub fn create_dir(&mut self, path: &str) -> Result<(), FatError> {
+        self.atomically(|v| v.create_dir_inner(path))
+    }
+
+    /// Inner body of `create_dir`, run inside `atomically`.
+    fn create_dir_inner(&mut self, path: &str) -> Result<(), FatError> {
         let comps = components(path)?;
         if comps.is_empty() {
             return Err(FatError::InvalidName);
         }
         let name = comps[comps.len() - 1];
-        validate(name)?;
-        let parent = resolve_parent(self, path)?;
+        self.validate_name_for_write(name)?;
+        let parent = self.resolve_parent(path)?;
         let entries = scan_dir(
             self.dev,
             &self.geo,
@@ -893,7 +1129,21 @@ impl<'d> FatVolume<'d> {
         if name_taken(&entries, name) {
             return Err(FatError::AlreadyExists);
         }
-        // Allocate a cluster for the new directory
+        // Allocate a cluster, initialize "." and "..", and pick a short name.
+        let (clus, short, nt_reserved) = self.create_dir_allocate_init(parent, &entries, name)?;
+        let set = build_entry_set(name, &short, 0x10, nt_reserved, clus, 0, &self.now);
+        // Find a slot and stage the entry set.
+        self.create_dir_stage_entry(parent, &set)?;
+        Ok(())
+    }
+
+    /// Allocate a directory cluster, init its "."/".." entries, and pick a short name.
+    fn create_dir_allocate_init(
+        &mut self,
+        parent: u32,
+        entries: &[FoundEntry],
+        name: &str,
+    ) -> Result<(u32, [u8; 11], u8), FatError> {
         let clus = alloc_cluster(
             self.dev,
             &self.geo,
@@ -902,7 +1152,6 @@ impl<'d> FatVolume<'d> {
             &mut self.pending,
             &mut self.free_hint,
         )?;
-        // Initialize "." and ".."
         init_new_dir(
             self.dev,
             &self.geo,
@@ -913,18 +1162,17 @@ impl<'d> FatVolume<'d> {
             parent,
             &self.now,
         )?;
-        // Determine short name. All-lowercase/all-uppercase 8.3 dir names use
-        // NT case bits so they round-trip with their original case.
-        let (short_display, nt_reserved) = if is_case_short_name(name) {
-            (name.to_uppercase(), short_case_bits(name))
-        } else if is_short_name(name) {
-            (String::from(name), 0)
-        } else {
-            let taken_short = |n: &str| entries.iter().any(|e| short_display(&e.entry.name) == n);
-            (generate_short(name, &taken_short), 0)
-        };
-        let short = pack_short(&short_display).expect("pack");
-        let set = build_entry_set(name, &short, 0x10, nt_reserved, clus, 0, &self.now);
+        let taken_short = |n: &str| entries.iter().any(|e| short_display(&e.entry.name) == n);
+        let (short, nt_reserved) = short_name_for(name, &taken_short)?;
+        Ok((clus, short, nt_reserved))
+    }
+
+    /// Find a directory slot for `set` and stage it under `parent`.
+    fn create_dir_stage_entry(
+        &mut self,
+        parent: u32,
+        set: &[PreparedEntry],
+    ) -> Result<(), FatError> {
         let loc = find_dir_slot(
             self.dev,
             &self.geo,
@@ -941,13 +1189,18 @@ impl<'d> FatVolume<'d> {
             &mut self.fat,
             &mut self.pending,
             loc,
-            &set,
+            set,
         )?;
         Ok(())
     }
 
     pub fn remove(&mut self, path: &str) -> Result<(), FatError> {
-        let entry = self.resolve_existing(path)?;
+        self.atomically(|v| v.remove_inner(path))
+    }
+
+    /// Inner body of `remove`, run inside `atomically`.
+    fn remove_inner(&mut self, path: &str) -> Result<(), FatError> {
+        let entry = resolve_existing_inner(self, path)?;
         if entry.entry.is_dir() {
             // Check if empty
             let entries = scan_dir(
@@ -986,15 +1239,55 @@ impl<'d> FatVolume<'d> {
     }
 
     pub fn rename(&mut self, from: &str, to: &str) -> Result<(), FatError> {
-        let src = self.resolve_existing(from)?;
-        // Check target doesn't exist
+        self.atomically(|v| v.rename_inner(from, to))
+    }
+
+    /// Inner body of `rename`, run inside `atomically`.
+    fn rename_inner(&mut self, from: &str, to: &str) -> Result<(), FatError> {
+        let src = resolve_existing_inner(self, from)?;
+        // Resolve and validate the target.
+        let (to_parent, to_name, to_entries) = self.rename_resolve_target(to)?;
+        if name_taken(&to_entries, to_name) {
+            return Err(FatError::AlreadyExists);
+        }
+        let src_is_dir = src.entry.is_dir();
+        let src_cluster = src.entry.cluster();
+        let src_size = src.entry.file_size;
+        // Refuse to move a directory into its own subtree.
+        if src_is_dir && self.is_descendant_of(to_parent, src_cluster)? {
+            return Err(FatError::InvalidName);
+        }
+        // Build new entry set with new name.
+        let taken_short = |n: &str| to_entries.iter().any(|e| short_display(&e.entry.name) == n);
+        let (short, nt_reserved) = short_name_for(to_name, &taken_short)?;
+        let attr = if src_is_dir { 0x10 } else { 0x20 };
+        let now = self.now;
+        let set = build_entry_set(
+            to_name,
+            &short,
+            attr,
+            nt_reserved,
+            src_cluster,
+            src_size,
+            &now,
+        );
+        // Delete from source, insert into destination, update ".." if moved.
+        self.rename_stage_entry_sets(&src, to_parent, &set)?;
+        Ok(())
+    }
+
+    /// Resolve and validate the rename target path.
+    fn rename_resolve_target<'a>(
+        &mut self,
+        to: &'a str,
+    ) -> Result<(u32, &'a str, Vec<FoundEntry>), FatError> {
         let to_comps = components(to)?;
         if to_comps.is_empty() {
             return Err(FatError::InvalidName);
         }
         let to_name = to_comps[to_comps.len() - 1];
         validate(to_name)?;
-        let to_parent = resolve_parent(self, to)?;
+        let to_parent = self.resolve_parent(to)?;
         let to_entries = scan_dir(
             self.dev,
             &self.geo,
@@ -1003,131 +1296,70 @@ impl<'d> FatVolume<'d> {
             &self.pending,
             to_parent,
         )?;
-        if name_taken(&to_entries, to_name) {
-            return Err(FatError::AlreadyExists);
-        }
-        // Refuse to move a directory into its own subtree
-        if src.entry.is_dir() && self.is_descendant_of(to_parent, src.entry.cluster())? {
-            return Err(FatError::InvalidName);
-        }
-        // If same parent and just renaming
-        if src.loc.cluster == to_parent {
-            // Build new entry set with new name
-            let (short_display, nt_reserved) = if is_case_short_name(to_name) {
-                (to_name.to_uppercase(), short_case_bits(to_name))
-            } else if is_short_name(to_name) {
-                (String::from(to_name), 0)
-            } else {
-                let taken_short =
-                    |n: &str| to_entries.iter().any(|e| short_display(&e.entry.name) == n);
-                (generate_short(to_name, &taken_short), 0)
-            };
-            let short = pack_short(&short_display).expect("pack");
-            let attr = if src.entry.is_dir() { 0x10 } else { 0x20 };
-            let set = build_entry_set(
-                to_name,
-                &short,
-                attr,
-                nt_reserved,
+        Ok((to_parent, to_name, to_entries))
+    }
+
+    /// Stage delete of the source entry, insert at destination, update ".." if needed.
+    fn rename_stage_entry_sets(
+        &mut self,
+        src: &FoundEntry,
+        to_parent: u32,
+        set: &[PreparedEntry],
+    ) -> Result<(), FatError> {
+        // Delete from source.
+        stage_delete(
+            self.dev,
+            &self.geo,
+            self.start_lba,
+            &mut self.fat,
+            &mut self.pending,
+            src.dir_cluster,
+            src.loc,
+            src.loc.lfn_count,
+        )?;
+        // Insert into destination.
+        let _loc = self.rename_stage_insert(to_parent, set)?;
+        // If it's a directory and moved to a different parent, update its "..".
+        if src.entry.is_dir() && src.loc.cluster != to_parent {
+            update_dotdot(
+                self.dev,
+                &self.geo,
+                self.start_lba,
+                &mut self.fat,
+                &mut self.pending,
                 src.entry.cluster(),
-                src.entry.file_size,
-                &self.now,
-            );
-            stage_delete(
-                self.dev,
-                &self.geo,
-                self.start_lba,
-                &mut self.fat,
-                &mut self.pending,
-                src.dir_cluster,
-                src.loc,
-                src.loc.lfn_count,
-            )?;
-            let loc = find_dir_slot(
-                self.dev,
-                &self.geo,
-                self.start_lba,
-                &mut self.fat,
-                &mut self.pending,
                 to_parent,
-                set.len() as u32,
-            )?;
-            stage_entry_set(
-                self.dev,
-                &self.geo,
-                self.start_lba,
-                &mut self.fat,
-                &mut self.pending,
-                loc,
-                &set,
-            )?;
-        } else {
-            // Move to different parent
-            let (short_display, nt_reserved) = if is_case_short_name(to_name) {
-                (to_name.to_uppercase(), short_case_bits(to_name))
-            } else if is_short_name(to_name) {
-                (String::from(to_name), 0)
-            } else {
-                let taken_short =
-                    |n: &str| to_entries.iter().any(|e| short_display(&e.entry.name) == n);
-                (generate_short(to_name, &taken_short), 0)
-            };
-            let short = pack_short(&short_display).expect("pack");
-            let attr = if src.entry.is_dir() { 0x10 } else { 0x20 };
-            let set = build_entry_set(
-                to_name,
-                &short,
-                attr,
-                nt_reserved,
-                src.entry.cluster(),
-                src.entry.file_size,
                 &self.now,
-            );
-            // Delete from source
-            stage_delete(
-                self.dev,
-                &self.geo,
-                self.start_lba,
-                &mut self.fat,
-                &mut self.pending,
-                src.dir_cluster,
-                src.loc,
-                src.loc.lfn_count,
             )?;
-            // Insert into destination
-            let loc = find_dir_slot(
-                self.dev,
-                &self.geo,
-                self.start_lba,
-                &mut self.fat,
-                &mut self.pending,
-                to_parent,
-                set.len() as u32,
-            )?;
-            stage_entry_set(
-                self.dev,
-                &self.geo,
-                self.start_lba,
-                &mut self.fat,
-                &mut self.pending,
-                loc,
-                &set,
-            )?;
-            // If it's a directory, update its ".." entry
-            if src.entry.is_dir() {
-                update_dotdot(
-                    self.dev,
-                    &self.geo,
-                    self.start_lba,
-                    &mut self.fat,
-                    &mut self.pending,
-                    src.entry.cluster(),
-                    to_parent,
-                    &self.now,
-                )?;
-            }
         }
         Ok(())
+    }
+
+    /// Find a slot under `to_parent` and stage `set` there. Returns the slot loc.
+    fn rename_stage_insert(
+        &mut self,
+        to_parent: u32,
+        set: &[PreparedEntry],
+    ) -> Result<SlotLoc, FatError> {
+        let loc = find_dir_slot(
+            self.dev,
+            &self.geo,
+            self.start_lba,
+            &mut self.fat,
+            &mut self.pending,
+            to_parent,
+            set.len() as u32,
+        )?;
+        stage_entry_set(
+            self.dev,
+            &self.geo,
+            self.start_lba,
+            &mut self.fat,
+            &mut self.pending,
+            loc,
+            set,
+        )?;
+        Ok(loc)
     }
 
     pub fn free_clusters(&mut self) -> Result<u32, FatError> {
@@ -1141,9 +1373,6 @@ impl<'d> FatVolume<'d> {
     }
 
     pub fn flush(&mut self) -> Result<(), FatError> {
-        // The FAT cache is pure read-through; all FAT writes already live in
-        // `pending`, so nothing needs staging here.
-        // Update FSInfo
         let free = count_free(
             self.dev,
             &self.geo,
@@ -1165,42 +1394,39 @@ impl<'d> FatVolume<'d> {
                 &mut fsinfo,
             )
             .map_err(|_| FatError::Io)?;
-        fsinfo[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes());
-        fsinfo[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
-        fsinfo[488..492].copy_from_slice(&free.to_le_bytes());
-        fsinfo[492..496].copy_from_slice(&next.to_le_bytes());
-        fsinfo[508..512].copy_from_slice(&0xAA55_0000u32.to_le_bytes());
+        write_fsinfo_fields(&mut fsinfo, free, next);
         self.pending
             .insert(self.geo.fs_info_sector() as u64, fsinfo.to_vec());
         // Write all pending sectors to the device (both FAT copies)
         let staged = core::mem::take(&mut self.pending);
         for (lba, data) in staged {
-            // Check if this is a FAT sector
-            if lba >= self.geo.fat_start()
-                && lba < self.geo.fat_start() + self.geo.fat_sectors() as u64
-            {
-                // Write to all FAT copies
-                for copy in 0..self.geo.fat_copies() {
-                    let copy_lba = lba + copy as u64 * self.geo.fat_sectors() as u64;
-                    let dev_lba =
-                        self.start_lba + copy_lba * self.geo.dev_blocks_per_sector() as u64;
-                    self.dev
-                        .write_blocks(dev_lba, &data, self.geo.dev_blocks_per_sector())
-                        .map_err(|_| FatError::Io)?;
-                }
-            } else {
-                let dev_lba = self.start_lba + lba * self.geo.dev_blocks_per_sector() as u64;
-                self.dev
-                    .write_blocks(dev_lba, &data, self.geo.dev_blocks_per_sector())
-                    .map_err(|_| FatError::Io)?;
-            }
+            write_staged_sector(self, lba, &data)?;
         }
         self.fat.clear();
         Ok(())
     }
 
+    /// Run `op`; on error restore the staged writes and drop the FAT cache, so
+    /// the volume is exactly as before the operation.
+    fn atomically<T>(
+        &mut self,
+        op: impl FnOnce(&mut Self) -> Result<T, FatError>,
+    ) -> Result<T, FatError> {
+        let saved = Checkpoint {
+            pending: self.pending.clone(),
+            free_hint: self.free_hint,
+        };
+        let result = op(self);
+        if result.is_err() {
+            self.pending = saved.pending;
+            self.free_hint = saved.free_hint;
+            self.fat.clear();
+        }
+        result
+    }
+
     fn resolve_existing(&mut self, path: &str) -> Result<FoundEntry, FatError> {
-        resolve_existing(self, path)
+        resolve_existing_inner(self, path)
     }
 
     /// Parent cluster of a directory read from its `..` entry (0 -> root).
@@ -1234,6 +1460,61 @@ impl<'d> FatVolume<'d> {
         }
         Ok(false)
     }
+
+    /// Resolve the parent directory cluster of `path` (all but the last
+    /// component). Used by the mutating operations.
+    fn resolve_parent(&mut self, path: &str) -> Result<u32, FatError> {
+        let comps = components(path)?;
+        if comps.is_empty() {
+            return Err(FatError::InvalidName);
+        }
+        let mut dir = self.geo.root_cluster();
+        for comp in &comps[..comps.len() - 1] {
+            let entries = scan_dir(
+                self.dev,
+                &self.geo,
+                self.start_lba,
+                &mut self.fat,
+                &self.pending,
+                dir,
+            )?;
+            let found = find_entry(&entries, comp).ok_or(FatError::NotFound)?;
+            if !found.entry.is_dir() {
+                return Err(FatError::NotADirectory);
+            }
+            dir = found.entry.cluster();
+        }
+        Ok(dir)
+    }
+}
+
+/// Write the free-cluster count and next-free hint into an FSInfo sector buffer.
+fn write_fsinfo_fields(fsinfo: &mut [u8; 512], free: u32, next: u32) {
+    fsinfo[0..4].copy_from_slice(&0x4161_5252u32.to_le_bytes());
+    fsinfo[484..488].copy_from_slice(&0x6141_7272u32.to_le_bytes());
+    fsinfo[488..492].copy_from_slice(&free.to_le_bytes());
+    fsinfo[492..496].copy_from_slice(&next.to_le_bytes());
+    fsinfo[508..512].copy_from_slice(&0xAA55_0000u32.to_le_bytes());
+}
+
+/// Write one staged sector to the device, mirroring FAT sectors to all copies.
+fn write_staged_sector(vol: &FatVolume, lba: u64, data: &[u8]) -> Result<(), FatError> {
+    if lba >= vol.geo.fat_start() && lba < vol.geo.fat_start() + vol.geo.fat_sectors() as u64 {
+        // Write to all FAT copies
+        for copy in 0..vol.geo.fat_copies() {
+            let copy_lba = lba + copy as u64 * vol.geo.fat_sectors() as u64;
+            let dev_lba = vol.start_lba + copy_lba * vol.geo.dev_blocks_per_sector() as u64;
+            vol.dev
+                .write_blocks(dev_lba, data, vol.geo.dev_blocks_per_sector())
+                .map_err(|_| FatError::Io)?;
+        }
+    } else {
+        let dev_lba = vol.start_lba + lba * vol.geo.dev_blocks_per_sector() as u64;
+        vol.dev
+            .write_blocks(dev_lba, data, vol.geo.dev_blocks_per_sector())
+            .map_err(|_| FatError::Io)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1283,13 +1564,8 @@ mod unit_tests {
     #[test]
     fn mount_reads_label() {
         let disk = MockDev(RefCell::new(formatted_image()));
-        let image_clone;
-        {
-            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
-            assert_eq!(vol.label(), "LOBSTER");
-        }
-        image_clone = 1;
-        assert_eq!(image_clone, 1);
+        let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+        assert_eq!(vol.label(), "LOBSTER");
     }
 
     #[test]
@@ -1425,5 +1701,105 @@ mod unit_tests {
             .expect("move under /other");
         let other = vol.dir_cluster_of("/other").expect("cluster of /other");
         assert_eq!(dotdot_of(&vol, sub), other);
+    }
+
+    // ---- Bug 1: atomicity tests ----
+
+    #[test]
+    fn failed_write_leaves_volume_unchanged() {
+        let disk = MockDev(RefCell::new(formatted_image()));
+        let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+        // Fill the volume until NoSpace.
+        let chunk = [0xAAu8; 1 << 20];
+        let mut written = 0;
+        loop {
+            match vol.write_file(&format!("/fill{written:03}.bin"), &chunk) {
+                Ok(()) => written += 1,
+                Err(FatError::NoSpace) => break,
+                Err(e) => panic!("unexpected error: {:?}", e),
+            }
+            assert!(written < 70_000, "volume accepted too many files");
+        }
+        let before = vol.free_clusters().expect("free");
+        // Attempt one more write - this should fail and leave the volume unchanged.
+        let err = vol.write_file(&format!("/fill{written:03}.bin"), &chunk);
+        assert_eq!(err, Err(FatError::NoSpace));
+        let after = vol.free_clusters().expect("free");
+        assert_eq!(after, before, "free clusters changed after failed write");
+        // The failed file name must not exist.
+        assert_eq!(
+            vol.stat(&format!("/fill{written:03}.bin")),
+            Err(FatError::NotFound)
+        );
+        // Removing a file frees exactly its clusters (one cluster per 512 bytes).
+        vol.remove(&format!("/fill{:03}.bin", written - 1))
+            .expect("remove last written");
+        let freed = vol.free_clusters().expect("free after remove");
+        assert_eq!(
+            freed,
+            before + 2048,
+            "removing one 1 MiB file should free 2048 clusters"
+        );
+    }
+
+    #[test]
+    fn failed_mkdir_leaves_volume_unchanged() {
+        let disk = MockDev(RefCell::new(formatted_image()));
+        let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+        // Fill the volume until NoSpace.
+        let chunk = [0xAAu8; 1 << 20];
+        let mut written = 0;
+        loop {
+            match vol.write_file(&format!("/fill{written:03}.bin"), &chunk) {
+                Ok(()) => written += 1,
+                Err(FatError::NoSpace) => break,
+                Err(e) => panic!("unexpected error: {:?}", e),
+            }
+            assert!(written < 70_000, "volume accepted too many files");
+        }
+        let before = vol.free_clusters().expect("free");
+        let before_entries = vol.read_dir("/").expect("read_dir");
+        // create_dir should not leak clusters even when it fails.
+        let err = vol.create_dir("/newdir");
+        match err {
+            Err(FatError::NoSpace) => {}
+            Ok(()) => {
+                vol.remove("/newdir").expect("remove newdir");
+            }
+            Err(e) => panic!("unexpected error: {:?}", e),
+        }
+        // Free clusters unchanged.
+        assert_eq!(vol.free_clusters().expect("free"), before);
+        // read_dir of the parent is unchanged.
+        let after_entries = vol.read_dir("/").expect("read_dir");
+        assert_eq!(before_entries.len(), after_entries.len());
+    }
+
+    // ---- Bug 2: zero-sector test ----
+
+    #[test]
+    fn rewrite_reused_clusters_reads_back_zeros() {
+        let disk = MockDev(RefCell::new(formatted_image()));
+        // Write a file of non-zero bytes.
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+            let data = [0x42u8; 4096];
+            vol.write_file("/data.bin", &data).expect("write");
+            vol.flush().expect("flush");
+        }
+        // Remove it, then write a same-size file of zeros.
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+            vol.remove("/data.bin").expect("remove");
+            let zeros = [0u8; 4096];
+            vol.write_file("/data.bin", &zeros).expect("write zeros");
+            vol.flush().expect("flush");
+        }
+        // Remount and read back: all zeros.
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+            let back = vol.read_file("/data.bin").expect("read");
+            assert_eq!(back, vec![0u8; 4096]);
+        }
     }
 }

@@ -31,6 +31,8 @@ pub enum FatError {
     DirectoryNotEmpty,
     InvalidName,
     NoSpace,
+    /// A single write would exceed the FAT32 4 GiB per-file size limit.
+    FileTooLarge,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

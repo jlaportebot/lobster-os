@@ -78,10 +78,16 @@ pub(super) fn is_case_short_name(name: &str) -> bool {
     if basis.is_empty() || basis.len() > SHORT_NAME_LEN || ext.len() > SHORT_EXT_LEN {
         return false;
     }
-    if !basis.bytes().all(|b| safe(b) || b == b' ') {
+    if !basis
+        .bytes()
+        .all(|b| safe(b.to_ascii_uppercase()) || b == b' ')
+    {
         return false;
     }
-    if !ext.bytes().all(|b| safe(b) || b == b' ') {
+    if !ext
+        .bytes()
+        .all(|b| safe(b.to_ascii_uppercase()) || b == b' ')
+    {
         return false;
     }
     let basis_letters: Vec<u8> = basis.bytes().filter(|b| *b != b' ').collect();
