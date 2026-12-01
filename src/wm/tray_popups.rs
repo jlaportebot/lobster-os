@@ -735,7 +735,7 @@ mod tests {
             for r in [row.label, row.value, row.bar] {
                 for n in [next.label, next.value, next.bar] {
                     assert!(
-                        !r.intersect(&n),
+                        r.intersect(&n).is_none(),
                         "slider row at {y0} collides with next row at {}",
                         y0 + 50
                     );
