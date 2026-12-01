@@ -1811,4 +1811,39 @@ mod unit_tests {
             assert_eq!(back, vec![0u8; 4096]);
         }
     }
+
+    /// Generate deterministic pseudo-random data for round-trip tests.
+    fn gen(seed: u64, size: usize) -> Vec<u8> {
+        (0..size)
+            .map(|i| ((seed * 31 + i as u64 * 7 + (i as u64 >> 8)) & 0xFF) as u8)
+            .collect()
+    }
+
+    #[test]
+    fn large_file_in_renamed_dir_survives_remount() {
+        let disk = MockDev(RefCell::new(formatted_image()));
+        let data = gen(27, 2_000_000);
+        {
+            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+            vol.create_dir("/newdir").expect("mkdir /newdir");
+            vol.create_dir("/newdir/sub").expect("mkdir /newdir/sub");
+            vol.create_dir("/docs").expect("mkdir /docs");
+            vol.create_dir("/docs/deep").expect("mkdir /docs/deep");
+            vol.create_dir("/docs/deep/er")
+                .expect("mkdir /docs/deep/er");
+            vol.create_dir("/docs/deep/er/path")
+                .expect("mkdir /docs/deep/er/path");
+            vol.rename("/docs/deep", "/newdir/deep")
+                .expect("rename deep");
+            vol.write_file("/newdir/deep/er/path/bottom file.dat", &data)
+                .expect("write bottom file.dat");
+            vol.flush().expect("flush");
+        }
+        // Remount and verify the large file reads back correctly.
+        let mut vol = FatVolume::mount(&disk, 0).expect("remount");
+        let back = vol
+            .read_file("/newdir/deep/er/path/bottom file.dat")
+            .expect("read back");
+        assert_eq!(back, data);
+    }
 }
