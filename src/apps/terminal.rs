@@ -433,11 +433,13 @@ impl Terminal {
     pub fn last_output_line(&self) -> Option<alloc::string::String> {
         let prompt = crate::shell::gui_prompt();
         for row in (0..self.screen.rows).rev() {
-            let line = self.screen.get_row_string(row).trim_end().to_string();
-            if line.is_empty() || line == prompt {
+            let line = self.screen.get_row_string(row);
+            // Strip trailing cursor block (█ U+2588) and whitespace
+            let trimmed = line.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{2588}');
+            if trimmed.is_empty() || trimmed == prompt {
                 continue;
             }
-            return Some(line);
+            return Some(trimmed.to_string());
         }
         None
     }
