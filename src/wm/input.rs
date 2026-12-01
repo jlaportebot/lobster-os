@@ -154,20 +154,58 @@ pub fn cursor_pos() -> (u32, u32) {
     unsafe { (CURSOR_X, CURSOR_Y) }
 }
 
+/// Match a resize zone to its cursor shape.
+/// Left/Right ↔ horizontal, Top/Bottom ↔ vertical, TL/BR ↔ `\`, TR/BL ↔ `/`.
+#[must_use]
+fn resize_cursor_for_zone(
+    zone: crate::wm::window::ResizeZone,
+) -> crate::wm::compositor::CursorShape {
+    match zone {
+        crate::wm::window::ResizeZone::Left | crate::wm::window::ResizeZone::Right => {
+            crate::wm::compositor::CursorShape::ResizeEw
+        }
+        crate::wm::window::ResizeZone::Top | crate::wm::window::ResizeZone::Bottom => {
+            crate::wm::compositor::CursorShape::ResizeNs
+        }
+        crate::wm::window::ResizeZone::TopLeft | crate::wm::window::ResizeZone::BottomRight => {
+            crate::wm::compositor::CursorShape::ResizeNwse
+        }
+        crate::wm::window::ResizeZone::TopRight | crate::wm::window::ResizeZone::BottomLeft => {
+            crate::wm::compositor::CursorShape::ResizeNesw
+        }
+    }
+}
+
 /// Pick the software-cursor shape from what's under the pointer:
-/// I-beam over Terminal/Editor client areas, arrow elsewhere (A4.3).
+/// a resize zone → its matching resize cursor; while a resize is in progress
+/// keep its cursor; text client areas of Terminal/Editor/Notes → I-beam;
+/// else arrow (A4.3).
 pub fn update_cursor_shape() {
     let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
-    let title = crate::wm::window::get_title(crate::wm::window::focused_id());
-    let shape = if (title == "Terminal" || title == "Editor" || title == "Notes")
-        && crate::wm::window::get_info(crate::wm::window::focused_id())
-            .map(|(x, y, w, h)| cx >= x + 2 && cy >= y + 26 && cx < x + w && cy < y + h)
-            .unwrap_or(false)
-    {
-        crate::wm::compositor::CursorShape::IBeam
-    } else {
-        crate::wm::compositor::CursorShape::Arrow
-    };
+
+    // A live resize keeps its cursor for the duration of the drag, even if
+    // the pointer leaves the window.
+    if crate::wm::window::is_resizing() {
+        crate::wm::compositor::set_cursor_shape(resize_cursor_for_zone(
+            crate::wm::window::resize_zone(),
+        ));
+        return;
+    }
+
+    // Shape follows the window under the pointer (not only the focused one).
+    let mut shape = crate::wm::compositor::CursorShape::Arrow;
+    if let Some((_id, x, y, w, h)) = crate::wm::window::window_at(cx, cy) {
+        match crate::wm::window::resize_zone_at(cx, cy, x, y, w, h) {
+            Some(zone) => shape = resize_cursor_for_zone(zone),
+            None => {
+                let in_client = cx >= x + 2 && cy >= y + 26 && cx < x + w && cy < y + h;
+                let title = crate::wm::window::get_title(_id);
+                if in_client && (title == "Terminal" || title == "Editor" || title == "Notes") {
+                    shape = crate::wm::compositor::CursorShape::IBeam;
+                }
+            }
+        }
+    }
     crate::wm::compositor::set_cursor_shape(shape);
 }
 

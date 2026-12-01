@@ -348,7 +348,7 @@ fn init_hardware_cursor(fb: FramebufferInfo) {
 const GLYPH_W: u32 = 16;
 const GLYPH_H: u32 = 16;
 
-/// Classic arrow. Hotspot (0,0).
+/// Classic arrow. Hotspot (1,1) — the tip.
 const GLYPH_ARROW: [u16; 16] = [
     0b1000000000000000,
     0b1100000000000000,
@@ -368,7 +368,7 @@ const GLYPH_ARROW: [u16; 16] = [
     0b0000000000000000,
 ];
 
-/// Text I-beam. Hotspot (7,7).
+/// Text I-beam. Hotspot (7,8) — centre of the beam.
 const GLYPH_IBEAM: [u16; 16] = [
     0b0000000000000000,
     0b0011111111100000,
@@ -388,7 +388,7 @@ const GLYPH_IBEAM: [u16; 16] = [
     0b0000000000000000,
 ];
 
-/// Busy watch (hourglass). Hotspot (8,8).
+/// Busy watch (hourglass). Hotspot (7,7).
 const GLYPH_BUSY: [u16; 16] = [
     0b0000000000000000,
     0b0011111111110000,
@@ -408,7 +408,7 @@ const GLYPH_BUSY: [u16; 16] = [
     0b0000000000000000,
 ];
 
-/// Hand (pointing). Hotspot (5,0).
+/// Hand (pointing). Hotspot (10,2) — index fingertip.
 const GLYPH_HAND: [u16; 16] = [
     0b0000000000000000,
     0b0000011000000000,
@@ -420,12 +420,92 @@ const GLYPH_HAND: [u16; 16] = [
     0b1111111111110000,
     0b1111111111110000,
     0b1111111111110000,
+    0b1111111111110000,
     0b0111111111100000,
     0b0011111111100000,
     0b0001111111000000,
     0b0000011110000000,
     0b0000000000000000,
+];
+
+/// Horizontal double-headed arrow. Hotspot (7,7).
+const GLYPH_RESIZE_EW: [u16; 16] = [
     0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b1110000000000111,
+    0b1111111111111111,
+    0b1110000000000111,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+    0b0000000000000000,
+];
+
+/// Vertical double-headed arrow. Hotspot (7,7).
+const GLYPH_RESIZE_NS: [u16; 16] = [
+    0b0001100000000000,
+    0b0011110000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011000000000000,
+    0b0011110000000000,
+    0b0001100000000000,
+];
+
+/// Diagonal double-headed arrow (\). Hotspot (7,7).
+const GLYPH_RESIZE_NWSE: [u16; 16] = [
+    0b1100000000000000,
+    0b0110000000000000,
+    0b0011000000000000,
+    0b0001100000000000,
+    0b0000110000000000,
+    0b0000011000000000,
+    0b0000001100000000,
+    0b0000000110000000,
+    0b0000000011000000,
+    0b0000000001100000,
+    0b0000000000110000,
+    0b0000000000011000,
+    0b0000000000001100,
+    0b0000000000000110,
+    0b0000000000000111,
+    0b0000000000000011,
+];
+
+/// Diagonal double-headed arrow (/). Hotspot (7,7).
+const GLYPH_RESIZE_NESW: [u16; 16] = [
+    0b0000000000000011,
+    0b0000000000000111,
+    0b0000000000001100,
+    0b0000000000011000,
+    0b0000000000110000,
+    0b0000000001100000,
+    0b0000000011000000,
+    0b0000000110000000,
+    0b0000001100000000,
+    0b0000011000000000,
+    0b0000110000000000,
+    0b0001100000000000,
+    0b0011000000000000,
+    0b0110000000000000,
+    0b1110000000000000,
+    0b1100000000000000,
 ];
 
 /// Cursor shapes (A4.3).
@@ -435,6 +515,10 @@ pub enum CursorShape {
     IBeam,
     Busy,
     Hand,
+    ResizeEw,
+    ResizeNs,
+    ResizeNwse,
+    ResizeNesw,
 }
 
 impl CursorShape {
@@ -444,6 +528,39 @@ impl CursorShape {
             CursorShape::IBeam => &GLYPH_IBEAM,
             CursorShape::Busy => &GLYPH_BUSY,
             CursorShape::Hand => &GLYPH_HAND,
+            CursorShape::ResizeEw => &GLYPH_RESIZE_EW,
+            CursorShape::ResizeNs => &GLYPH_RESIZE_NS,
+            CursorShape::ResizeNwse => &GLYPH_RESIZE_NWSE,
+            CursorShape::ResizeNesw => &GLYPH_RESIZE_NESW,
+        }
+    }
+
+    /// The point of the glyph that coincides with the pointer, in glyph
+    /// pixel coordinates (0..16).
+    const fn hotspot(&self) -> (u32, u32) {
+        match self {
+            CursorShape::Arrow => (1, 1),      // tip
+            CursorShape::IBeam => (7, 8),      // centre of the beam
+            CursorShape::Busy => (7, 7),       // centre of the watch
+            CursorShape::Hand => (10, 2),      // index fingertip
+            CursorShape::ResizeEw => (7, 7),   // centre
+            CursorShape::ResizeNs => (7, 7),   // centre
+            CursorShape::ResizeNwse => (7, 7), // centre
+            CursorShape::ResizeNesw => (7, 7), // centre
+        }
+    }
+
+    /// Short name used by the guest `cursor` diagnostic command.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            CursorShape::Arrow => "arrow",
+            CursorShape::IBeam => "ibeam",
+            CursorShape::Busy => "busy",
+            CursorShape::Hand => "hand",
+            CursorShape::ResizeEw => "resize_ew",
+            CursorShape::ResizeNs => "resize_ns",
+            CursorShape::ResizeNwse => "resize_nwse",
+            CursorShape::ResizeNesw => "resize_nesw",
         }
     }
 }
@@ -507,16 +624,39 @@ pub fn restore_software_cursor(fb: &FramebufferInfo) {
 }
 
 /// Draw the software cursor at the current WM cursor position,
-/// saving what was beneath it for a later restore.
+/// saving what was beneath it for a later restore. The glyph is drawn so
+/// that its hotspot coincides with the pointer (`pointer − hotspot` origin),
+/// and the save-under/restore rectangle uses exactly that origin so there
+/// are no trails or clipping errors at the screen edges.
 pub fn draw_software_cursor(fb: &FramebufferInfo) {
     let (cx, cy) = crate::wm::input::cursor_pos();
     draw_cursor_at(fb, cx, cy);
 }
 
+/// The origin (top-left of the glyph's save/draw rectangle) for the cursor
+/// at pointer position (`cx`, `cy`), i.e. `pointer − hotspot`, clamped to
+/// the framebuffer so no coordinate underflows. The part of the glyph that
+/// falls off-screen is simply not drawn; a pointer at (0,0) still shows the
+/// arrow (or whatever part of the glyph fits).
+pub fn cursor_origin(cx: u32, cy: u32) -> (u32, u32) {
+    unsafe {
+        let (hx, hy) = CURSOR_SHAPE.hotspot();
+        (cx.saturating_sub(hx), cy.saturating_sub(hy))
+    }
+}
+
+/// The hotspot of the current cursor shape, in glyph pixel coordinates.
+pub fn cursor_hotspot() -> (u32, u32) {
+    unsafe { CURSOR_SHAPE.hotspot() }
+}
+
 /// Save the pixels under a cursor at (`x`, `y`) and draw its glyph there.
+/// `x`/`y` are the pointer position; the glyph is drawn at `pointer −
+/// hotspot` and that same rectangle is saved for restore.
 fn draw_cursor_at(fb: &FramebufferInfo, x: u32, y: u32) {
-    save_under_cursor(fb, x, y);
-    draw_cursor_glyph(fb, x, y);
+    let (ox, oy) = cursor_origin(x, y);
+    save_under_cursor(fb, ox, oy);
+    draw_cursor_glyph(fb, ox, oy);
 }
 
 /// Read (raw, stored format) the pixels a cursor at (`x`, `y`) covers and
@@ -544,7 +684,9 @@ fn save_under_cursor(fb: &FramebufferInfo, x: u32, y: u32) {
     }
 }
 
-/// Draw the cursor glyph (black outline, white fill) at (`cx`, `cy`).
+/// Draw the cursor glyph (black outline, white fill) at (`cx`, `cy`), which
+/// is the glyph origin (`pointer − hotspot`). Pixels outside the framebuffer
+/// are skipped, so the cursor is clipped at the screen edges.
 fn draw_cursor_glyph(fb: &FramebufferInfo, cx: u32, cy: u32) {
     // SAFETY: the cursor shape is only written from the single compositor
     // thread, so reading it here cannot race.
@@ -575,6 +717,18 @@ fn draw_cursor_glyph(fb: &FramebufferInfo, cx: u32, cy: u32) {
             }
         }
     }
+}
+
+/// Draw the drag-to-edge snap preview as a translucent rectangle over the
+/// framebuffer. Called once per frame while `SNAP_PREVIEW` is set; the next
+/// full redraw paints over it when the preview is cleared.
+pub fn draw_snap_preview(fb: &FramebufferInfo) {
+    let Some((x, y, w, h)) = crate::wm::window::snap_preview() else {
+        return;
+    };
+    // blend_rect performs its own bounds clamping; the compositor owns the
+    // framebuffer during the tick.
+    crate::display::graphics::blend_rect(fb, x, y, w, h, 0x007ACC, 90);
 }
 
 /// Update hardware cursor position

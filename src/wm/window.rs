@@ -157,10 +157,13 @@ static DRAG_ARMED: Spinlock<bool> = Spinlock::new(false);
 static RESIZE_WIN_ID: Spinlock<u32> = Spinlock::new(0);
 static RESIZE_START_CURSOR_X: Spinlock<i32> = Spinlock::new(0);
 static RESIZE_START_CURSOR_Y: Spinlock<i32> = Spinlock::new(0);
+static RESIZE_START_X: Spinlock<u32> = Spinlock::new(0);
+static RESIZE_START_Y: Spinlock<u32> = Spinlock::new(0);
 static RESIZE_START_W: Spinlock<u32> = Spinlock::new(0);
 static RESIZE_START_H: Spinlock<u32> = Spinlock::new(0);
 static RESIZING: Spinlock<bool> = Spinlock::new(false);
-static RESIZE_EDGE: Spinlock<u8> = Spinlock::new(0); // 0=right, 1=bottom, 2=corner
+/// The edge/corner being dragged while a live resize is in progress.
+static RESIZE_EDGE: Spinlock<ResizeZone> = Spinlock::new(ResizeZone::Right);
 
 /// Close button area: top-right, 14x14, 4px margin
 const CLOSE_BTN_OFFSET_X: u32 = CLOSE_BTN_SIZE + 6;
@@ -168,6 +171,163 @@ const CLOSE_BTN_Y: u32 = 5;
 
 /// Resize handle thickness (pixels from border edge)
 const RESIZE_HANDLE: u32 = 6;
+
+/// Minimum window width / height in pixels, enforced during resize.
+const MIN_WINDOW_W: u32 = 240;
+const MIN_WINDOW_H: u32 = 160;
+
+/// Which edge or corner of a window the pointer is over during a resize.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResizeZone {
+    /// Left edge — dragging moves the left origin, right edge stays fixed.
+    Left,
+    /// Right edge — dragging changes the width, left origin stays fixed.
+    Right,
+    /// Top edge — dragging moves the top origin, bottom edge stays fixed.
+    Top,
+    /// Bottom edge — dragging changes the height, top origin stays fixed.
+    Bottom,
+    /// Top-left corner — moves the top-left origin.
+    TopLeft,
+    /// Top-right corner — moves the top origin and changes the width.
+    TopRight,
+    /// Bottom-left corner — moves the left origin and changes the height.
+    BottomLeft,
+    /// Bottom-right corner — changes width and height.
+    BottomRight,
+}
+
+/// Pure hit test: which resize zone (if any) contains the point (`cx`, `cy`)
+/// relative to a window at (`x`, `y`) with size (`w`, `h`).
+#[must_use]
+pub fn resize_zone_at(cx: u32, cy: u32, x: u32, y: u32, w: u32, h: u32) -> Option<ResizeZone> {
+    let on_left = cx >= x && cx < x + RESIZE_HANDLE;
+    let on_right = cx >= x + w.saturating_sub(RESIZE_HANDLE) && cx < x + w;
+    let on_top = cy >= y && cy < y + RESIZE_HANDLE;
+    let on_bottom = cy >= y + h.saturating_sub(RESIZE_HANDLE) && cy < y + h;
+    let in_window = cx >= x && cx < x + w && cy >= y && cy < y + h;
+
+    if !in_window {
+        return None;
+    }
+
+    match (on_left, on_right, on_top, on_bottom) {
+        (true, false, true, false) => Some(ResizeZone::TopLeft),
+        (false, true, true, false) => Some(ResizeZone::TopRight),
+        (true, false, false, true) => Some(ResizeZone::BottomLeft),
+        (false, true, false, true) => Some(ResizeZone::BottomRight),
+        (true, false, false, false) => Some(ResizeZone::Left),
+        (false, true, false, false) => Some(ResizeZone::Right),
+        (false, false, true, false) => Some(ResizeZone::Top),
+        (false, false, false, true) => Some(ResizeZone::Bottom),
+        _ => None,
+    }
+}
+
+/// Clamp a dragged origin so the far edge stays fixed and the window never
+/// shrinks below `min_size`. Returns the new origin.
+#[must_use]
+fn clamp_origin(start: u32, far_edge: u32, min_size: u32, delta: i32) -> u32 {
+    let max_origin = far_edge.saturating_sub(min_size);
+    (start as i32 + delta).clamp(0, max_origin as i32) as u32
+}
+
+#[must_use]
+fn moves_left(z: ResizeZone) -> bool {
+    matches!(
+        z,
+        ResizeZone::Left | ResizeZone::TopLeft | ResizeZone::BottomLeft
+    )
+}
+
+#[must_use]
+fn moves_right(z: ResizeZone) -> bool {
+    matches!(
+        z,
+        ResizeZone::Right | ResizeZone::TopRight | ResizeZone::BottomRight
+    )
+}
+
+#[must_use]
+fn moves_top(z: ResizeZone) -> bool {
+    matches!(
+        z,
+        ResizeZone::Top | ResizeZone::TopLeft | ResizeZone::TopRight
+    )
+}
+
+#[must_use]
+fn moves_bottom(z: ResizeZone) -> bool {
+    matches!(
+        z,
+        ResizeZone::Bottom | ResizeZone::BottomLeft | ResizeZone::BottomRight
+    )
+}
+
+/// Compute the new window geometry for a resize drag, keeping the opposite
+/// edge fixed and clamping to the minimum size and the screen.
+/// Returns `(x, y, w, h)`. Pure and host-testable.
+#[must_use]
+pub fn resize_zone_geometry(
+    zone: ResizeZone,
+    start_x: u32,
+    start_y: u32,
+    start_w: u32,
+    start_h: u32,
+    dx: i32,
+    dy: i32,
+    screen_w: u32,
+    screen_h: u32,
+) -> (u32, u32, u32, u32) {
+    let right_edge = start_x.saturating_add(start_w);
+    let bottom_edge = start_y.saturating_add(start_h);
+    let ox = clamp_origin(start_x, right_edge, MIN_WINDOW_W, dx);
+    let oy = clamp_origin(start_y, bottom_edge, MIN_WINDOW_H, dy);
+    let max_w = screen_w.saturating_sub(start_x);
+    let max_h = screen_h.saturating_sub(start_y);
+    let nw = ((start_w as i32 + dx).max(MIN_WINDOW_W as i32) as u32).min(max_w);
+    let nh = ((start_h as i32 + dy).max(MIN_WINDOW_H as i32) as u32).min(max_h);
+    let new_x = if moves_left(zone) { ox } else { start_x };
+    let new_y = if moves_top(zone) { oy } else { start_y };
+    let nw_l = right_edge.saturating_sub(new_x).max(MIN_WINDOW_W);
+    let nh_t = bottom_edge.saturating_sub(new_y).max(MIN_WINDOW_H);
+    let new_w = if moves_right(zone) {
+        nw
+    } else if moves_left(zone) {
+        nw_l
+    } else {
+        start_w
+    };
+    let new_h = if moves_bottom(zone) {
+        nh
+    } else if moves_top(zone) {
+        nh_t
+    } else {
+        start_h
+    };
+    (new_x, new_y, new_w, new_h)
+}
+
+/// Pure pick of a drag-to-edge snap target for a pointer over a screen.
+/// Within `SNAP_EDGE_PX` of the left/right edge snaps to a half; within it
+/// of the top edge snaps to full. Returns `None` when no edge is near.
+pub fn snap_target(pointer: (u32, u32), screen: (u32, u32)) -> Option<SnapPosition> {
+    let (cx, cy) = pointer;
+    let (sw, _sh) = screen;
+    if cx <= SNAP_EDGE_PX {
+        return Some(SnapPosition::Left);
+    }
+    if cx >= sw.saturating_sub(SNAP_EDGE_PX) {
+        return Some(SnapPosition::Right);
+    }
+    if cy <= SNAP_EDGE_PX {
+        return Some(SnapPosition::Full);
+    }
+    None
+}
+
+/// Drag-to-edge snap threshold in pixels.
+const SNAP_EDGE_PX: u32 = 8;
 
 // ─── Initialization ────────────────────────────────────────────────────
 
@@ -178,6 +338,8 @@ pub fn init() {
     *FOCUSED_ID.lock() = 0;
     *DRAGGING.lock() = false;
     *RESIZING.lock() = false;
+    *RESIZE_START_X.lock() = 0;
+    *RESIZE_START_Y.lock() = 0;
 }
 
 // ─── Window Operations ─────────────────────────────────────────────────
@@ -394,15 +556,11 @@ pub fn move_window(id: u32, x: u32, y: u32) {
 pub fn resize(id: u32, w: u32, h: u32) {
     crate::wm::dirty::mark();
     let mut windows = WINDOWS.lock();
-
     for i in 0..MAX_WINDOWS {
         if windows[i].active && windows[i].id == id {
-            let min_w = 80u32;
-            let min_h = 60u32;
-            if w < min_w || h < min_h {
+            if w < MIN_WINDOW_W || h < MIN_WINDOW_H {
                 return;
             }
-
             // Free old content buffer
             let old_ptr = windows[i].content_ptr();
             if !old_ptr.is_null() && windows[i].content_size > 0 {
@@ -411,12 +569,10 @@ pub fn resize(id: u32, w: u32, h: u32) {
                 unsafe { crate::memory::heap::heap_free(old_ptr as *mut u8, layout) };
                 windows[i].set_content_ptr(core::ptr::null_mut());
             }
-
             windows[i].w = w;
             windows[i].h = h;
             windows[i].client_w = w.saturating_sub(2 * BORDER_W);
             windows[i].client_h = h.saturating_sub(TITLE_BAR_H + BORDER_W);
-
             // Allocate new content buffer
             let content_pixels = (windows[i].client_w * windows[i].client_h) as usize;
             windows[i].content_size = content_pixels * 4;
@@ -429,7 +585,6 @@ pub fn resize(id: u32, w: u32, h: u32) {
                     windows[i].set_content_ptr(ptr as *mut u32);
                 }
             }
-
             let x = windows[i].x;
             let y = windows[i].y;
             drop(windows);
@@ -562,7 +717,7 @@ pub fn handle_event(evt: crate::usb::hid::HidEvent) {
 }
 
 /// Hit test: find the topmost window at cursor position (cx, cy)
-fn window_at(cx: u32, cy: u32) -> Option<(u32, u32, u32, u32, u32)> {
+pub(crate) fn window_at(cx: u32, cy: u32) -> Option<(u32, u32, u32, u32, u32)> {
     // Returns (id, x, y, w, h) of topmost non-minimized window containing point
     let windows = WINDOWS.lock();
     let mut best: Option<(u32, u32, u32, u32, u32)> = None;
@@ -708,6 +863,23 @@ fn handle_mouse_move(dx: i16, dy: i16) {
             let new_x = (win_start_x as i32 + cx as i32 - start_cx).max(0) as u32;
             let new_y = (win_start_y as i32 + cy as i32 - start_cy).max(0) as u32;
             move_window(drag_win_id, new_x, new_y);
+
+            // Drag-to-edge snap preview: translucent rect of the target half
+            // (left/right) or full screen (top edge), shown while the pointer
+            // is within SNAP_EDGE_PX of an edge; cleared when it moves away.
+            if let Some(fb) = compositor::fb_info() {
+                let (cx, cy) = crate::wm::input::cursor_pos();
+                let preview =
+                    snap_target((cx, cy), (fb.width, fb.height)).map(|target| match target {
+                        SnapPosition::Left => (0, 0, fb.width / 2, fb.height),
+                        SnapPosition::Right => (fb.width / 2, 0, fb.width / 2, fb.height),
+                        SnapPosition::Full => (0, 0, fb.width, fb.height),
+                        _ => (0, 0, fb.width, fb.height),
+                    });
+                unsafe {
+                    SNAP_PREVIEW = preview;
+                }
+            }
         }
         return;
     }
@@ -718,21 +890,23 @@ fn handle_mouse_move(dx: i16, dy: i16) {
             let (cx, cy) = crate::wm::input::cursor_pos();
             let start_cx = *RESIZE_START_CURSOR_X.lock();
             let start_cy = *RESIZE_START_CURSOR_Y.lock();
+            let start_x = *RESIZE_START_X.lock();
+            let start_y = *RESIZE_START_Y.lock();
             let start_w = *RESIZE_START_W.lock();
             let start_h = *RESIZE_START_H.lock();
-            let edge = *RESIZE_EDGE.lock();
+            let zone = *RESIZE_EDGE.lock();
 
             let dx_total = cx as i32 - start_cx;
             let dy_total = cy as i32 - start_cy;
 
-            let new_w = match edge {
-                0 | 2 => (start_w as i32 + dx_total).max(80) as u32, // right or corner
-                _ => start_w,
+            let fb = match compositor::fb_info() {
+                Some(fb) => fb,
+                None => return,
             };
-            let new_h = match edge {
-                1 | 2 => (start_h as i32 + dy_total).max(60) as u32, // bottom or corner
-                _ => start_h,
-            };
+            let (new_x, new_y, new_w, new_h) = resize_zone_geometry(
+                zone, start_x, start_y, start_w, start_h, dx_total, dy_total, fb.width, fb.height,
+            );
+            move_window(resize_id, new_x, new_y);
             resize(resize_id, new_w, new_h);
         }
         return;
@@ -748,18 +922,26 @@ fn handle_mouse_button(left: bool, _right: bool, _middle: bool) {
         let (cx, cy) = crate::wm::input::cursor_pos();
 
         if let Some((win_id, win_x, win_y, win_w, win_h)) = window_at(cx, cy) {
-            // Check resize edge first (border area)
-            if let Some(edge) = resize_edge_at(cx, cy, win_x, win_y, win_w, win_h) {
-                // Start resizing
-                *RESIZE_WIN_ID.lock() = win_id;
-                *RESIZE_START_CURSOR_X.lock() = cx as i32;
-                *RESIZE_START_CURSOR_Y.lock() = cy as i32;
-                *RESIZE_START_W.lock() = win_w;
-                *RESIZE_START_H.lock() = win_h;
-                *RESIZE_EDGE.lock() = edge;
-                *RESIZING.lock() = true;
-                focus(win_id);
-                return;
+            // Check resize edge first (border area). A title-bar drag only
+            // yields to a resize within the top resize-handle strip (corners
+            // / top edge); elsewhere dragging the title bar wins.
+            if let Some(zone) = resize_zone_at(cx, cy, win_x, win_y, win_w, win_h) {
+                let in_top_strip = cy < win_y.saturating_add(RESIZE_HANDLE);
+                let is_title_drag = cy < win_y + TITLE_BAR_H && !in_top_strip;
+                if !is_title_drag {
+                    // Start resizing
+                    *RESIZE_WIN_ID.lock() = win_id;
+                    *RESIZE_START_CURSOR_X.lock() = cx as i32;
+                    *RESIZE_START_CURSOR_Y.lock() = cy as i32;
+                    *RESIZE_START_X.lock() = win_x;
+                    *RESIZE_START_Y.lock() = win_y;
+                    *RESIZE_START_W.lock() = win_w;
+                    *RESIZE_START_H.lock() = win_h;
+                    *RESIZE_EDGE.lock() = zone;
+                    *RESIZING.lock() = true;
+                    focus(win_id);
+                    return;
+                }
             }
 
             // Check close button
@@ -832,22 +1014,24 @@ fn handle_mouse_button(left: bool, _right: bool, _middle: bool) {
         let was_dragging = *DRAGGING.lock();
         let drag_win = *DRAG_WIN_ID.lock();
 
-        // Drag-to-edge snap: if the cursor is within 24px of a screen edge
-        // at release, snap the window to that half (or full for top).
+        // Drag-to-edge snap: release within SNAP_EDGE_PX of an edge snaps to
+        // a half (left/right) or full screen (top edge).
         if was_dragging && drag_win != 0 && *DRAG_ARMED.lock() {
             if let Some(fb) = compositor::fb_info() {
                 let (cx, cy) = crate::wm::input::cursor_pos();
-                let edge_zone = 24u32;
-
-                if cx <= edge_zone {
-                    resize(drag_win, fb.width / 2, fb.height);
-                    move_window(drag_win, 0, 0);
-                } else if cx >= fb.width.saturating_sub(edge_zone) {
-                    resize(drag_win, fb.width / 2, fb.height);
-                    move_window(drag_win, fb.width / 2, 0);
-                } else if cy <= edge_zone {
-                    // Top edge → maximize
-                    maximize(drag_win);
+                if let Some(target) = snap_target((cx, cy), (fb.width, fb.height)) {
+                    match target {
+                        SnapPosition::Left => {
+                            resize(drag_win, fb.width / 2, fb.height);
+                            move_window(drag_win, 0, 0);
+                        }
+                        SnapPosition::Right => {
+                            resize(drag_win, fb.width / 2, fb.height);
+                            move_window(drag_win, fb.width / 2, 0);
+                        }
+                        SnapPosition::Full => maximize(drag_win),
+                        _ => {}
+                    }
                 }
                 unsafe {
                     SNAP_PREVIEW = None;
@@ -934,6 +1118,22 @@ pub fn get_info(id: u32) -> Option<(u32, u32, u32, u32)> {
     None
 }
 
+/// Current drag-to-edge snap preview rectangle, if any — (x, y, w, h).
+/// Read by the compositor to draw the translucent preview while dragging.
+pub fn snap_preview() -> Option<(u32, u32, u32, u32)> {
+    unsafe { SNAP_PREVIEW }
+}
+
+/// Whether a live window resize is in progress.
+pub fn is_resizing() -> bool {
+    *RESIZING.lock()
+}
+
+/// The edge/corner being resized while a live resize is in progress.
+pub fn resize_zone() -> ResizeZone {
+    *RESIZE_EDGE.lock()
+}
+
 /// Get window by ID (returns copy of Window struct)
 pub fn get(id: u32) -> Option<Window> {
     let windows = WINDOWS.lock();
@@ -996,7 +1196,7 @@ where
 // ─── Window Snapping ────────────────────────────────────────────────────
 
 /// Snap position for window snapping
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SnapPosition {
     Left,
     Right,
@@ -1090,5 +1290,118 @@ mod tests {
 
         destroy(second);
         destroy(third);
+    }
+
+    #[test]
+    fn resize_zone_detects_all_eight_zones() {
+        let _guard = crate::test_support::serial_guard();
+        let (x, y, w, h) = (100, 100, 400, 300);
+        // Centre of the window → no resize zone
+        assert_eq!(resize_zone_at(300, 250, x, y, w, h), None);
+        // Edges
+        assert_eq!(
+            resize_zone_at(x + 2, y + 150, x, y, w, h),
+            Some(ResizeZone::Left)
+        );
+        assert_eq!(
+            resize_zone_at(x + w - 2, y + 150, x, y, w, h),
+            Some(ResizeZone::Right)
+        );
+        assert_eq!(
+            resize_zone_at(x + 200, y + 2, x, y, w, h),
+            Some(ResizeZone::Top)
+        );
+        assert_eq!(
+            resize_zone_at(x + 200, y + h - 2, x, y, w, h),
+            Some(ResizeZone::Bottom)
+        );
+        // Corners
+        assert_eq!(
+            resize_zone_at(x + 2, y + 2, x, y, w, h),
+            Some(ResizeZone::TopLeft)
+        );
+        assert_eq!(
+            resize_zone_at(x + w - 2, y + 2, x, y, w, h),
+            Some(ResizeZone::TopRight)
+        );
+        assert_eq!(
+            resize_zone_at(x + 2, y + h - 2, x, y, w, h),
+            Some(ResizeZone::BottomLeft)
+        );
+        assert_eq!(
+            resize_zone_at(x + w - 2, y + h - 2, x, y, w, h),
+            Some(ResizeZone::BottomRight)
+        );
+    }
+
+    #[test]
+    fn resize_from_left_edge_keeps_right_edge_fixed() {
+        let _guard = crate::test_support::serial_guard();
+        let (x, y, w, h) = (300, 200, 400, 300);
+        let right_edge = x + w;
+        // Drag the left edge 120 px left.
+        let (nx, ny, nw, nh) =
+            resize_zone_geometry(ResizeZone::Left, x, y, w, h, -120, 0, 1280, 720);
+        assert_eq!(ny, y);
+        assert_eq!(nh, h);
+        assert_eq!(nx, x - 120);
+        assert_eq!(nx.saturating_add(nw), right_edge); // right edge stays put
+    }
+
+    #[test]
+    fn resize_from_top_edge_keeps_bottom_edge_fixed() {
+        let _guard = crate::test_support::serial_guard();
+        let (x, y, w, h) = (300, 200, 400, 300);
+        let bottom_edge = y + h;
+        // Drag the top edge 80 px up.
+        let (nx, ny, nw, nh) = resize_zone_geometry(ResizeZone::Top, x, y, w, h, 0, -80, 1280, 720);
+        assert_eq!(nx, x);
+        assert_eq!(nw, w);
+        assert_eq!(ny, y - 80);
+        assert_eq!(ny.saturating_add(nh), bottom_edge); // bottom edge stays put
+    }
+
+    #[test]
+    fn resize_clamps_to_min_size() {
+        let _guard = crate::test_support::serial_guard();
+        // Right edge dragged far left: width clamps to MIN_WINDOW_W, origin fixed
+        let (nx, ny, nw, nh) =
+            resize_zone_geometry(ResizeZone::Right, 100, 200, 300, 300, -500, 0, 1280, 720);
+        assert_eq!((nx, ny, nh), (100, 200, 300));
+        assert_eq!(nw, MIN_WINDOW_W);
+        // Left edge: width never shrinks below MIN_WINDOW_W (right edge fixed),
+        // origin never goes past the screen's left edge
+        let (nx, _ny, nw, _nh) =
+            resize_zone_geometry(ResizeZone::Left, 100, 200, 300, 300, -1000, 0, 1280, 720);
+        assert!(nw >= MIN_WINDOW_W);
+        assert_eq!(nx.saturating_add(nw), 100 + 300);
+    }
+
+    #[test]
+    fn cursor_hotspot_offsets_glyph_origin() {
+        let _guard = crate::test_support::serial_guard();
+        crate::wm::compositor::set_cursor_shape(crate::wm::compositor::CursorShape::Arrow);
+        // Arrow hotspot (1,1): origin = pointer − hotspot
+        assert_eq!(crate::wm::compositor::cursor_origin(10, 10), (9, 9));
+        // Pointer at (0,0): origin clamps to (0,0), still shows part of glyph
+        assert_eq!(crate::wm::compositor::cursor_origin(0, 0), (0, 0));
+        // I-beam hotspot (7,8)
+        crate::wm::compositor::set_cursor_shape(crate::wm::compositor::CursorShape::IBeam);
+        assert_eq!(crate::wm::compositor::cursor_origin(10, 10), (3, 2));
+    }
+
+    #[test]
+    fn snap_target_for_edge_drag() {
+        let _guard = crate::test_support::serial_guard();
+        let screen = (1280, 720);
+        assert_eq!(snap_target((5, 360), screen), Some(SnapPosition::Left));
+        assert_eq!(snap_target((1275, 360), screen), Some(SnapPosition::Right));
+        assert_eq!(snap_target((640, 5), screen), Some(SnapPosition::Full));
+        assert_eq!(snap_target((640, 360), screen), None);
+        // Exactly at the threshold still counts
+        assert_eq!(
+            snap_target((SNAP_EDGE_PX, 360), screen),
+            Some(SnapPosition::Left)
+        );
     }
 }
