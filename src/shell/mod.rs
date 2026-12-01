@@ -1122,8 +1122,8 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             0
         }
         "helpapp" => {
-            let index = if argc > 0 {
-                args[0].parse::<usize>().unwrap_or(0)
+            let index = if argc >= 2 {
+                args[1].parse::<usize>().unwrap_or(0)
             } else {
                 0
             };
