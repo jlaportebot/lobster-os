@@ -276,6 +276,7 @@ mod tests {
             ("Browser", Icon::AppBrowser),
             ("Notes", Icon::AppNotes),
             ("About", Icon::AppAbout),
+            ("Help", Icon::AppAbout),
         ];
         for entry in crate::wm::start_menu::APPS {
             let found = expected.iter().find(|(n, _)| *n == entry.name);
