@@ -119,8 +119,16 @@ fn push_regular_entry(
     if !entry.is_file() && !entry.is_dir() {
         return Ok(());
     }
+    let lfn_count = lfn_chunks.len() as u32;
     let long = decode_lfn_chunk(lfn_chunks, &entry)?;
-    out.push(build_found_entry(entry, long, cluster, index, dir_cluster));
+    out.push(build_found_entry(
+        entry,
+        long,
+        cluster,
+        index,
+        dir_cluster,
+        lfn_count,
+    ));
     Ok(())
 }
 
@@ -178,6 +186,7 @@ fn build_found_entry(
     cluster: u32,
     index: u32,
     dir_cluster: u32,
+    lfn_count: u32,
 ) -> FoundEntry {
     FoundEntry {
         entry,
@@ -185,7 +194,7 @@ fn build_found_entry(
         loc: SlotLoc {
             cluster,
             index,
-            lfn_count: 0, // filled in by callers when known
+            lfn_count,
         },
         dir_cluster,
     }
