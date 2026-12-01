@@ -179,6 +179,9 @@ pub fn announce_desktop_ready_if_pending() {
     // as the boot-time baseline record.
     let now_us = crate::arch::timer::Timer::system_time_us();
     crate::println!("desktop-ready t_ms={}", now_us / 1_000);
+    // Load the persisted picture wallpaper (if any) once the desktop is up;
+    // the settings restore intentionally did not decode at boot.
+    crate::wm::wallpaper::load_deferred();
     #[cfg(feature = "qemu_raspi5b")]
     crate::drivers::lobster_sys::publish_state(crate::drivers::lobster_sys::GuestState::Desktop);
 }

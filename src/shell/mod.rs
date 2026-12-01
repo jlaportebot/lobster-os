@@ -1105,19 +1105,10 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         "wallpaper" => {
             #[cfg(target_arch = "aarch64")]
             {
-                if argc >= 2 {
-                    let ok = crate::wm::wallpaper::set_by_name(args[1]);
-                    out.puts(&alloc::format!(
-                        "wallpaper: {}\r\n",
-                        if ok { args[1] } else { "not found" }
-                    ));
-                } else {
-                    crate::wm::wallpaper::next();
-                    out.puts(&alloc::format!(
-                        "wallpaper: {}\r\n",
-                        crate::wm::wallpaper::active().name
-                    ));
-                }
+                out.puts(&alloc::format!(
+                    "{}\r\n",
+                    crate::wm::wallpaper::shell_command(&args[..argc])
+                ));
             }
             0
         }
@@ -2642,67 +2633,12 @@ fn cmd_wm(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
             out.puts("Composited.\r\n");
         }
         "wallpaper" => {
-            if argc < 3 {
-                out.puts("Usage: wm wallpaper <color|image> [value]\r\n");
-                out.puts(
-                    "  wm wallpaper color <hex>     Set solid color background (e.g. FF0D1B2A)\r\n",
-                );
-                out.puts("  wm wallpaper image <path>    Set wallpaper image from file\r\n");
-                out.puts("  wm wallpaper mode <fit|fill|center|tile>  Set scaling mode\r\n");
-                return;
-            }
-            match args[2] {
-                "color" => {
-                    if argc < 4 {
-                        out.puts("Usage: wm wallpaper color <hex_color>\r\n");
-                        return;
-                    }
-                    if let Some(color) = parse_hex_color(args[3]) {
-                        crate::wm::compositor::set_wallpaper_color(color);
-                        out.puts(&alloc::format!(
-                            "Wallpaper color set to: #{:08X}\r\n",
-                            color
-                        ));
-                    } else {
-                        out.puts("Invalid color format. Use 8-digit hex (AARRGGBB) or 6-digit hex (RRGGBB)\r\n");
-                    }
-                }
-                "image" => {
-                    if argc < 4 {
-                        out.puts("Usage: wm wallpaper image <path>\r\n");
-                        return;
-                    }
-                    let path = args[3];
-                    match crate::wm::compositor::set_wallpaper_image(path) {
-                        Ok(()) => crate::println!("Wallpaper image loaded: {}", path),
-                        Err(e) => crate::println!("Failed to load wallpaper: {:?}", e),
-                    }
-                }
-                "mode" => {
-                    if argc < 4 {
-                        out.puts("Usage: wm wallpaper mode <fit|fill|center|tile>\r\n");
-                        return;
-                    }
-                    match args[3] {
-                        "fit" => crate::wm::compositor::set_wallpaper_mode(
-                            crate::wm::compositor::WallpaperMode::Fit,
-                        ),
-                        "fill" => crate::wm::compositor::set_wallpaper_mode(
-                            crate::wm::compositor::WallpaperMode::Fill,
-                        ),
-                        "center" => crate::wm::compositor::set_wallpaper_mode(
-                            crate::wm::compositor::WallpaperMode::Center,
-                        ),
-                        "tile" => crate::wm::compositor::set_wallpaper_mode(
-                            crate::wm::compositor::WallpaperMode::Tile,
-                        ),
-                        _ => Uart10::puts("Invalid mode. Use: fit, fill, center, tile\\r\\n"),
-                    }
-                }
-                _ => Uart10::puts("Usage: wm wallpaper <color|image|mode> [value]\\r\\n"),
-            }
+            out.puts(&alloc::format!(
+                "{}\r\n",
+                crate::wm::wallpaper::shell_command(&args[1..argc])
+            ));
         }
-        _ => Uart10::puts("Usage: wm <info|theme|composite|wallpaper>\\r\\n"),
+        _ => Uart10::puts("Usage: wm <info|theme|composite|wallpaper>\\r\\r\\n"),
     }
 }
 

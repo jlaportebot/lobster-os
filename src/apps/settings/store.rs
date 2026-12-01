@@ -2,7 +2,7 @@
 //! lines, parsed at boot before the desktop draws.
 
 use crate::wm::theme::ThemeId;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Where the settings live on the persistent disk.
@@ -17,8 +17,10 @@ pub struct Config {
     pub theme: ThemeId,
     /// Accent colour, `0xAARRGGBB`.
     pub accent: u32,
-    /// Wallpaper preset name.
+    /// Wallpaper preset name, or `image:<path>` for a picture wallpaper.
     pub wallpaper: String,
+    /// Fit mode for a picture wallpaper (`fill`, `fit`, `center`, `stretch`).
+    pub wallpaper_mode: String,
     pub large_text: bool,
     pub clock_24h: bool,
     /// Output volume in percent, 0..=100.
@@ -32,6 +34,7 @@ impl Default for Config {
             theme: ThemeId::Dark,
             accent: 0xFF5E81AC,
             wallpaper: String::from("Nord Dusk"),
+            wallpaper_mode: String::from("fill"),
             large_text: false,
             clock_24h: true,
             volume: 70,
@@ -61,11 +64,21 @@ fn parse_hex(value: &str) -> Option<u32> {
     u32::from_str_radix(digits, 16).ok()
 }
 
+/// Validate and return a wallpaper fit mode string, defaulting to `fill`.
+fn parse_wallpaper_mode(value: &str) -> String {
+    if crate::wm::wallpaper::FitMode::parse(value).is_some() {
+        String::from(value)
+    } else {
+        String::from("fill")
+    }
+}
+
 fn apply(config: &mut Config, key: &str, value: &str) {
     match key {
         "theme" => config.theme = parse_theme(value).unwrap_or(config.theme),
         "accent" => config.accent = parse_hex(value).unwrap_or(config.accent),
         "wallpaper" if !value.is_empty() => config.wallpaper = String::from(value),
+        "wallpaper_mode" => config.wallpaper_mode = parse_wallpaper_mode(value),
         "large_text" => config.large_text = parse_bool(value).unwrap_or(config.large_text),
         "clock_24h" => config.clock_24h = parse_bool(value).unwrap_or(config.clock_24h),
         "volume" => match value.parse::<u32>() {
@@ -102,10 +115,11 @@ pub fn serialize(config: &Config) -> String {
         ThemeId::Light => "light",
     };
     alloc::format!(
-        "# LobsterOS settings\ntheme={}\naccent={:#010x}\nwallpaper={}\nlarge_text={}\nclock_24h={}\nvolume={}\nmuted={}\n",
+        "# LobsterOS settings\ntheme={}\naccent={:#010x}\nwallpaper={}\nwallpaper_mode={}\nlarge_text={}\nclock_24h={}\nvolume={}\nmuted={}\n",
         theme,
         config.accent,
         config.wallpaper,
+        config.wallpaper_mode,
         config.large_text,
         config.clock_24h,
         config.volume,
@@ -122,6 +136,7 @@ mod tests {
             theme: ThemeId::Light,
             accent: 0xFFBF616A,
             wallpaper: String::from("Deep Ocean"),
+            wallpaper_mode: String::from("fill"),
             large_text: true,
             clock_24h: false,
             volume: 35,
@@ -174,6 +189,17 @@ mod tests {
     }
 
     #[test]
+    fn settings_wallpaper_roundtrip_with_spaces_in_path() {
+        let text = "wallpaper=image:/sd/pics/my photo.jpg\nwallpaper_mode=fit\n";
+        let config = parse(text);
+        assert_eq!(config.wallpaper, "image:/sd/pics/my photo.jpg");
+        assert_eq!(config.wallpaper_mode, "fit");
+        let again = parse(&serialize(&config));
+        assert_eq!(again.wallpaper, "image:/sd/pics/my photo.jpg");
+        assert_eq!(again.wallpaper_mode, "fit");
+    }
+
+    #[test]
     fn empty_input_gives_defaults() {
         assert_eq!(parse(""), Config::default());
     }
@@ -196,7 +222,8 @@ pub fn snapshot() -> Config {
     Config {
         theme: theme::active_id(),
         accent: theme::accent_color(),
-        wallpaper: String::from(wallpaper::active().name),
+        wallpaper: wallpaper::persistence_name(),
+        wallpaper_mode: wallpaper::persistence_mode().to_string(),
         large_text: theme::font_size() == theme::FontSize::Large,
         clock_24h: crate::clock::use_24_hour(),
         volume: crate::wm::tray_popups::volume_level(),
@@ -222,7 +249,7 @@ pub fn apply_config(config: &Config) {
     LOADING.store(true, Ordering::Relaxed);
     theme::set(config.theme);
     theme::restore_accent(config.accent);
-    wallpaper::set_by_name(&config.wallpaper);
+    wallpaper::set_theme_wallpaper(&config.wallpaper, &config.wallpaper_mode);
     let size = if config.large_text {
         theme::FontSize::Large
     } else {
