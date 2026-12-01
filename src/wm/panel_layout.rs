@@ -547,6 +547,19 @@ mod tests {
         assert_eq!(date_text("Tue", 17, "Nov"), "Tue 17 Nov");
     }
 
+    /// The taskbar clock keeps the short date form ("Tue 1 Dec"); only the
+    /// Clock app's own date line uses full names ("Tuesday 1 December").
+    #[test]
+    fn panel_date_stays_short() {
+        let dt = crate::clock::DateTime::from_epoch_secs(1_796_083_200); // 2026-12-01, Tuesday
+        assert_eq!(dt.weekday_name(), "Tue");
+        assert_eq!(dt.month_name(), "Dec");
+        assert_eq!(
+            date_text(dt.weekday_name(), dt.day, dt.month_name()),
+            "Tue 1 Dec"
+        );
+    }
+
     #[test]
     fn badge_text_caps_at_nine_plus() {
         assert_eq!(badge_text(0), "");

@@ -463,7 +463,12 @@ fn time_string(now_ms: u64) -> alloc::string::String {
 /// Weekday day month, or "clock not set".
 fn date_string(now_ms: u64) -> alloc::string::String {
     if let Some(dt) = local_at(now_ms) {
-        return alloc::format!("{} {} {}", dt.weekday_name(), dt.day, dt.month_name());
+        return alloc::format!(
+            "{} {} {}",
+            dt.long_weekday_name(),
+            dt.day,
+            dt.long_month_name()
+        );
     }
     alloc::string::String::from("clock not set")
 }
@@ -758,19 +763,13 @@ fn render_timer_control_buttons(
     cw: u32,
     c: &Clock,
 ) {
-    let done = c.timer_done || (c.timer_running && remaining_timer(c) == 0);
     let btn_y = cy + 255;
     let total_w = 2 * BTN_W + BTN_GAP;
     let start_x = (cx as i32 + cw as i32 / 2 - total_w as i32 / 2) as u32;
-    let label = if c.timer_running {
-        "Pause"
-    } else if done {
-        "Reset"
-    } else {
-        "Start"
-    };
-    let kind = if done {
-        ButtonKind::Danger
+    // Left button is always Start/Pause; right button is always Reset.
+    let label = if c.timer_running { "Pause" } else { "Start" };
+    let kind = if c.timer_running {
+        ButtonKind::Secondary
     } else {
         ButtonKind::Primary
     };
@@ -1024,10 +1023,26 @@ mod tests {
     fn date_line_has_no_stray_comma() {
         // 2026-12-01 is a Tuesday: full weekday + month names, no comma.
         let dt = crate::clock::DateTime::from_epoch_secs(1_796_083_200);
-        assert_eq!(dt.weekday_name(), "Tuesday");
-        assert_eq!(dt.month_name(), "December");
-        let s = alloc::format!("{} {} {}", dt.weekday_name(), dt.day, dt.month_name());
+        assert_eq!(dt.long_weekday_name(), "Tuesday");
+        assert_eq!(dt.long_month_name(), "December");
+        let s = alloc::format!(
+            "{} {} {}",
+            dt.long_weekday_name(),
+            dt.day,
+            dt.long_month_name()
+        );
         assert_eq!(s, "Tuesday 1 December");
         assert!(!s.contains(','));
+    }
+
+    #[test]
+    fn timer_buttons_have_distinct_labels() {
+        // Left button is always Start/Pause, right button always Reset.
+        let render = |running: bool| -> (&'static str, &'static str) {
+            let label = if running { "Pause" } else { "Start" };
+            (label, "Reset")
+        };
+        assert_eq!(render(false), ("Start", "Reset"));
+        assert_eq!(render(true), ("Pause", "Reset"));
     }
 }

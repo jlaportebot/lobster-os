@@ -15,7 +15,13 @@ const DAYS_PER_WEEK: u64 = 7;
 const EPOCH_WEEKDAY: u64 = 4;
 const MS_PER_SEC: u64 = 1_000;
 
-const WEEKDAY_NAMES: [&str; 7] = [
+const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const MONTH_NAMES: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+
+/// Full weekday names (used by the Clock app's date line; the panel stays short).
+const LONG_WEEKDAY_NAMES: [&str; 7] = [
     "Sunday",
     "Monday",
     "Tuesday",
@@ -24,7 +30,8 @@ const WEEKDAY_NAMES: [&str; 7] = [
     "Friday",
     "Saturday",
 ];
-const MONTH_NAMES: [&str; 12] = [
+/// Full month names (used by the Clock app's date line; the panel stays short).
+const LONG_MONTH_NAMES: [&str; 12] = [
     "January",
     "February",
     "March",
@@ -100,6 +107,18 @@ impl DateTime {
     pub fn month_name(&self) -> &'static str {
         MONTH_NAMES[usize::from(self.month.saturating_sub(1)) % MONTH_NAMES.len()]
     }
+
+    /// Full weekday name, e.g. "Tuesday" (the panel uses the short form).
+    #[must_use]
+    pub fn long_weekday_name(&self) -> &'static str {
+        LONG_WEEKDAY_NAMES[usize::from(self.weekday) % LONG_WEEKDAY_NAMES.len()]
+    }
+
+    /// Full month name, e.g. "December" (the panel uses the short form).
+    #[must_use]
+    pub fn long_month_name(&self) -> &'static str {
+        LONG_MONTH_NAMES[usize::from(self.month.saturating_sub(1)) % LONG_MONTH_NAMES.len()]
+    }
 }
 
 /// Days since the epoch → (year, month, day) in the proleptic Gregorian
@@ -173,7 +192,7 @@ mod tests {
         let dt = DateTime::from_epoch_secs(0);
         assert_eq!((dt.year, dt.month, dt.day), (1970, 1, 1));
         assert_eq!((dt.hour, dt.minute, dt.second), (0, 0, 0));
-        assert_eq!(dt.weekday_name(), "Thursday");
+        assert_eq!(dt.weekday_name(), "Thu");
     }
 
     #[test]
@@ -182,8 +201,8 @@ mod tests {
         let dt = DateTime::from_epoch_secs(1_794_281_629);
         assert_eq!((dt.year, dt.month, dt.day), (2026, 11, 10));
         assert_eq!((dt.hour, dt.minute, dt.second), (3, 33, 49));
-        assert_eq!(dt.weekday_name(), "Tuesday");
-        assert_eq!(dt.month_name(), "November");
+        assert_eq!(dt.weekday_name(), "Tue");
+        assert_eq!(dt.month_name(), "Nov");
     }
 
     #[test]
@@ -222,6 +241,6 @@ mod tests {
         // 03:33:49 UTC minus five hours is 22:33:49 the previous day.
         assert_eq!((local.year, local.month, local.day), (2026, 11, 9));
         assert_eq!((local.hour, local.minute), (22, 33));
-        assert_eq!(local.weekday_name(), "Monday");
+        assert_eq!(local.weekday_name(), "Mon");
     }
 }
