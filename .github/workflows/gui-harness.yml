@@ -1,0 +1,61 @@
+name: GUI harness
+
+# Boots the kernel end to end on every kernel push: build the QEMU kernel,
+# provision the lobster-qemu nightly bundle, build the ext2 base disk, and run
+# the emulator's GUI test harness (18 tests). JUnit results + screenshots are
+# uploaded as a workflow artifact.
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+jobs:
+  gui-harness:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # Same pinned toolchain as ci.yml and the local kernel gate.
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.95.0
+          target: aarch64-unknown-none
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-${{ runner.arch }}-gui-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-gui-cargo-
+
+      - name: Install system packages
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs python3-pil
+
+      - name: Checkout the emulator repository
+        uses: actions/checkout@v4
+        with:
+          repository: jlaportebot/pi5-emulator
+          path: emulator
+
+      - name: Run the GUI harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci-gui-harness.sh --emulator emulator --out gui-harness-out --platform linux-aarch64
+
+      - name: Upload harness results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-harness
+          path: gui-harness-out/harness/
+          retention-days: 7
