@@ -247,6 +247,10 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
                 return paste_into_line();
             }
         }
+        // Also accept plain Ctrl+V for paste (fallback if shift not sent).
+        if scancode == SC_V {
+            return paste_into_line();
+        }
         if handle_ctrl(scancode) {
             return true;
         }
