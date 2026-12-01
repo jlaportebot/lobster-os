@@ -14,6 +14,7 @@ use crate::display::fb::{device_info, get_info};
 use crate::display::graphics;
 use crate::display::image;
 use crate::fs::vfs;
+use crate::wm::compositor::{mark_dirty, DirtyRect};
 use crate::wm::wallpaper::gradient::row_color as gradient_row_color;
 pub use crate::wm::wallpaper::scale::FitMode;
 use crate::wm::wallpaper::scale::{
@@ -427,6 +428,11 @@ pub unsafe fn paint(fb: &crate::display::fb::FramebufferInfo, back_buf: *mut u32
 /// Uses [`device_info`] rather than [`get_info`] so that, when a window has
 /// installed itself as the render target, we still write to the screen
 /// and not to the window's off-screen buffer.
+///
+/// Also marks the full screen dirty so the compositor copies the freshly
+/// painted wallpaper from the cache into BACK_BUF on the next tick;
+/// otherwise `rotate_and_present` would copy the stale back buffer over
+/// the screen and erase the picture.
 pub fn paint_to_screen() {
     let fb = device_info();
     if fb.width == 0 || fb.virt_addr == 0 {
@@ -437,6 +443,14 @@ pub fn paint_to_screen() {
     unsafe {
         paint(&fb, fb.virt_addr as *mut u32);
     }
+    // Mark full screen dirty so the compositor re-copies the wallpaper
+    // from cache into BACK_BUF before presenting.
+    mark_dirty(DirtyRect {
+        x: 0,
+        y: 0,
+        w: fb.width,
+        h: fb.height,
+    });
 }
 
 /// Paint a single wallpaper row into a destination slice (for dirty-rect
