@@ -15,9 +15,28 @@ const DAYS_PER_WEEK: u64 = 7;
 const EPOCH_WEEKDAY: u64 = 4;
 const MS_PER_SEC: u64 = 1_000;
 
-const WEEKDAY_NAMES: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+const WEEKDAY_NAMES: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
 const MONTH_NAMES: [&str; 12] = [
-    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 /// UTC epoch seconds at the moment `BOOT_UPTIME_MS` was sampled (0 = unknown).
@@ -154,7 +173,7 @@ mod tests {
         let dt = DateTime::from_epoch_secs(0);
         assert_eq!((dt.year, dt.month, dt.day), (1970, 1, 1));
         assert_eq!((dt.hour, dt.minute, dt.second), (0, 0, 0));
-        assert_eq!(dt.weekday_name(), "Thu");
+        assert_eq!(dt.weekday_name(), "Thursday");
     }
 
     #[test]
@@ -163,8 +182,8 @@ mod tests {
         let dt = DateTime::from_epoch_secs(1_794_281_629);
         assert_eq!((dt.year, dt.month, dt.day), (2026, 11, 10));
         assert_eq!((dt.hour, dt.minute, dt.second), (3, 33, 49));
-        assert_eq!(dt.weekday_name(), "Tue");
-        assert_eq!(dt.month_name(), "Nov");
+        assert_eq!(dt.weekday_name(), "Tuesday");
+        assert_eq!(dt.month_name(), "November");
     }
 
     #[test]
@@ -203,6 +222,6 @@ mod tests {
         // 03:33:49 UTC minus five hours is 22:33:49 the previous day.
         assert_eq!((local.year, local.month, local.day), (2026, 11, 9));
         assert_eq!((local.hour, local.minute), (22, 33));
-        assert_eq!(local.weekday_name(), "Mon");
+        assert_eq!(local.weekday_name(), "Monday");
     }
 }
