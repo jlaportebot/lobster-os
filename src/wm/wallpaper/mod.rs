@@ -10,7 +10,7 @@
 
 use crate::apps::settings::store;
 use crate::arch::ArchTimer;
-use crate::display::fb::{device_info, get_info};
+use crate::display::fb::device_info;
 use crate::display::graphics;
 use crate::display::image;
 use crate::fs::vfs;
@@ -188,7 +188,7 @@ impl core::fmt::Display for WallpaperError {
 /// [`WallpaperError::NoDisplay`] when there is no framebuffer.
 pub fn set_picture(path: &str, mode: FitMode) -> Result<(), WallpaperError> {
     let start = ArchTimer::uptime_ms();
-    let fb = get_info();
+    let fb = device_info();
     if fb.width == 0 || fb.height == 0 || fb.virt_addr == 0 {
         return Err(WallpaperError::NoDisplay);
     }
@@ -460,7 +460,7 @@ pub fn paint_row(_fb: &crate::display::fb::FramebufferInfo, y: u32, dst: &mut [u
 ///
 /// Uses `blit_stored` per row instead of per-pixel `draw_pixel`.
 pub fn erase_region(x: u32, y: u32, w: u32, h: u32) {
-    let fb = get_info();
+    let fb = device_info();
     if fb.width == 0 || fb.height == 0 {
         return;
     }
