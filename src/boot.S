@@ -426,7 +426,7 @@ exception_vector_table:
     mrs     x0, SPSR_EL1
     mrs     x1, ELR_EL1
     // Persist ELR/SPSR in the frame (TrapFrame.elr @256, .spsr @264):
-    // handlers may unmask IRQs (console writer does DAIFClr), and a
+    // a handler that unmasks IRQs would let a
     // nested EL1 exception overwrites the live ELR_EL1/SPSR_EL1 —
     // RESTORE_CONTEXT must not depend on them surviving. (C7: this
     // also makes signal delivery's TrapFrame.elr/spsr writes real.)
