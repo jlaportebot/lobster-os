@@ -904,6 +904,48 @@ fn run_builtin(
     code
 }
 
+/// `clock [tab <name>|start|stop|reset|timer <secs>|status]`: drive the Clock app from serial.
+#[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+fn cmd_clock(args: [&str; MAX_ARGS], argc: usize) {
+    use crate::apps::clock;
+    if argc == 1 {
+        clock::open_window();
+        crate::println!("{}", clock::status_line());
+        return;
+    }
+    match args[1] {
+        "tab" if argc >= 3 => clock_select_tab(args[2]),
+        "start" => clock::stopwatch_start(),
+        "stop" => clock::stopwatch_stop(),
+        "reset" => clock::stopwatch_reset(),
+        "timer" if argc >= 3 => clock_start_timer(args[2]),
+        "status" => crate::println!("{}", clock::status_line()),
+        _ => {}
+    }
+}
+
+/// `clock tab <name>`: unknown names leave the current tab in place.
+#[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+fn clock_select_tab(name: &str) {
+    use crate::apps::clock::{set_tab, Tab};
+    match name {
+        "clock" => set_tab(Tab::Clock),
+        "stopwatch" => set_tab(Tab::Stopwatch),
+        "timer" => set_tab(Tab::Timer),
+        _ => {}
+    }
+}
+
+/// `clock timer <secs>`: show the Timer tab and start a countdown if `secs` parses.
+#[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+fn clock_start_timer(secs: &str) {
+    use crate::apps::clock::{set_tab, timer_set, Tab};
+    set_tab(Tab::Timer);
+    if let Ok(secs) = secs.parse::<u64>() {
+        timer_set(secs);
+    }
+}
+
 /// Builtin dispatch with the stage's output sink applied.
 fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     match cmd {
@@ -1528,37 +1570,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         }
         "clock" => {
             #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
-            {
-                match argc {
-                    1 => {
-                        crate::apps::clock::open_window();
-                        crate::println!("{}", crate::apps::clock::status_line());
-                    }
-                    _ => match args[1] {
-                        "tab" if argc >= 3 => match args[2] {
-                            "clock" => crate::apps::clock::set_tab(crate::apps::clock::Tab::Clock),
-                            "stopwatch" => {
-                                crate::apps::clock::set_tab(crate::apps::clock::Tab::Stopwatch)
-                            }
-                            "timer" => crate::apps::clock::set_tab(crate::apps::clock::Tab::Timer),
-                            _ => {}
-                        },
-                        "start" => crate::apps::clock::stopwatch_start(),
-                        "stop" => crate::apps::clock::stopwatch_stop(),
-                        "reset" => crate::apps::clock::stopwatch_reset(),
-                        "timer" if argc >= 3 => {
-                            crate::apps::clock::set_tab(crate::apps::clock::Tab::Timer);
-                            if let Ok(secs) = args[2].parse::<u64>() {
-                                crate::apps::clock::timer_set(secs);
-                            }
-                        }
-                        "status" => {
-                            crate::println!("{}", crate::apps::clock::status_line());
-                        }
-                        _ => {}
-                    },
-                }
-            }
+            cmd_clock(args, argc);
             0
         }
         "notes" => {
