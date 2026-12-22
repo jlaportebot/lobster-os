@@ -76,8 +76,6 @@ pub(crate) mod test_support;
 // AArch64-specific modules
 #[cfg(target_arch = "aarch64")]
 pub mod apps;
-#[cfg(target_arch = "aarch64")]
-pub mod cgroups;
 pub mod clipboard;
 #[cfg(target_arch = "aarch64")]
 pub mod display;
@@ -87,8 +85,6 @@ pub mod drivers;
 pub mod dtb;
 #[cfg(target_arch = "aarch64")]
 pub mod fs;
-#[cfg(target_arch = "aarch64")]
-pub mod namespaces;
 #[cfg(target_arch = "aarch64")]
 pub mod pkg;
 #[cfg(target_arch = "aarch64")]
