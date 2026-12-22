@@ -59,9 +59,6 @@ use lobster_os::kernel_main;
 #[cfg(target_arch = "aarch64")]
 global_asm!(include_str!("boot.S"));
 
-#[cfg(all(target_arch = "x86_64", not(test)))]
-global_asm!(include_str!("boot_x86_64.S"));
-
 // Linker symbols for kernel boundaries
 extern "C" {
     static __kernel_end: u64;
@@ -75,16 +72,6 @@ extern "C" {
 #[no_mangle]
 pub extern "C" fn _start(dtb_ptr: *const u8) -> ! {
     kernel_main(dtb_ptr)
-}
-
-/// Panic handler for x86_64 test builds
-#[cfg(all(target_arch = "x86_64", test))]
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
-    // In test mode, we can't really halt
-    loop {
-        core::hint::spin_loop();
-    }
 }
 
 /// Kernel initialization — called from boot.S with x0 = DTB pointer
