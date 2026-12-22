@@ -16,10 +16,6 @@ pub mod gpu;
 #[cfg(target_arch = "aarch64")]
 pub mod mailbox;
 #[cfg(target_arch = "aarch64")]
-pub mod nvme;
-#[cfg(target_arch = "aarch64")]
-pub mod pcie;
-#[cfg(target_arch = "aarch64")]
 pub mod power;
 #[cfg(target_arch = "aarch64")]
 pub mod power_mgmt;
