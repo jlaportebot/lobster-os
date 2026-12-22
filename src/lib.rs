@@ -65,7 +65,6 @@ pub mod net;
 pub mod panic_handler;
 #[cfg(target_arch = "aarch64")]
 pub mod panic_recovery;
-pub mod qemu_test;
 pub mod security;
 pub mod sync;
 pub mod syslog;
@@ -304,8 +303,6 @@ pub mod usb {
         }
     }
     pub mod xhci {}
-    pub mod hub {}
-    pub mod mass {}
 }
 
 #[cfg(target_arch = "x86_64")]
