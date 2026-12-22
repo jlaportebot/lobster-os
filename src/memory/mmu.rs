@@ -167,6 +167,16 @@ unsafe fn map_range(
     }
 }
 
+/// QEMU raspi5b VideoCore RAM (holds the framebuffer; outside the RAM the device tree reports).
+#[cfg(feature = "qemu_raspi5b")]
+pub(crate) const VC_RAM_PHYS: u64 = 0x3C00_0000;
+/// Size of the QEMU raspi5b VideoCore RAM window.
+#[cfg(feature = "qemu_raspi5b")]
+pub(crate) const VC_RAM_SIZE: u64 = 0x0400_0000;
+/// Kernel VA of the Device-memory mapping of [`VC_RAM_PHYS`].
+#[cfg(feature = "qemu_raspi5b")]
+pub(crate) const VC_RAM_VA: u64 = DEVICE_MAP_START + 0x300_0000;
+
 /// Map a range using 2MB block entries at L2
 unsafe fn map_range_blocks(
     root: *mut [u64; PT_ENTRIES],
@@ -442,28 +452,23 @@ pub unsafe fn init(kernel_phys_start: u64, kernel_size: u64, ram_size: u64) {
         );
     }
 
-    // Map GPU bus memory (VC RAM) for QEMU framebuffer display
-    // QEMU gpu_bus_mr has RAM aliased at 0x0, 0x40000000, 0x80000000, 0xC0000000 (each 4GB)
-    // vcram_base = 0xFC000000 (GPU bus), framebuffer at 0xFC100000
-    // This falls in the 4th alias (0xC0000000..0xFFFFFFFF) -> physical 0x3C000000..0x40000000
-    // Map the 4th alias region (0xC0000000..0x1_0000_0000 GPU bus) as DEVICE (uncached)
-    // so CPU writes are immediately visible to QEMU display.
+    // QEMU raspi5b: the framebuffer lives in VC RAM, which QEMU's display scans out. Device memory, so CPU
+    // writes reach RAM at once. Mapped at its real physical address: the 0xC000_0000 "GPU bus" window used
+    // before is QEMU's DMA-remap alias of low RAM, which real RAM overrides on 4 GiB+ machines.
     #[cfg(feature = "qemu_raspi5b")]
     {
-        const GPU_BUS_4TH_ALIAS: u64 = 0xC000_0000; // 4th RAM alias in GPU bus MR
-        const GPU_BUS_4TH_ALIAS_SIZE: u64 = 0x4000_0000; // 1GB (covers 0xC0000000..0xFFFFFFFF)
         map_range_blocks(
             ttbr1_root,
-            DEVICE_MAP_START + 0x300_0000, // VA: 0xFFFF_C000_3000_0000
-            GPU_BUS_4TH_ALIAS,             // PA: GPU bus 4th alias (0xC000_0000)
-            GPU_BUS_4TH_ALIAS_SIZE,
+            VC_RAM_VA,
+            VC_RAM_PHYS,
+            VC_RAM_SIZE,
             PTE_DEVICE_BLOCK,
         );
         println!(
-            "[mmu] GPU bus 4th alias mapped: {:#x} -> GPU bus {:#x} ({} MB)",
-            DEVICE_MAP_START + 0x300_0000,
-            GPU_BUS_4TH_ALIAS,
-            GPU_BUS_4TH_ALIAS_SIZE / 1024 / 1024
+            "[mmu] VC RAM mapped: {:#x} -> {:#x} ({} MB)",
+            VC_RAM_VA,
+            VC_RAM_PHYS,
+            VC_RAM_SIZE / 1024 / 1024
         );
     }
 
