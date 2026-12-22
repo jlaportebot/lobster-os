@@ -175,26 +175,28 @@ mod tests {
 
     #[test]
     fn clipboard_truncates_on_char_boundary() {
-        // Exactly MAX_CLIPBOARD_BYTES is kept in full.
-        let mut exact = alloc::string::String::new();
-        for _ in 0..MAX_CLIPBOARD_BYTES {
-            exact.push('a');
-        }
-        set_text(&exact);
-        assert_eq!(text().as_deref(), Some(exact.as_str()));
+        with_clipboard(|| {
+            // Exactly MAX_CLIPBOARD_BYTES is kept in full.
+            let mut exact = alloc::string::String::new();
+            for _ in 0..MAX_CLIPBOARD_BYTES {
+                exact.push('a');
+            }
+            set_text(&exact);
+            assert_eq!(text().as_deref(), Some(exact.as_str()));
 
-        // One 4-byte emoji past the cap: the emoji is dropped on the char
-        // boundary, all 'a's are kept.
-        let mut long = alloc::string::String::new();
-        for _ in 0..MAX_CLIPBOARD_BYTES {
-            long.push('a');
-        }
-        long.push('🦞');
-        set_text(&long);
-        let got = text().unwrap();
-        assert_eq!(got.len(), MAX_CLIPBOARD_BYTES);
-        assert!(!got.contains('🦞'));
-        assert!(got.chars().all(|c| c == 'a'));
+            // One 4-byte emoji past the cap: the emoji is dropped on the char
+            // boundary, all 'a's are kept.
+            let mut long = alloc::string::String::new();
+            for _ in 0..MAX_CLIPBOARD_BYTES {
+                long.push('a');
+            }
+            long.push('🦞');
+            set_text(&long);
+            let got = text().unwrap();
+            assert_eq!(got.len(), MAX_CLIPBOARD_BYTES);
+            assert!(!got.contains('🦞'));
+            assert!(got.chars().all(|c| c == 'a'));
+        });
     }
 
     #[test]
