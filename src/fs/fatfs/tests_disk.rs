@@ -14,6 +14,7 @@ use std::process::Command;
 pub(super) const BLOCK: usize = 512;
 /// Chunk size used to keep temporary image files sparse.
 const SPARSE_CHUNK: usize = 4096;
+static ZEROS: [u8; SPARSE_CHUNK] = [0; SPARSE_CHUNK];
 
 /// RAM disk that can lose power, fail one write or barrier, or fail reads.
 pub(super) struct TestDisk {
@@ -239,7 +240,9 @@ fn write_sparse(path: &std::path::Path, image: &[u8]) {
     let mut file = std::fs::File::create(path).expect("create test image");
     file.set_len(image.len() as u64).expect("size test image");
     for (i, chunk) in image.chunks(SPARSE_CHUNK).enumerate() {
-        if chunk.iter().any(|b| *b != 0) {
+        // A slice comparison is a memcmp; a byte loop takes a second per image
+        // in an unoptimised test build.
+        if *chunk != ZEROS[..chunk.len()] {
             file.seek(SeekFrom::Start((i * SPARSE_CHUNK) as u64))
                 .expect("seek");
             file.write_all(chunk).expect("write test image");
