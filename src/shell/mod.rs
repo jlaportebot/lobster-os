@@ -961,6 +961,10 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             cmd_clear(out);
             0
         }
+        "cursor" => {
+            cmd_cursor(out);
+            0
+        }
         "uptime" => {
             cmd_uptime(out);
             0
@@ -1823,6 +1827,7 @@ fn cmd_help(out: &ShellOut) {
     out.puts("-------------------------------\r\n");
     out.puts("  help / ?        Show this help message\r\n");
     out.puts("  clear           Clear the screen\r\n");
+    out.puts("  cursor          Show cursor shape, hotspot and position\r\n");
     out.puts("  uptime          Show system uptime\r\n");
     out.puts("  mem / memory    Show memory usage\r\n");
     out.puts("  ps / procs      List running processes\r\n");
@@ -1923,6 +1928,23 @@ fn cmd_dmesg(out: &ShellOut) {
 fn cmd_clear(out: &ShellOut) {
     // ANSI escape: clear screen + cursor home
     out.puts("\x1B[2J\x1B[H");
+}
+
+/// Guest diagnostic: report the current software-cursor shape, hotspot and
+/// pointer position. Format:
+///   cursor: shape=<arrow|ibeam|hand|busy|resize_ew|resize_ns|resize_nwse|resize_nesw> hotspot=<x>,<y> pos=<x>,<y>
+fn cmd_cursor(out: &ShellOut) {
+    let shape = crate::wm::compositor::cursor_shape();
+    let (hx, hy) = crate::wm::compositor::cursor_hotspot();
+    let (px, py) = crate::wm::input::cursor_pos();
+    out.puts(&alloc::format!(
+        "cursor: shape={} hotspot={},{}, pos={},{}\r\n",
+        shape.as_str(),
+        hx,
+        hy,
+        px,
+        py
+    ));
 }
 
 fn cmd_uptime(out: &ShellOut) {
@@ -5224,14 +5246,14 @@ fn cmd_which(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
     // All commands are built-in shell commands
     let builtin = [
-        "help", "clear", "uptime", "frames", "aspace", "mem", "ps", "kill", "echo", "version",
-        "cpu", "timer", "gpio", "login", "su", "sudo", "passwd", "useradd", "userdel", "groupadd",
-        "groupdel", "id", "whoami", "hexdump", "yield", "test", "set", "export", "unset", "env",
-        "printenv", "history", "cat", "ls", "cd", "home", "pwd", "mkdir", "rm", "mv", "chmod",
-        "chown", "touch", "cp", "head", "tail", "wc", "du", "df", "free", "which", "uname", "date",
-        "find", "run", "svc", "runlevel", "reboot", "halt", "cc", "curl", "wget", "pkg", "gh",
-        "vi", "edit", "ed", "nano", "grep", "sort", "cut", "tr", "uniq", "seq", "yes", "tee",
-        "stat", "file", "ln", "basename", "dirname", "sleep", "man", "who", "userlist",
+        "help", "clear", "cursor", "uptime", "frames", "aspace", "mem", "ps", "kill", "echo",
+        "version", "cpu", "timer", "gpio", "login", "su", "sudo", "passwd", "useradd", "userdel",
+        "groupadd", "groupdel", "id", "whoami", "hexdump", "yield", "test", "set", "export",
+        "unset", "env", "printenv", "history", "cat", "ls", "cd", "home", "pwd", "mkdir", "rm",
+        "mv", "chmod", "chown", "touch", "cp", "head", "tail", "wc", "du", "df", "free", "which",
+        "uname", "date", "find", "run", "svc", "runlevel", "reboot", "halt", "cc", "curl", "wget",
+        "pkg", "gh", "vi", "edit", "ed", "nano", "grep", "sort", "cut", "tr", "uniq", "seq", "yes",
+        "tee", "stat", "file", "ln", "basename", "dirname", "sleep", "man", "who", "userlist",
     ];
     if builtin.contains(&args[1]) {
         crate::println!("{}: shell built-in command", args[1]);
