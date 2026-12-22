@@ -362,6 +362,7 @@ mod tests {
 
     #[test]
     fn capture_records_nothing_until_enabled() {
+        let _guard = crate::test_support::serial_guard();
         CAPTURE_READY.store(false, core::sync::atomic::Ordering::Relaxed);
         let before = klog_len();
         capture("early line\n");
@@ -479,13 +480,24 @@ mod tests {
         assert_eq!(lines(&log), ["<6>2 b"]);
     }
 
+    const CAPTURE_ATTEMPTS: u32 = 10_000;
+
     #[test]
     fn global_capture_is_visible_through_dump() {
         let _guard = crate::test_support::serial_guard();
+        enable_capture();
         klog_clear();
-        capture("[test] hello world\n");
+        // `capture` drops text while another test's console output holds the
+        // ring, so try again until it gets through.
         let mut dumped = alloc::string::String::new();
-        klog_dump_with(|line| dumped.push_str(line));
+        for _ in 0..CAPTURE_ATTEMPTS {
+            capture("[test] hello world\n");
+            klog_dump_with(|line| dumped.push_str(line));
+            if dumped.contains("[test] hello world\n") {
+                break;
+            }
+            std::thread::yield_now();
+        }
         assert!(dumped.contains("[test] hello world\n"), "{dumped:?}");
         klog_clear();
     }
