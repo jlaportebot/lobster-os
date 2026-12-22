@@ -51,6 +51,10 @@ impl BlockDevice for RamDisk {
         Ok(())
     }
 
+    fn flush(&self) -> Result<(), BlockError> {
+        Ok(())
+    }
+
     fn block_size(&self) -> usize {
         SECTOR
     }

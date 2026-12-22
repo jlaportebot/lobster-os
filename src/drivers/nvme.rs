@@ -177,7 +177,7 @@ const ADMIN_ABORT: u8 = 0x08;
 // NVM opcodes
 const NVM_WRITE: u8 = 0x01;
 const NVM_READ: u8 = 0x02;
-const NVM_FLUSH: u8 = 0x09;
+const NVM_FLUSH: u8 = 0x00;
 
 // ═══════════════════════════════════════════════════════════════════
 // NVMe Identify Structures
@@ -911,6 +911,9 @@ unsafe fn create_io_sq(qid: u16, cqid: u16) -> bool {
 // NVMe I/O Commands
 // ═══════════════════════════════════════════════════════════════════
 
+/// Completion status reported for a command the controller never answered.
+const CQE_TIMED_OUT: u16 = 0xFFFE;
+
 /// Submit an I/O command and wait for completion
 unsafe fn io_submit_wait(cmd: &mut NvmeCmd) -> NvmeCqe {
     cmd.cid = next_cid();
@@ -940,7 +943,11 @@ unsafe fn io_submit_wait(cmd: &mut NvmeCmd) -> NvmeCqe {
         timeout -= 1;
         if timeout == 0 {
             println!("[nvme] I/O command timeout!");
-            return NvmeCqe::default();
+            // An all-zero entry would read as success.
+            return NvmeCqe {
+                status_p: CQE_TIMED_OUT,
+                ..NvmeCqe::default()
+            };
         }
     }
 
@@ -1836,8 +1843,11 @@ impl crate::fs::block_dev::BlockDevice for NvmeBlockDevice {
     }
 
     fn flush(&self) -> Result<(), crate::fs::block_dev::BlockError> {
-        // NVMe flush command would go here
-        Ok(())
+        if flush() {
+            Ok(())
+        } else {
+            Err(crate::fs::block_dev::BlockError::WriteError)
+        }
     }
 }
 

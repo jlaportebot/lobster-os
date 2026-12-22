@@ -1183,6 +1183,39 @@ pub unsafe fn write_blocks(start_block: u64, buf: &[u8], count: usize) -> Result
     Ok(())
 }
 
+/// R1 card status: ready to accept data.
+const R1_READY_FOR_DATA: u32 = 1 << 8;
+/// R1 card status: position and width of the current state field.
+const R1_STATE_SHIFT: u32 = 9;
+const R1_STATE_MASK: u32 = 0xF;
+/// R1 card status: the transfer state, in which programming is complete.
+const R1_STATE_TRANSFER: u32 = 4;
+/// R1 card status bits that report a failed or rejected operation.
+const R1_ERRORS: u32 = 0xFDF9_0000;
+/// Status polls, 1 ms apart, before the card counts as hung. The SD
+/// specification limits one write to 500 ms.
+const CARD_READY_POLLS: u32 = 1000;
+
+/// Wait until the card has programmed everything it accepted, and report any
+/// error it recorded while doing so.
+unsafe fn wait_card_ready() -> Result<(), EmmcError> {
+    if !EMMC.initialized {
+        return Err(EmmcError::CardNotReady);
+    }
+    for _ in 0..CARD_READY_POLLS {
+        let status = send_command(CMD13_SEND_STATUS, EMMC.rca << 16)?[0];
+        if status & R1_ERRORS != 0 {
+            return Err(EmmcError::DataError);
+        }
+        let state = (status >> R1_STATE_SHIFT) & R1_STATE_MASK;
+        if status & R1_READY_FOR_DATA != 0 && state == R1_STATE_TRANSFER {
+            return Ok(());
+        }
+        delay_ms(1);
+    }
+    Err(EmmcError::Timeout)
+}
+
 // ─── GPIO/Pinmux Configuration ──────────────────────────────────────
 
 /// Configure GPIO pins for eMMC2 on Pi 5
@@ -1283,8 +1316,11 @@ impl BlockDevice for EmmcBlockDevice {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        // eMMC has no write-back cache in our driver; no-op
-        Ok(())
+        // The card's optional write cache is never enabled by this driver, so
+        // written data is durable once the card has finished programming.
+        // SAFETY: same single-threaded access to the controller as the block
+        // transfers above.
+        unsafe { wait_card_ready().map_err(|e| e.into()) }
     }
 }
 
