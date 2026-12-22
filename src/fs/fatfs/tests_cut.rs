@@ -45,21 +45,30 @@ fn base_tree(v: &mut FatVolume<'_>) -> Result<(), FatError> {
     Ok(())
 }
 
-fn cases() -> Vec<Case> {
-    let case = |name, run, may_duplicate| Case {
+/// An operation run on `base_tree`.
+fn case(name: &'static str, run: Step, may_duplicate: bool) -> Case {
+    Case {
         name,
         setup: base_tree,
         run,
         may_duplicate,
         may_orphan: false,
-    };
-    let spanning = |name, setup, run| Case {
+    }
+}
+
+/// An operation on a name too long for its slots to share a block.
+fn spanning(name: &'static str, setup: Step, run: Step) -> Case {
+    Case {
         name,
         setup,
         run,
         may_duplicate: false,
         may_orphan: true,
-    };
+    }
+}
+
+/// Create, overwrite, delete, rename, directories.
+fn basic_cases() -> Vec<Case> {
     vec![
         case(
             "create",
@@ -95,6 +104,12 @@ fn cases() -> Vec<Case> {
             |v| v.create_dir("/full/grown dir"),
             false,
         ),
+    ]
+}
+
+/// Append, truncate and the other kinds of rename.
+fn rewrite_cases() -> Vec<Case> {
+    vec![
         case(
             "append",
             |v| v.append_file("/save.txt", &content(b'A', 1000)),
@@ -126,13 +141,17 @@ fn cases() -> Vec<Case> {
             |v| v.rename("/full/F00", "/full/a longer name"),
             true,
         ),
-        spanning("create 255-char name", base_tree, |v| {
-            v.write_file(&long_path(), b"x")
-        }),
-        spanning("delete 255-char name", long_tree, |v| {
-            v.remove(&long_path())
-        }),
     ]
+}
+
+fn cases() -> Vec<Case> {
+    let mut all = basic_cases();
+    all.extend(rewrite_cases());
+    let create: Step = |v| v.write_file(&long_path(), b"x");
+    let delete: Step = |v| v.remove(&long_path());
+    all.push(spanning("create 255-char name", base_tree, create));
+    all.push(spanning("delete 255-char name", long_tree, delete));
+    all
 }
 
 fn long_path() -> alloc::string::String {

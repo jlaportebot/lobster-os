@@ -1,7 +1,8 @@
 //! Volume behaviour tests.
 
 use super::dir::{parse_entry, DIR_ENTRY_SIZE};
-use super::{FatError, FatVolume};
+use super::tests_disk::{assert_clean, cluster_offset, TestDisk};
+use super::{FatError, FatTimestamp, FatVolume};
 use crate::fs::block_dev::BlockDevice;
 use crate::fs::block_dev::BlockError;
 use crate::fs::fatfs::tests_support::formatted_image;
@@ -317,4 +318,133 @@ fn large_file_in_renamed_dir_survives_remount() {
         .read_file("/newdir/deep/er/path/bottom file.dat")
         .expect("read back");
     assert_eq!(back, data);
+}
+
+/// Offset of the short entry called `short` in the root's first cluster.
+fn root_slot(disk: &TestDisk, short: &[u8; 11]) -> usize {
+    let image = disk.image();
+    let root = cluster_offset(&image, 2);
+    (root..root + 512)
+        .step_by(DIR_ENTRY_SIZE)
+        .find(|&at| image[at..].starts_with(short))
+        .expect("short entry in the root")
+}
+
+#[test]
+fn rename_keeps_attributes_and_times() {
+    for replace in [false, true] {
+        let disk = TestDisk::formatted();
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        vol.set_now(FatTimestamp {
+            year: 2020,
+            month: 2,
+            day: 3,
+            hour: 4,
+            minute: 5,
+            second: 6,
+        });
+        vol.write_file("/OLD", b"old").unwrap();
+        if replace {
+            vol.write_file("/NEW", b"target").unwrap();
+        }
+        vol.flush().unwrap();
+        // Read-only and hidden.
+        disk.patch(root_slot(&disk, b"OLD        ") + 11, &[0x23]);
+        let before = disk.image()[root_slot(&disk, b"OLD        ")..][..32].to_vec();
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        vol.set_now(FatTimestamp::default());
+        if replace {
+            vol.rename_replace("/OLD", "/NEW").unwrap();
+        } else {
+            vol.rename("/OLD", "/NEW").unwrap();
+        }
+        vol.flush().unwrap();
+        let after = disk.image()[root_slot(&disk, b"NEW        ")..][..32].to_vec();
+        assert_eq!(after[11], before[11], "attributes, replace={replace}");
+        assert_eq!(&after[13..], &before[13..], "replace={replace}");
+        assert_eq!(vol.read_file("/NEW"), Ok(b"old".to_vec()));
+        assert_eq!(vol.stat("/OLD"), Err(FatError::NotFound));
+        assert_clean(&disk, "rename-times");
+    }
+}
+
+#[test]
+fn append_and_truncate_change_only_the_length_asked_for() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    assert_eq!(vol.append_file("/f", b"x"), Err(FatError::NotFound));
+    vol.write_file("/f", &[1; 700]).unwrap();
+    vol.append_file("/f", &[2; 700]).unwrap();
+    let mut expected = [[1u8; 700], [2u8; 700]].concat();
+    assert_eq!(vol.read_file("/f"), Ok(expected.clone()));
+    vol.truncate_file("/f", 900).unwrap();
+    expected.truncate(900);
+    assert_eq!(vol.read_file("/f"), Ok(expected.clone()));
+    vol.truncate_file("/f", 1200).unwrap();
+    expected.resize(1200, 0);
+    assert_eq!(vol.read_file("/f"), Ok(expected));
+    vol.truncate_file("/f", 0).unwrap();
+    assert_eq!(vol.read_file("/f"), Ok(Vec::new()));
+    vol.flush().unwrap();
+    assert_clean(&disk, "append-truncate");
+}
+
+#[test]
+fn rename_replace_refuses_directories() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.create_dir("/d").unwrap();
+    vol.write_file("/f", b"x").unwrap();
+    assert_eq!(vol.rename_replace("/f", "/d"), Err(FatError::IsADirectory));
+    assert_eq!(vol.rename_replace("/d", "/f"), Err(FatError::NotADirectory));
+    assert_eq!(vol.rename("/f", "/d"), Err(FatError::AlreadyExists));
+    assert_eq!(vol.rename("/d", "/d/inside"), Err(FatError::InvalidName));
+    assert_eq!(vol.rename_replace("/f", "/f"), Ok(()));
+    assert_eq!(vol.read_file("/f"), Ok(b"x".to_vec()));
+}
+
+#[test]
+fn operations_after_a_failed_flush_are_written_by_the_retry() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/a", &[1; 2000]).unwrap();
+    vol.flush().unwrap();
+    vol.remove("/a").unwrap();
+    disk.cut_after.set(disk.writes.get() + 1);
+    assert_eq!(vol.flush(), Err(FatError::Io));
+    disk.heal();
+    vol.write_file("/b", &[2; 2000]).unwrap();
+    vol.flush().unwrap();
+    let mut again = FatVolume::mount(&disk, 0).unwrap();
+    assert_eq!(again.read_file("/b"), Ok(vec![2; 2000]));
+    assert_eq!(again.stat("/a"), Err(FatError::NotFound));
+    assert_clean(&disk, "after-failed-flush");
+}
+
+#[test]
+fn hostile_bpb_numbers_are_rejected() {
+    for (offset, bytes) in [
+        (16, &[255u8][..]),
+        (32, &[0xFF; 4][..]),
+        (36, &[0xFF; 4][..]),
+        (14, &[0xFF; 2][..]),
+        (40, &[0x8F, 0][..]),
+    ] {
+        let disk = TestDisk::formatted();
+        disk.patch(offset, bytes);
+        assert!(FatVolume::mount(&disk, 0).is_err(), "BPB offset {offset}");
+    }
+    let disk = TestDisk::formatted();
+    assert!(FatVolume::mount(&disk, u64::MAX).is_err());
+}
+
+#[test]
+fn fsinfo_without_its_signatures_is_left_alone() {
+    let disk = TestDisk::formatted();
+    disk.patch(512, b"????");
+    let before = disk.image()[512..1024].to_vec();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/a", b"x").unwrap();
+    vol.flush().unwrap();
+    assert_eq!(&disk.image()[512..1024], &before[..]);
 }
