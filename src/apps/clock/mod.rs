@@ -356,29 +356,32 @@ pub fn render_clock_window(fb: &FramebufferInfo) {
     );
     hit_region::set_handler(win_id, on_hit);
     let c = get();
-    // Advance running timers once per render pass.
-    if c.timer_running && ArchTimer::uptime_ms() >= c.timer_end {
-        drop(c);
-        finish_timer();
-    }
-    let c = get();
     match c.tab {
         Tab::Clock => render_face_tab(&target, win_id, cx, cy, cw, ch),
         Tab::Stopwatch => render_stopwatch_tab(&target, win_id, cx, cy, cw, ch),
         Tab::Timer => render_timer_tab(&target, win_id, cx, cy, cw, ch),
     }
     render_tab_bar(&target, win_id, cx, cy, cw, ch, c.tab);
-    // Keep repainting while a timer or stopwatch runs so timer completion is
-    // detected and the stopwatch display advances (heartbeat cadence).
+    // Keep repainting while a timer or stopwatch runs so the readout advances
+    // (heartbeat cadence).
     if c.timer_running || c.stopwatch_running {
         crate::wm::dirty::mark();
     }
     drop(c);
 }
 
-/// Finish a timer that just reached zero: post the notification once.
-fn finish_timer() {
+/// Finish the timer once it is due. Called every WM tick, so it does not
+/// matter whether the Clock window is open, minimised or closed.
+pub fn tick() {
+    expire_timer(ArchTimer::uptime_ms());
+}
+
+/// Post the notification, once, if the running timer has reached zero.
+fn expire_timer(now_ms: u64) {
     let c = get();
+    if !c.timer_running || now_ms < c.timer_end {
+        return;
+    }
     c.timer_running = false;
     c.timer_ms = 0;
     c.timer_done = true;
@@ -961,22 +964,20 @@ mod tests {
     }
 
     #[test]
-    fn timer_counts_down_and_finishes_once() {
+    fn a_due_timer_finishes_without_a_window_and_only_once() {
+        let _guard = crate::test_support::serial_guard();
         timer_reset();
         timer_set(1);
-        {
-            let c = get();
-            assert!(c.timer_running);
-            assert!(!c.timer_done);
-        }
-        finish_timer();
-        let c = get();
-        assert!(!c.timer_running);
-        assert!(c.timer_done);
-        assert_eq!(c.timer_ms, 0);
-        // Finishing again is idempotent: the notification posts once.
-        finish_timer();
+        let end = get().timer_end;
+        let posted = notifications::total_posted();
+        expire_timer(end - 1);
+        assert!(get().timer_running);
+        expire_timer(end);
+        expire_timer(end + 1);
         assert!(get().timer_done);
+        assert!(!get().timer_running);
+        assert_eq!(get().timer_ms, 0);
+        assert_eq!(notifications::total_posted(), posted + 1);
     }
 
     #[test]

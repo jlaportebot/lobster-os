@@ -190,6 +190,7 @@ fn tick_scene(user_only: bool) {
     render_apps(content_dirty);
     if !user_only {
         window_frame::tick_animations();
+        crate::apps::clock::tick();
         notifications::tick();
         desktop_icons::tick();
     }
@@ -239,6 +240,7 @@ fn tick_hardware() {
         panel::draw(&fb);
     }
     window_frame::tick_animations();
+    crate::apps::clock::tick();
     notifications::tick();
     start_menu::draw(&fb);
     tray_popups::draw(&fb);
