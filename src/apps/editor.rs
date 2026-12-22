@@ -677,11 +677,9 @@ mod editor_stub {
                 }
             }
         }
+        /// The line the cursor is on.
         pub fn current_line(&self) -> &str {
-            ""
-        }
-        pub fn get_text(&self) -> String {
-            String::new()
+            self.buffer.get(self.cursor_y).map_or("", String::as_str)
         }
     }
 
@@ -727,6 +725,17 @@ mod editor_stub {
             });
             assert_eq!(copied.as_deref(), Some("second line"));
             assert_eq!(after, before + 1);
+        }
+
+        #[test]
+        fn cut_puts_the_removed_line_on_the_clipboard() {
+            let mut doc = two_line_document();
+            let copied = crate::wm::clipboard::with_clipboard(|| {
+                doc.cut_current_line();
+                crate::wm::clipboard::text()
+            });
+            assert_eq!(copied.as_deref(), Some("second line"));
+            assert_eq!(doc.buffer, ["first line"]);
         }
 
         #[test]
