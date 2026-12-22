@@ -241,11 +241,38 @@ fn center_geometry(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> ScaleGeom 
     }
 }
 
-/// Average a block of source pixels (area-average downscale filter).
-///
-/// `fx0, fy0` is the top-left (fixed point 16.16) and `step_x, step_y` the
-/// per-destination-pixel step. The destination pixel at one step covers the
-/// source block `[fx0, fx0+step_x) x [fy0, fy0+step_y)`.
+/// Coverage-weighted pixel average. Colours count in proportion to their
+/// alpha, so transparent pixels contribute coverage but no colour.
+#[derive(Default)]
+struct Average {
+    weight: u64,
+    alpha: u64,
+    rgb: [u64; 3],
+}
+
+impl Average {
+    fn add(&mut self, px: u32, weight: u64) {
+        let alpha = u64::from(px >> 24) * weight;
+        self.weight += weight;
+        self.alpha += alpha;
+        for (sum, shift) in self.rgb.iter_mut().zip([16, 8, 0]) {
+            *sum += u64::from((px >> shift) & 0xFF) * alpha;
+        }
+    }
+
+    /// The straight-alpha `0xAARRGGBB` result.
+    fn pixel(&self) -> u32 {
+        if self.weight == 0 || self.alpha == 0 {
+            return 0;
+        }
+        let alpha = (self.alpha / self.weight) as u32;
+        let [r, g, b] = self.rgb.map(|sum| (sum / self.alpha) as u32);
+        (alpha << 24) | (r << 16) | (g << 8) | b
+    }
+}
+
+/// Area average of the source box starting at `(fx0, fy0)` (16.16), one
+/// destination step wide and high, and never less than one pixel.
 pub fn sample_block(
     src: &[u32],
     src_w: u32,
@@ -257,29 +284,16 @@ pub fn sample_block(
 ) -> u32 {
     let x0 = unfix(fx0).min(src_w.saturating_sub(1));
     let y0 = unfix(fy0).min(src_h.saturating_sub(1));
-    let x1 = unfix(fx0.saturating_add(step_x)).min(src_w);
-    let y1 = unfix(fy0.saturating_add(step_y)).min(src_h);
-    let mut r: u64 = 0;
-    let mut g: u64 = 0;
-    let mut b: u64 = 0;
-    let mut n: u64 = 0;
+    let x1 = unfix(fx0.saturating_add(step_x)).max(x0 + 1).min(src_w);
+    let y1 = unfix(fy0.saturating_add(step_y)).max(y0 + 1).min(src_h);
+    let mut average = Average::default();
     for yy in y0..y1 {
         let base = (yy * src_w) as usize;
         for xx in x0..x1 {
-            let px = src[base + xx as usize];
-            r += u64::from((px >> 16) & 0xFF);
-            g += u64::from((px >> 8) & 0xFF);
-            b += u64::from(px & 0xFF);
-            n += 1;
+            average.add(src[base + xx as usize], 1);
         }
     }
-    if n == 0 {
-        return 0xFF00_0000;
-    }
-    let rr = (r / n) as u32;
-    let gg = (g / n) as u32;
-    let bb = (b / n) as u32;
-    0xFF00_0000 | (rr << 16) | (gg << 8) | bb
+    average.pixel()
 }
 
 /// Bilinear sample of `src` at fixed-point 16.16 coordinate `(fx, fy)`.
@@ -288,28 +302,19 @@ pub fn sample_bilinear(src: &[u32], src_w: u32, src_h: u32, fx: u32, fy: u32) ->
     let y0 = unfix(fy).min(src_h.saturating_sub(1));
     let x1 = (x0 + 1).min(src_w - 1);
     let y1 = (y0 + 1).min(src_h - 1);
-    let dx = fx & FRAC_MASK;
-    let dy = fy & FRAC_MASK;
-    let inv_dx = FRAC - dx;
-    let inv_dy = FRAC - dy;
-
-    let p00 = src[(y0 * src_w + x0) as usize];
-    let p10 = src[(y0 * src_w + x1) as usize];
-    let p01 = src[(y1 * src_w + x0) as usize];
-    let p11 = src[(y1 * src_w + x1) as usize];
-
-    let mix = |c_shift: u32| -> u32 {
-        let c00 = (p00 >> c_shift) & 0xFF;
-        let c10 = (p10 >> c_shift) & 0xFF;
-        let c01 = (p01 >> c_shift) & 0xFF;
-        let c11 = (p11 >> c_shift) & 0xFF;
-        let top =
-            (u64::from(c00) * u64::from(inv_dx) + u64::from(c10) * u64::from(dx)) / u64::from(FRAC);
-        let bot =
-            (u64::from(c01) * u64::from(inv_dx) + u64::from(c11) * u64::from(dx)) / u64::from(FRAC);
-        ((top * u64::from(inv_dy) + bot * u64::from(dy)) / u64::from(FRAC)) as u32
-    };
-    0xFF00_0000 | (mix(16) << 16) | (mix(8) << 8) | mix(0)
+    let dx = u64::from(fx & FRAC_MASK);
+    let dy = u64::from(fy & FRAC_MASK);
+    let (inv_dx, inv_dy) = (u64::from(FRAC) - dx, u64::from(FRAC) - dy);
+    let mut average = Average::default();
+    for (x, y, weight) in [
+        (x0, y0, inv_dx * inv_dy),
+        (x1, y0, dx * inv_dy),
+        (x0, y1, inv_dx * dy),
+        (x1, y1, dx * dy),
+    ] {
+        average.add(src[(y * src_w + x) as usize], weight);
+    }
+    average.pixel()
 }
 
 /// Composite straight-alpha `src` (`0xAARRGGBB`) over opaque background
@@ -335,6 +340,28 @@ pub fn alpha_over(src: u32, bg: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sampling_keeps_alpha_and_ignores_transparent_colour() {
+        // Half transparent black, half opaque red: half-covered *red*.
+        let src = [0x0000_0000, 0xFFFF_0000];
+        assert_eq!(
+            sample_block(&src, 2, 1, 0, 0, fixed(2), fixed(1)),
+            0x7FFF_0000
+        );
+        assert_eq!(sample_bilinear(&src, 2, 1, FRAC / 2, 0), 0x7FFF_0000);
+        assert_eq!(sample_bilinear(&src, 2, 1, 0, 0) >> 24, 0);
+    }
+
+    #[test]
+    fn box_narrower_than_a_pixel_still_samples_one() {
+        // Downscaled vertically, upscaled horizontally (possible in Stretch).
+        let src = [0xFF11_2233, 0xFF11_2233];
+        assert_eq!(
+            sample_block(&src, 1, 2, 0, 0, FRAC / 2, fixed(2)),
+            0xFF11_2233
+        );
+    }
 
     #[test]
     fn source_position_advances_one_step_per_pixel() {
