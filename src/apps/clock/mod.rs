@@ -50,9 +50,9 @@ const DATE_PX: u32 = 16;
 /// Milliseconds per second / per centisecond.
 const MS_PER_SEC: u64 = 1_000;
 const CS_MS: u64 = 10;
-/// Seconds / centiseconds per minute.
 const SECS_PER_MIN: u64 = 60;
-const CS_PER_MIN: u64 = 600;
+/// Centiseconds per second.
+const CS_PER_SEC: u64 = 100;
 /// Milliseconds per minute.
 const MS_PER_MIN: u64 = 60_000;
 /// Sine-table entries (one per 6 degrees).
@@ -537,11 +537,7 @@ fn render_stopwatch_tab(
 
 /// Large `mm:ss.cc` readout.
 fn render_stopwatch_readout(target: &FramebufferInfo, cx: u32, cy: u32, cw: u32, ms: u64) {
-    let total_cs = ms / CS_MS;
-    let minutes = total_cs / CS_PER_MIN;
-    let seconds = (total_cs % CS_PER_MIN) / SECS_PER_MIN;
-    let centis = total_cs % SECS_PER_MIN;
-    let time = alloc::format!("{:02}:{:02}.{:02}", minutes, seconds, centis);
+    let time = format_mm_ss_cs(ms);
     let style = text_style(Face::UiBold, 48, DIGITAL_COL);
     text::draw_centered(target, cx + cw / 2, cy + 90, &time, &style);
 }
@@ -627,11 +623,7 @@ fn render_stopwatch_laps(target: &FramebufferInfo, cx: u32, cy: u32, c: &Clock) 
     let count = c.stopwatch_lap_count.min(MAX_LAPS);
     let mut i = 0;
     while i < count {
-        let cs = c.stopwatch_laps[i];
-        let m = cs / CS_PER_MIN;
-        let s = (cs % CS_PER_MIN) / SECS_PER_MIN;
-        let c_ = cs % SECS_PER_MIN;
-        let lap = alloc::format!("{:02}:{:02}.{:02}", m, s, c_);
+        let lap = format_mm_ss_cs(c.stopwatch_laps[i] * CS_MS);
         text::draw(
             target,
             cx + 44,
@@ -648,7 +640,7 @@ fn render_stopwatch_laps(target: &FramebufferInfo, cx: u32, cy: u32, c: &Clock) 
 fn render_timer_tab(target: &FramebufferInfo, win_id: u32, cx: u32, cy: u32, cw: u32, _ch: u32) {
     let c = get();
     let rem = remaining_timer(&c);
-    render_timer_readout(target, cx, cy, cw, rem, c.timer_done || c.timer_running);
+    render_timer_readout(target, cx, cy, cw, rem, c.timer_done);
     render_timer_adjust_row(
         target,
         win_id,
@@ -673,17 +665,27 @@ fn render_timer_tab(target: &FramebufferInfo, win_id: u32, cx: u32, cy: u32, cw:
     drop(c);
 }
 
-/// Remaining `mm:ss.cc` or "Time's up".
-fn render_timer_readout(target: &FramebufferInfo, cx: u32, cy: u32, cw: u32, rem: u64, done: bool) {
-    let total_cs = rem / CS_MS;
-    let minutes = total_cs / CS_PER_MIN;
-    let seconds = (total_cs % CS_PER_MIN) / SECS_PER_MIN;
-    let centis = total_cs % SECS_PER_MIN;
-    let time = if done {
+/// `mm:ss.cc` for a duration in milliseconds.
+fn format_mm_ss_cs(ms: u64) -> alloc::string::String {
+    let total_cs = ms / CS_MS;
+    let minutes = total_cs / (CS_PER_SEC * SECS_PER_MIN);
+    let seconds = total_cs / CS_PER_SEC % SECS_PER_MIN;
+    let centis = total_cs % CS_PER_SEC;
+    alloc::format!("{:02}:{:02}.{:02}", minutes, seconds, centis)
+}
+
+/// Timer readout: the remaining time, or "Time's up" once it has finished.
+fn timer_readout_text(rem_ms: u64, done: bool) -> alloc::string::String {
+    if done {
         alloc::string::String::from("Time's up")
     } else {
-        alloc::format!("{:02}:{:02}.{:02}", minutes, seconds, centis)
-    };
+        format_mm_ss_cs(rem_ms)
+    }
+}
+
+/// Draw the large timer readout.
+fn render_timer_readout(target: &FramebufferInfo, cx: u32, cy: u32, cw: u32, rem: u64, done: bool) {
+    let time = timer_readout_text(rem, done);
     let col = if done { DONE_COL } else { DIGITAL_COL };
     let style = text_style(Face::UiBold, 48, col);
     text::draw_centered(target, cx + cw / 2, cy + 90, &time, &style);
@@ -987,6 +989,19 @@ mod tests {
         drop(c);
         timer_toggle();
         assert!(!get().timer_running);
+    }
+
+    #[test]
+    fn durations_format_as_minutes_seconds_centiseconds() {
+        assert_eq!(format_mm_ss_cs(0), "00:00.00");
+        assert_eq!(format_mm_ss_cs(90_000), "01:30.00");
+        assert_eq!(format_mm_ss_cs(61_234), "01:01.23");
+    }
+
+    #[test]
+    fn running_timer_shows_remaining_time_until_done() {
+        assert_eq!(timer_readout_text(89_500, false), "01:29.50");
+        assert_eq!(timer_readout_text(0, true), "Time's up");
     }
 
     #[test]
