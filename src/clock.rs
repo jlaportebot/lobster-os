@@ -20,6 +20,32 @@ const MONTH_NAMES: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 
+/// Full weekday names (used by the Clock app's date line; the panel stays short).
+const LONG_WEEKDAY_NAMES: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+/// Full month names (used by the Clock app's date line; the panel stays short).
+const LONG_MONTH_NAMES: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+
 /// UTC epoch seconds at the moment `BOOT_UPTIME_MS` was sampled (0 = unknown).
 static BOOT_EPOCH_SECS: AtomicU64 = AtomicU64::new(0);
 static BOOT_UPTIME_MS: AtomicU64 = AtomicU64::new(0);
@@ -80,6 +106,18 @@ impl DateTime {
     #[must_use]
     pub fn month_name(&self) -> &'static str {
         MONTH_NAMES[usize::from(self.month.saturating_sub(1)) % MONTH_NAMES.len()]
+    }
+
+    /// Full weekday name, e.g. "Tuesday" (the panel uses the short form).
+    #[must_use]
+    pub fn long_weekday_name(&self) -> &'static str {
+        LONG_WEEKDAY_NAMES[usize::from(self.weekday) % LONG_WEEKDAY_NAMES.len()]
+    }
+
+    /// Full month name, e.g. "December" (the panel uses the short form).
+    #[must_use]
+    pub fn long_month_name(&self) -> &'static str {
+        LONG_MONTH_NAMES[usize::from(self.month.saturating_sub(1)) % LONG_MONTH_NAMES.len()]
     }
 }
 
