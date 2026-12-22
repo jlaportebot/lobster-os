@@ -244,6 +244,44 @@ mod editor_impl {
             }
         }
 
+        /// Copy the current line to the system clipboard.
+        pub fn copy_current_line(&self) {
+            crate::wm::clipboard::set_text(self.current_line());
+        }
+
+        /// Cut the current line: copy it to the system clipboard, then remove
+        /// it from the buffer (or clear the only remaining line).
+        pub fn cut_current_line(&mut self) {
+            crate::wm::clipboard::set_text(self.current_line());
+            if self.buffer.len() > 1 {
+                self.buffer.remove(self.cursor_y);
+                self.cursor_x = 0;
+                self.cursor_y = self.cursor_y.min(self.buffer.len() - 1);
+            } else {
+                self.buffer[0].clear();
+                self.cursor_x = 0;
+            }
+            self.modified = true;
+        }
+
+        /// Paste clipboard contents at the cursor, keeping newlines (each
+        /// newline starts a new editor line; carriage returns are ignored).
+        pub fn paste_clipboard(&mut self) {
+            let Some(text) = crate::wm::clipboard::text() else {
+                return;
+            };
+            for ch in text.chars() {
+                if ch == '\r' {
+                    continue;
+                }
+                if ch == '\n' {
+                    self.newline();
+                } else {
+                    self.insert_char(ch);
+                }
+            }
+        }
+
         /// Get all text as single string
         pub fn get_text(&self) -> String {
             self.buffer.join("\n")
@@ -386,6 +424,27 @@ mod editor_impl {
     pub fn get_editor() -> &'static mut Editor {
         unsafe { &mut EDITOR }
     }
+
+    #[cfg(all(test, feature = "std"))]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn editor_copy_without_selection_copies_line() {
+            let mut ed = Editor::new();
+            ed.buffer.push("first line".to_string());
+            ed.buffer.push("second line".to_string());
+            ed.cursor_y = 1;
+            let (copied, gen_before, gen_after) = crate::wm::clipboard::with_clipboard(|| {
+                let before = crate::wm::clipboard::generation();
+                ed.copy_current_line();
+                let after = crate::wm::clipboard::generation();
+                (crate::wm::clipboard::text(), before, after)
+            });
+            assert_eq!(copied.as_deref(), Some("second line"));
+            assert_eq!(gen_after, gen_before + 1);
+        }
+    }
 }
 
 #[cfg(not(feature = "qemu_raspi5b"))]
@@ -431,6 +490,44 @@ mod editor_stub {
             self.filename = None;
             self.modified = false;
             self.top = 0;
+        }
+
+        /// Copy the current line to the system clipboard.
+        pub fn copy_current_line(&self) {
+            crate::wm::clipboard::set_text(self.current_line());
+        }
+
+        /// Cut the current line: copy it to the system clipboard, then remove
+        /// it from the buffer (or clear the only remaining line).
+        pub fn cut_current_line(&mut self) {
+            crate::wm::clipboard::set_text(self.current_line());
+            if self.buffer.len() > 1 {
+                self.buffer.remove(self.cursor_y);
+                self.cursor_x = 0;
+                self.cursor_y = self.cursor_y.min(self.buffer.len() - 1);
+            } else {
+                self.buffer[0].clear();
+                self.cursor_x = 0;
+            }
+            self.modified = true;
+        }
+
+        /// Paste clipboard contents at the cursor, keeping newlines (each
+        /// newline starts a new editor line; carriage returns are ignored).
+        pub fn paste_clipboard(&mut self) {
+            let Some(text) = crate::wm::clipboard::text() else {
+                return;
+            };
+            for ch in text.chars() {
+                if ch == '\r' {
+                    continue;
+                }
+                if ch == '\n' {
+                    self.newline();
+                } else {
+                    self.insert_char(ch);
+                }
+            }
         }
 
         /// Scroll `delta_lines` lines (negative = down). `top` is clamped
@@ -631,6 +728,9 @@ mod tabs {
     const SC_S: u8 = 0x1F;
     const SC_A: u8 = 0x1E;
     const SC_N: u8 = 0x31;
+    const SC_C: u8 = 0x2E;
+    const SC_X: u8 = 0x2D;
+    const SC_V: u8 = 0x2F;
     const SC_ENTER: u8 = 0x1C;
     const SC_F3: u8 = 0x3D;
     const SC_UP: u8 = 0x48;
@@ -911,6 +1011,9 @@ mod tabs {
                         a.open_prompt(PromptKind::SaveAs);
                     }
                 }
+                SC_C => a.bufs[a.active].copy_current_line(),
+                SC_X => a.bufs[a.active].cut_current_line(),
+                SC_V => a.bufs[a.active].paste_clipboard(),
                 _ => {}
             }
             true
@@ -1010,7 +1113,7 @@ mod tabs {
             && !cur.modified
             && cur.buffer.len() <= 1
             && cur.buffer.first().map_or(true, |l| l.is_empty());
-        let (idx, pushed) = if pristine {
+        let (idx, _pushed) = if pristine {
             (a.active, false)
         } else if a.bufs.len() < MAX_BUFS {
             a.bufs.push(new_buffer());
@@ -1024,11 +1127,17 @@ mod tabs {
                 a.switch(idx);
                 crate::println!("[editor] opened {}", path);
             }
-            Err(err) => {
-                if pushed {
-                    a.bufs.pop();
-                }
-                crate::println!("[editor] open {}: {}", path, err);
+            Err(_) => {
+                // File does not exist yet: prepare an empty buffer bound to
+                // `path` so that Ctrl+S can save it as a new file.
+                let buf = &mut a.bufs[idx];
+                buf.filename = Some(alloc::string::String::from(path));
+                buf.buffer.clear();
+                buf.buffer.push(String::new());
+                buf.cursor_x = 0;
+                buf.cursor_y = 0;
+                buf.modified = false;
+                a.switch(idx);
             }
         }
         win_id

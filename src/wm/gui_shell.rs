@@ -22,6 +22,8 @@ const SC_FONT_UP: [u8; 2] = [0x0D, 0x4E];
 const SC_FONT_DOWN: [u8; 2] = [0x0C, 0x4A];
 /// Set-1 scancode of 'C' (Ctrl+C cancels the line).
 const SC_C: u8 = 0x2E;
+/// Set-1 scancode of 'V' (Ctrl+Shift+V pastes into the command line).
+const SC_V: u8 = 0x2F;
 /// Set-1 scancode of 'L' (Ctrl+L clears the screen).
 const SC_L: u8 = 0x26;
 /// Erase the character before the cursor on a VT: back, blank, back.
@@ -151,6 +153,64 @@ fn clear_screen() {
     echo(&typed);
 }
 
+/// Paste the clipboard into the typed command line. Each newline in the
+/// pasted text submits the current line (Enter); any trailing text without
+/// a newline is inserted at the end of the line and echoed. Returns true if
+/// anything was pasted.
+pub fn paste_into_line() -> bool {
+    let Some(clip) = crate::wm::clipboard::text() else {
+        return false;
+    };
+    if clip.is_empty() {
+        return false;
+    }
+    let mut consumed = false;
+    let mut rest = clip.as_str();
+    // Every newline terminates a line: store it, echo it, submit it.
+    while let Some(idx) = rest.find('\n') {
+        let (line, remaining) = rest.split_at(idx);
+        let line = line.trim_end_matches('\r');
+        replace_line(line);
+        echo(line);
+        submit();
+        rest = &remaining[1..];
+        consumed = true;
+    }
+    // Trailing text without a newline is appended to the typed line.
+    let tail = rest.trim_end_matches('\r');
+    if !tail.is_empty() {
+        append_line(tail);
+        echo(tail);
+        consumed = true;
+    }
+    consumed
+}
+
+/// Replace the typed line with `text` without submitting it.
+fn replace_line(text: &str) {
+    let mut line = LINE.lock();
+    line.clear();
+    for c in text.chars() {
+        let _ = line.push(c);
+    }
+}
+
+/// Append `text` to the end of the typed line, clamped to MAX_LINE.
+fn append_line(text: &str) {
+    let mut combined = alloc::string::String::new();
+    {
+        let line = LINE.lock();
+        combined.push_str(line.as_str());
+    }
+    combined.push_str(text);
+    let trimmed: alloc::string::String = combined.chars().take(MAX_LINE).collect();
+    let mut line = LINE.lock();
+    line.clear();
+    for c in trimmed.chars() {
+        let _ = line.push(c);
+    }
+}
+
 /// Terminal-specific Ctrl combinations. Returns true if consumed.
 fn handle_ctrl(scancode: u8) -> bool {
     if SC_FONT_UP.contains(&scancode) {
@@ -173,8 +233,27 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
     if !terminal_focused() {
         return false;
     }
-    if ctrl_down() && handle_ctrl(scancode) {
-        return true;
+    if ctrl_down() {
+        let shift = crate::usb::hid::shift_held();
+        if shift {
+            // Ctrl+Shift+C copies the typed line to the system clipboard;
+            // Ctrl+Shift+V pastes the clipboard into the typed line.
+            // Plain Ctrl+C still cancels the line (SIGINT-like behavior).
+            if scancode == SC_C {
+                crate::wm::clipboard::set_text(LINE.lock().as_str());
+                return true;
+            }
+            if scancode == SC_V {
+                return paste_into_line();
+            }
+        }
+        // Also accept plain Ctrl+V for paste (fallback if shift not sent).
+        if scancode == SC_V {
+            return paste_into_line();
+        }
+        if handle_ctrl(scancode) {
+            return true;
+        }
     }
     match scancode {
         SC_ENTER => submit(),

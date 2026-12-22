@@ -537,32 +537,49 @@ impl Default for Scrollback {
     }
 }
 
-// ─── Copy/Paste Buffer ─────────────────────────────────────────────────
+// ─── System-wide clipboard wrappers ───────────────────────────────────
 
-/// Global clipboard for terminal copy/paste
-static mut CLIPBOARD: [u8; 4096] = [0; 4096];
-static mut CLIPBOARD_LEN: usize = 0;
+/// The terminal's copy/paste now shares the system-wide clipboard
+/// ([`crate::wm::clipboard`]). This static buffer is only a read-through
+/// cache so `paste_from_clipboard` / `clipboard_str` can keep returning a
+/// `&'static` slice; the authoritative text lives in `wm::clipboard`.
+static mut CLIP_BUF: [u8; crate::wm::clipboard::MAX_CLIPBOARD_BYTES] =
+    [0; crate::wm::clipboard::MAX_CLIPBOARD_BYTES];
+static mut CLIP_LEN: usize = 0;
 
-/// Copy text to clipboard
-pub fn copy_to_clipboard(text: &[u8]) {
+/// Refresh the static buffer from the system clipboard and return it.
+fn sync_clip_buf() -> &'static [u8] {
+    let text = crate::wm::clipboard::text().unwrap_or_default();
+    let bytes = text.as_bytes();
+    // SAFETY: CLIP_BUF and CLIP_LEN are only touched here and read by the
+    // callers of paste_from_clipboard / clipboard_str, all on the kernel's
+    // single UI thread, so there are no concurrent aliases. The returned
+    // slice is consumed synchronously before anything mutates the clipboard.
     unsafe {
-        let len = text.len().min(CLIPBOARD.len());
-        CLIPBOARD[..len].copy_from_slice(&text[..len]);
-        CLIPBOARD_LEN = len;
+        let len = bytes.len().min(CLIP_BUF.len());
+        CLIP_BUF[..len].copy_from_slice(&bytes[..len]);
+        CLIP_LEN = len;
+        &CLIP_BUF[..CLIP_LEN]
     }
 }
 
-/// Paste from clipboard
+/// Copy text to the system-wide clipboard.
+pub fn copy_to_clipboard(text: &[u8]) {
+    let s = core::str::from_utf8(text).unwrap_or("");
+    crate::wm::clipboard::set_text(s);
+}
+
+/// Paste from the system-wide clipboard.
 pub fn paste_from_clipboard() -> &'static [u8] {
-    unsafe { &CLIPBOARD[..CLIPBOARD_LEN] }
+    sync_clip_buf()
 }
 
-/// Check if clipboard has content
+/// Check if the system clipboard has content.
 pub fn clipboard_has_content() -> bool {
-    unsafe { CLIPBOARD_LEN > 0 }
+    crate::wm::clipboard::has_text()
 }
 
-/// Get clipboard content as a string slice
+/// Get clipboard content as a string slice.
 pub fn clipboard_str() -> &'static str {
-    unsafe { core::str::from_utf8_unchecked(&CLIPBOARD[..CLIPBOARD_LEN]) }
+    core::str::from_utf8(sync_clip_buf()).unwrap_or("")
 }

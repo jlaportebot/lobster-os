@@ -289,9 +289,30 @@ impl Terminal {
             // Set 1 scancodes: Z=0x2C X=0x2D C=0x2E V=0x2F A=0x1E D=0x20 E=0x12 L=0x26.
             // (Audit Q6: the old table fired Ctrl+C on Ctrl+Z, Ctrl+D on Ctrl+X,
             //  and Ctrl+E on Ctrl+D.)
+            if shift {
+                // Ctrl+Shift+C/V for clipboard (fallback if gui_shell didn't handle)
+                match scancode {
+                    0x2E => {
+                        crate::wm::clipboard::set_text(&crate::wm::gui_shell::current_line());
+                    }
+                    0x2F => {
+                        crate::wm::gui_shell::paste_into_line();
+                    }
+                    _ => {}
+                }
+                // Don't fall through to the ctrl-only handlers for these keys
+                if scancode == 0x2E || scancode == 0x2F {
+                    return;
+                }
+            }
+            // Also accept plain Ctrl+V for paste (fallback if shift not tracked)
+            if scancode == 0x2F {
+                crate::wm::gui_shell::paste_into_line();
+                return;
+            }
             match scancode {
                 0x2E => self.send_input(b"\x03"), // Ctrl+C = SIGINT
-                0x2F => self.send_input(b"\x04"), // Ctrl+D = EOF
+                0x20 => self.send_input(b"\x04"), // Ctrl+D = EOF (scancode 0x20 = 'D')
                 0x1E => self.send_input(b"\x01"), // Ctrl+A = start of line
                 0x12 => self.send_input(b"\x05"), // Ctrl+E = end of line
                 0x26 => self.send_input(b"\x0C"), // Ctrl+L = clear screen
@@ -305,8 +326,11 @@ impl Terminal {
                 _ => {}
             }
         } else {
-            // Regular key
-            if let Some(ch) = hid::scancode_to_ascii(scancode, shift) {
+            // Regular key — also handle Shift+V (scancode 0x2F) as paste
+            // in case only Shift modifier is tracked by the injected key event.
+            if shift && scancode == 0x2F {
+                crate::wm::gui_shell::paste_into_line();
+            } else if let Some(ch) = hid::scancode_to_ascii(scancode, shift) {
                 self.handle_key(ch as u8);
             }
         }
@@ -427,6 +451,26 @@ impl Terminal {
     pub fn paste_from_clipboard(&mut self) -> Option<String> {
         self.clipboard.clone()
     }
+
+    /// Last non-empty visible line on the terminal screen, excluding the
+    /// current shell prompt. Used by the `term last` diagnostic.
+    pub fn last_output_line(&self) -> Option<alloc::string::String> {
+        let prompt = crate::shell::gui_prompt();
+        for row in (0..self.screen.rows).rev() {
+            let line = self.screen.get_row_string(row);
+            // Strip trailing cursor block (█ U+2588) and whitespace
+            let trimmed = line.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{2588}');
+            if trimmed.is_empty() {
+                continue;
+            }
+            // Skip the prompt row: it may have the prompt as a prefix (with cursor after)
+            if trimmed == prompt || trimmed.starts_with(&prompt) {
+                continue;
+            }
+            return Some(trimmed.to_string());
+        }
+        None
+    }
 }
 
 impl Default for Terminal {
@@ -486,6 +530,9 @@ pub fn create_terminal_window(
     // Create the window
     let win_id = crate::wm::window::create(x, y, w, h, "Terminal")?;
 
+    // Focus the new window so it receives keyboard input
+    crate::wm::window::focus(win_id);
+
     // Initialize the terminal widget inside the window
     term.init_widget(registry, x, y, w, h);
 
@@ -522,6 +569,7 @@ pub fn mirror_serial_byte(byte: u8) {
     // Feed through the VT100 parser into the screen buffer
     term.nl_filter
         .feed(byte, &mut term.parser, &mut term.screen);
+    crate::wm::dirty::mark();
 }
 
 /// x offset (from the client area's left edge) of tab-bar button `i`

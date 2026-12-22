@@ -11,6 +11,8 @@ use crate::wm::theme;
 const NOTES_DIR: &str = "/sd/home/user/notes";
 const MAX_NOTES: usize = 16;
 const TITLE_MAX: usize = 24;
+/// Title shown in the window bar; also used to route keys to this app.
+pub const TITLE: &str = "Notes";
 
 pub struct Notes {
     titles: [alloc::string::String; MAX_NOTES],
@@ -101,11 +103,15 @@ impl Notes {
             _ => self.content.push(c),
         }
         let path = Self::note_path(self.selected);
+        self.save_selected(path);
+    }
+
+    /// Persist `content` as the selected note at `path` and refresh its tab title.
+    fn save_selected(&mut self, path: alloc::string::String) {
         match crate::fs::vfs::write_file(&path, self.content.as_bytes()) {
             Ok(n) => crate::println!("[notes] saved {} bytes to {}", n, path),
             Err(e) => crate::println!("[notes] save {} failed: {:?}", path, e),
         }
-        // Update the title line
         let first: alloc::string::String = self
             .content
             .lines()
@@ -280,4 +286,66 @@ pub fn new_note() {
 
 pub fn note_count() -> usize {
     unsafe { INSTANCE.as_ref().map(|n| n.count).unwrap_or(0) }
+}
+
+/// Return the focused Notes instance, if any.
+pub fn instance() -> Option<&'static mut Notes> {
+    unsafe { INSTANCE.as_mut() }
+}
+
+/// Handle a keypress in the focused Notes window. Returns true when consumed.
+pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
+    let Some(note) = instance() else {
+        return false;
+    };
+    let ctrl = crate::usb::hid::ctrl_held();
+    // Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A on the note content, shared with
+    // every other text field through wm::clipboard. Notes has no caret or
+    // selection model, so the whole content is the implicit selection and
+    // the cursor is implicitly at the end of the text.
+    if ctrl {
+        if let Some(action) =
+            crate::wm::clipboard::edit_shortcut(scancode, true, crate::usb::hid::shift_held())
+        {
+            match action {
+                crate::wm::clipboard::ClipAction::Copy => {
+                    crate::wm::clipboard::set_text(&note.content);
+                }
+                crate::wm::clipboard::ClipAction::Cut => {
+                    crate::wm::clipboard::set_text(&note.content);
+                    note.content.clear();
+                }
+                crate::wm::clipboard::ClipAction::Paste => {
+                    if let Some(clip) = crate::wm::clipboard::text() {
+                        note.content.push_str(&clip);
+                    }
+                }
+                crate::wm::clipboard::ClipAction::SelectAll => {
+                    // Whole content is the implicit selection; Copy/Cut
+                    // above already cover it.
+                }
+            }
+            let path = Notes::note_path(note.selected);
+            note.save_selected(path);
+            return true;
+        }
+    }
+    const SC_BACKSPACE: u8 = 0x0E;
+    match (scancode, ch) {
+        (SC_BACKSPACE, _) => {
+            if !note.content.is_empty() {
+                note.content.pop();
+                let path = Notes::note_path(note.selected);
+                note.save_selected(path);
+            }
+            true
+        }
+        (_, Some(c)) if c == '\n' || c.is_ascii_graphic() || c == ' ' => {
+            note.content.push(c);
+            let path = Notes::note_path(note.selected);
+            note.save_selected(path);
+            true
+        }
+        _ => false,
+    }
 }
