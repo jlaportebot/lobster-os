@@ -16,8 +16,8 @@
 #   4. build the ext2 base disk with the emulator's mkbase.py into <out>/base.img
 #   5. run tools/gui_test_vm.py with LOBSTER_KERNEL/QEMU/BASE_DISK/DTB/
 #      LOBSTERVM_HOME/LOBSTERVM_RUNTIME/TMPDIR derived from <out>
-#   6. copy the junit XML + screenshots into <out>/harness; exit with the
-#      harness exit code
+#   6. copy the junit XML, screenshots and guest serial log into <out>/harness;
+#      exit with the harness exit code
 #
 # Environment:
 #   GH_TOKEN        GitHub token for the qemu-nightly release download
@@ -163,6 +163,22 @@ mkdir -p "$LOBSTERVM_HOME" "$LOBSTERVM_RUNTIME" "$TMPDIR"
 # --- 5. run the harness ---
 RUN="$OUT/harness-run"
 mkdir -p "$RUN"
+
+# The harness deletes its VM on exit, taking the guest serial log with it. Keep
+# a copy, so that a guest that panics or stops answering can be diagnosed.
+SERIAL_COPY_INTERVAL_S=2
+keep_serial_log() {
+    local log
+    while true; do
+        for log in "$LOBSTERVM_RUNTIME"/*/serial.log; do
+            [[ -f "$log" ]] && cp "$log" "$RUN/serial.log" 2>/dev/null
+        done
+        sleep "$SERIAL_COPY_INTERVAL_S"
+    done
+}
+keep_serial_log &
+SERIAL_KEEPER_PID=$!
+trap 'kill "$SERIAL_KEEPER_PID" 2>/dev/null || true' EXIT
 echo "running GUI harness with kernel $LOBSTER_KERNEL ..."
 HARNESS_RC=0
 set +e
@@ -179,5 +195,6 @@ mkdir -p "$HARNESS_DIR"
 cp "$RUN/results.xml" "$HARNESS_DIR/results.xml"
 # screenshots are written directly into --output-dir
 cp "$RUN"/*.png "$HARNESS_DIR/" 2>/dev/null || true
+cp "$RUN/serial.log" "$HARNESS_DIR/serial.log" 2>/dev/null || true
 
 exit "$HARNESS_RC"
