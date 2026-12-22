@@ -289,23 +289,11 @@ impl Terminal {
             // Set 1 scancodes: Z=0x2C X=0x2D C=0x2E V=0x2F A=0x1E D=0x20 E=0x12 L=0x26.
             // (Audit Q6: the old table fired Ctrl+C on Ctrl+Z, Ctrl+D on Ctrl+X,
             //  and Ctrl+E on Ctrl+D.)
-            if shift {
-                // Ctrl+Shift+C/V for clipboard (fallback if gui_shell didn't handle)
-                match scancode {
-                    0x2E => {
-                        crate::wm::clipboard::set_text(&crate::wm::gui_shell::current_line());
-                    }
-                    0x2F => {
-                        crate::wm::gui_shell::paste_into_line();
-                    }
-                    _ => {}
-                }
-                // Don't fall through to the ctrl-only handlers for these keys
-                if scancode == 0x2E || scancode == 0x2F {
-                    return;
-                }
+            // Ctrl+Shift+C copies the typed line; Ctrl+V (with or without Shift) pastes.
+            if shift && scancode == 0x2E {
+                crate::clipboard::set_text(&crate::wm::gui_shell::current_line());
+                return;
             }
-            // Also accept plain Ctrl+V for paste (fallback if shift not tracked)
             if scancode == 0x2F {
                 crate::wm::gui_shell::paste_into_line();
                 return;
@@ -326,11 +314,8 @@ impl Terminal {
                 _ => {}
             }
         } else {
-            // Regular key — also handle Shift+V (scancode 0x2F) as paste
-            // in case only Shift modifier is tracked by the injected key event.
-            if shift && scancode == 0x2F {
-                crate::wm::gui_shell::paste_into_line();
-            } else if let Some(ch) = hid::scancode_to_ascii(scancode, shift) {
+            // Regular key
+            if let Some(ch) = hid::scancode_to_ascii(scancode, shift) {
                 self.handle_key(ch as u8);
             }
         }
@@ -456,21 +441,19 @@ impl Terminal {
     /// current shell prompt. Used by the `term last` diagnostic.
     pub fn last_output_line(&self) -> Option<alloc::string::String> {
         let prompt = crate::shell::gui_prompt();
-        for row in (0..self.screen.rows).rev() {
-            let line = self.screen.get_row_string(row);
-            // Strip trailing cursor block (█ U+2588) and whitespace
-            let trimmed = line.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{2588}');
-            if trimmed.is_empty() {
-                continue;
-            }
-            // Skip the prompt row: it may have the prompt as a prefix (with cursor after)
-            if trimmed == prompt || trimmed.starts_with(&prompt) {
-                continue;
-            }
-            return Some(trimmed.to_string());
-        }
-        None
+        (0..self.screen.rows)
+            .rev()
+            .map(|row| self.screen.get_row_string(row))
+            .find_map(|line| output_text(&line, &prompt).map(ToString::to_string))
     }
+}
+
+/// The text of a screen row, unless the row is blank or a prompt line. The
+/// cursor block and the padding after it are not part of the text.
+fn output_text<'a>(row: &'a str, prompt: &str) -> Option<&'a str> {
+    let text = row.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{2588}');
+    let is_prompt = text.starts_with(prompt.trim_end());
+    (!text.is_empty() && !is_prompt).then_some(text)
 }
 
 impl Default for Terminal {
@@ -829,6 +812,15 @@ fn on_wheel(_dx: i16, dy: i16) -> bool {
 #[cfg(all(test, feature = "std"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn output_text_skips_blank_and_prompt_rows() {
+        let prompt = "lobster:/# ";
+        assert_eq!(output_text("lobster-7   ", prompt), Some("lobster-7"));
+        assert_eq!(output_text("lobster:/# \u{2588}  ", prompt), None);
+        assert_eq!(output_text("lobster:/# echo hi", prompt), None);
+        assert_eq!(output_text("     ", prompt), None);
+    }
 
     #[test]
     fn terminal_wheel_scrolls_scrollback() {

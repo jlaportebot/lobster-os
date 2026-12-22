@@ -235,19 +235,12 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
     }
     if ctrl_down() {
         let shift = crate::usb::hid::shift_held();
-        if shift {
-            // Ctrl+Shift+C copies the typed line to the system clipboard;
-            // Ctrl+Shift+V pastes the clipboard into the typed line.
-            // Plain Ctrl+C still cancels the line (SIGINT-like behavior).
-            if scancode == SC_C {
-                crate::wm::clipboard::set_text(LINE.lock().as_str());
-                return true;
-            }
-            if scancode == SC_V {
-                return paste_into_line();
-            }
+        // Ctrl+Shift+C copies the typed line; plain Ctrl+C still cancels it.
+        if shift && scancode == SC_C {
+            crate::wm::clipboard::set_text(LINE.lock().as_str());
+            return true;
         }
-        // Also accept plain Ctrl+V for paste (fallback if shift not sent).
+        // Ctrl+V and Ctrl+Shift+V both paste into the typed line.
         if scancode == SC_V {
             return paste_into_line();
         }
