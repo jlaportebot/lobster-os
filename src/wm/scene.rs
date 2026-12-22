@@ -395,6 +395,7 @@ pub fn compose() -> bool {
             crate::wm::wallpaper::paint_into(&target);
             crate::wm::desktop_icons::draw(&target);
             draw_windows(scene, &target);
+            compositor::draw_snap_preview(&target);
             draw_overlays(&target);
         }
         fb::set_render_target(None);

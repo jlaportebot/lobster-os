@@ -195,7 +195,6 @@ fn tick_scene(user_only: bool) {
     }
     damage_live_regions(content_dirty);
     let presented = scene::compose();
-    compositor::draw_snap_preview(&device);
     compositor::draw_software_cursor(&device);
     if presented && crate::display::splash::is_done() {
         crate::display::splash::announce_desktop_ready_if_pending();

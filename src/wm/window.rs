@@ -140,7 +140,7 @@ static mut LAST_TITLE_CLICK_WIN: u32 = 0;
 
 /// Drag-to-edge snap: when a drag ends with the window at a screen edge,
 /// snap it to that half (Windows-style).
-static mut SNAP_PREVIEW: Option<(u32, u32, u32, u32)> = None; // (x,y,w,h) preview rect
+static SNAP_PREVIEW: Spinlock<Option<(u32, u32, u32, u32)>> = Spinlock::new(None);
 
 /// Drag state for window moving
 static DRAG_WIN_ID: Spinlock<u32> = Spinlock::new(0);
@@ -876,9 +876,7 @@ fn handle_mouse_move(dx: i16, dy: i16) {
                         SnapPosition::Full => (0, 0, fb.width, fb.height),
                         _ => (0, 0, fb.width, fb.height),
                     });
-                unsafe {
-                    SNAP_PREVIEW = preview;
-                }
+                set_snap_preview(preview);
             }
         }
         return;
@@ -1033,11 +1031,9 @@ fn handle_mouse_button(left: bool, _right: bool, _middle: bool) {
                         _ => {}
                     }
                 }
-                unsafe {
-                    SNAP_PREVIEW = None;
-                }
             }
         }
+        set_snap_preview(None);
 
         *DRAGGING.lock() = false;
         *DRAG_ARMED.lock() = false;
@@ -1121,7 +1117,22 @@ pub fn get_info(id: u32) -> Option<(u32, u32, u32, u32)> {
 /// Current drag-to-edge snap preview rectangle, if any — (x, y, w, h).
 /// Read by the compositor to draw the translucent preview while dragging.
 pub fn snap_preview() -> Option<(u32, u32, u32, u32)> {
-    unsafe { SNAP_PREVIEW }
+    *SNAP_PREVIEW.lock()
+}
+
+/// Show, move or hide (`None`) the drag-to-edge preview, repainting both what
+/// it covered and what it covers now.
+fn set_snap_preview(next: Option<(u32, u32, u32, u32)>) {
+    let mut current = SNAP_PREVIEW.lock();
+    if *current == next {
+        return;
+    }
+    for (x, y, w, h) in [*current, next].into_iter().flatten() {
+        crate::wm::scene::damage(crate::wm::scene::Rect::from_xywh(x, y, w, h));
+    }
+    #[cfg(not(feature = "qemu_raspi5b"))]
+    compositor::mark_full_redraw();
+    *current = next;
 }
 
 /// Whether a live window resize is in progress.

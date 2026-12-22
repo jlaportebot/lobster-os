@@ -719,15 +719,12 @@ fn draw_cursor_glyph(fb: &FramebufferInfo, cx: u32, cy: u32) {
     }
 }
 
-/// Draw the drag-to-edge snap preview as a translucent rectangle over the
-/// framebuffer. Called once per frame while `SNAP_PREVIEW` is set; the next
-/// full redraw paints over it when the preview is cleared.
+/// Blend the drag-to-edge snap preview, if one is showing, over `fb`. The
+/// scene compositor draws it between the windows and the shell overlays.
 pub fn draw_snap_preview(fb: &FramebufferInfo) {
     let Some((x, y, w, h)) = crate::wm::window::snap_preview() else {
         return;
     };
-    // blend_rect performs its own bounds clamping; the compositor owns the
-    // framebuffer during the tick.
     crate::display::graphics::blend_rect(fb, x, y, w, h, 0x007ACC, 90);
 }
 
