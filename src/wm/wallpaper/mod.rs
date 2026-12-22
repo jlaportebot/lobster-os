@@ -315,7 +315,6 @@ pub fn on_resolution_change() {
     let _ = set_picture(&path, mode);
 }
 
-/// `FitMode::default()` for `Option::unwrap_or_default` above.
 /// Build the opaque framebuffer-sized cache from a decoded image in `mode`.
 fn build_cache(decoded: &image::Image, mode: FitMode, fb_w: u32, fb_h: u32) {
     let preset = active();

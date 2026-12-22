@@ -1060,56 +1060,63 @@ mod tabs {
         }
     }
 
+    impl App {
+        /// Route one key press; false leaves it to the window manager.
+        fn route_key(&mut self, scancode: u8) -> bool {
+            use crate::usb::hid;
+            let shift = hid::shift_held();
+            if self.prompt.is_some() {
+                // Prompt mode: every key goes to the inline prompt
+                self.prompt_key(scancode, shift);
+                true
+            } else if scancode == SC_F3 {
+                self.find_next();
+                true
+            } else if hid::alt_held() {
+                self.alt_key(scancode)
+            } else if hid::ctrl_held() {
+                self.ctrl_key(scancode);
+                true
+            } else {
+                self.edit_key(scancode, shift)
+            }
+        }
+
+        /// Alt+1..4 picks a tab; Alt+Tab, Alt+F4 etc. stay with the WM.
+        fn alt_key(&mut self, scancode: u8) -> bool {
+            let is_tab_number = (SC_1..=SC_4).contains(&scancode);
+            if is_tab_number {
+                self.switch((scancode - SC_1) as usize);
+            }
+            is_tab_number
+        }
+
+        /// Editor shortcuts; every Ctrl chord is consumed.
+        fn ctrl_key(&mut self, scancode: u8) {
+            match scancode {
+                SC_N => {
+                    self.add();
+                }
+                SC_A => self.open_prompt(PromptKind::SaveAs),
+                SC_F => self.open_prompt(PromptKind::Find),
+                SC_S if self.bufs[self.active].filename.is_some() => self.save_active(None),
+                SC_S => self.open_prompt(PromptKind::SaveAs),
+                SC_C => self.bufs[self.active].copy_current_line(),
+                SC_X => self.bufs[self.active].cut_current_line(),
+                SC_V => self.bufs[self.active].paste_clipboard(),
+                _ => {}
+            }
+        }
+    }
+
     /// Keyboard routing for the focused Editor window. Returns true if consumed.
     pub fn handle_key(scancode: u8) -> bool {
-        use crate::usb::hid;
         if crate::wm::window::get_title(crate::wm::window::focused_id()) != APP_NAME {
             return false;
         }
-        let shift = hid::shift_held();
-        let ctrl = hid::ctrl_held();
-        let alt = hid::alt_held();
         let a = app();
         a.msg = None;
-
-        let consumed = if a.prompt.is_some() {
-            // Prompt mode: every key goes to the inline prompt
-            a.prompt_key(scancode, shift);
-            true
-        } else if scancode == SC_F3 {
-            a.find_next();
-            true
-        } else if alt {
-            match scancode {
-                SC_1..=SC_4 => {
-                    a.switch((scancode - SC_1) as usize);
-                    true
-                }
-                _ => false, // Alt+Tab / Alt+F4 etc. stay with the WM
-            }
-        } else if ctrl {
-            match scancode {
-                SC_N => {
-                    a.add();
-                }
-                SC_A => a.open_prompt(PromptKind::SaveAs),
-                SC_F => a.open_prompt(PromptKind::Find),
-                SC_S => {
-                    if a.bufs[a.active].filename.is_some() {
-                        a.save_active(None);
-                    } else {
-                        a.open_prompt(PromptKind::SaveAs);
-                    }
-                }
-                SC_C => a.bufs[a.active].copy_current_line(),
-                SC_X => a.bufs[a.active].cut_current_line(),
-                SC_V => a.bufs[a.active].paste_clipboard(),
-                _ => {}
-            }
-            true
-        } else {
-            a.edit_key(scancode, shift)
-        };
+        let consumed = a.route_key(scancode);
         if consumed {
             crate::wm::dirty::mark();
         }

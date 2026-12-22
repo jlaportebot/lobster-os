@@ -156,6 +156,24 @@ fn damage_live_regions(content_dirty: bool) {
     }
 }
 
+/// Deliver pending input and mark content dirty when it may have changed.
+#[cfg(feature = "qemu_raspi5b")]
+fn pump_scene_input(user_only: bool) {
+    if user_only {
+        input::pump_events_user_only();
+    } else {
+        input::pump_events();
+    }
+    // Only keys and buttons change app content; pointer motion alone just
+    // moves the cursor (drags damage the scene through move/resize).
+    if input::poll_count() > 0 && input::action_count() > 0 {
+        dirty::mark();
+    }
+    if window_frame::animating() {
+        dirty::mark();
+    }
+}
+
 /// One frame on the scene-compositor path (QEMU build).
 #[cfg(feature = "qemu_raspi5b")]
 fn tick_scene(user_only: bool) {
@@ -167,21 +185,7 @@ fn tick_scene(user_only: bool) {
         scene::init();
     }
     compositor::restore_software_cursor(&device);
-
-    if user_only {
-        input::pump_events_user_only();
-    } else {
-        input::pump_events();
-    }
-    let had_events = input::poll_count();
-    // Only keys and buttons change app content; pointer motion alone just
-    // moves the cursor (drags damage the scene through move/resize).
-    if had_events > 0 && input::action_count() > 0 {
-        dirty::mark();
-    }
-    if window_frame::animating() {
-        dirty::mark();
-    }
+    pump_scene_input(user_only);
 
     if lock::take_redraw() {
         scene::damage_all();
