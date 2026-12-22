@@ -1,0 +1,197 @@
+//! Power-cut and I/O-error tests: every operation, at every write.
+
+use super::tests_disk::{fsck, snapshot, TestDisk, Tree};
+use super::{FatError, FatVolume};
+use alloc::string::String;
+use alloc::vec;
+use alloc::vec::Vec;
+
+type Step = fn(&mut FatVolume<'_>) -> Result<(), FatError>;
+
+/// One operation under test.
+struct Case {
+    name: &'static str,
+    setup: Step,
+    run: Step,
+    /// A cut may leave both the old and the new name (never neither).
+    may_duplicate: bool,
+}
+
+/// Seeds for the lost-write-cache variant of every cut.
+const CACHE_SEEDS: u64 = 4;
+/// Files that fill the directory `/full` to its last slot.
+const FULL_DIR_FILES: usize = 14;
+
+fn content(tag: u8, len: usize) -> Vec<u8> {
+    (0..len).map(|i| tag.wrapping_add((i / 7) as u8)).collect()
+}
+
+fn base_tree(v: &mut FatVolume<'_>) -> Result<(), FatError> {
+    v.create_dir("/d")?;
+    v.create_dir("/e")?;
+    v.create_dir("/empty")?;
+    v.write_file("/d/keep.bin", &content(b'K', 1500))?;
+    v.write_file("/save.txt", &content(b'O', 2048))?;
+    v.write_file("/e/target file.dat", &content(b'T', 700))?;
+    v.create_dir("/d/moving dir")?;
+    v.write_file("/d/moving dir/inner", &content(b'I', 100))?;
+    v.create_dir("/full")?;
+    for i in 0..FULL_DIR_FILES {
+        v.write_file(&format!("/full/F{i:02}"), b"f")?;
+    }
+    Ok(())
+}
+
+fn cases() -> Vec<Case> {
+    let case = |name, run, may_duplicate| Case {
+        name,
+        setup: base_tree,
+        run,
+        may_duplicate,
+    };
+    vec![
+        case("create", |v| v.write_file("/new file.txt", &content(b'N', 1800)), false),
+        case("overwrite", |v| v.write_file("/save.txt", &content(b'N', 3000)), false),
+        case("delete", |v| v.remove("/save.txt"), false),
+        case("rename", |v| v.rename("/save.txt", "/kept.txt"), false),
+        case("rename across dirs", |v| v.rename("/save.txt", "/e/moved long name.txt"), true),
+        case("rename dir across dirs", |v| v.rename("/d/moving dir", "/e/moved"), true),
+        case("mkdir", |v| v.create_dir("/d/sub directory"), false),
+        case("rmdir", |v| v.remove("/empty"), false),
+        case("directory growth", |v| v.write_file("/full/grown file.bin", &content(b'G', 900)), false),
+    ]
+}
+
+/// The image after `setup`, flushed.
+fn base_image(case: &Case) -> Vec<u8> {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    (case.setup)(&mut vol).unwrap();
+    vol.flush().unwrap();
+    disk.image()
+}
+
+/// The tree and image after the operation with no fault, and its write count.
+fn reference(case: &Case, base: &[u8]) -> (Tree, Vec<u8>, usize, usize) {
+    let disk = TestDisk::new(base.to_vec());
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    (case.run)(&mut vol).unwrap();
+    vol.flush().unwrap();
+    let tree = snapshot(&disk).unwrap();
+    (tree, disk.image(), disk.writes.get(), disk.barriers.get())
+}
+
+/// fsck.fat lines a power cut is allowed to leave behind.
+fn line_allowed(line: &str, may_duplicate: bool) -> bool {
+    const ALWAYS: [&str; 7] = [
+        "Reclaimed ",
+        "Free cluster summary wrong",
+        "  Auto-correcting.",
+        "Leaving filesystem unchanged.",
+        "IMG: ",
+        "FATs differ but appear to be intact.",
+        "  Using first FAT.",
+    ];
+    const DUPLICATE: [&str; 5] = [" share clusters.", "  Truncating second", "  Truncating first", " File size is ", "  File size is "];
+    ALWAYS.iter().any(|p| line.starts_with(p))
+        || (may_duplicate && DUPLICATE.iter().any(|p| line.contains(p)))
+}
+
+fn check_fsck(image: &[u8], case: &Case, what: &str) {
+    let (_, report) = fsck(image, "cut");
+    let bad: Vec<&str> = report
+        .lines()
+        .filter(|l| !line_allowed(l, case.may_duplicate))
+        .collect();
+    assert!(bad.is_empty(), "{} {what}: fsck.fat says\n{report}", case.name);
+}
+
+/// Old, new, or (where allowed) both names.
+fn check_state(case: &Case, old: &Tree, new: &Tree, disk: &TestDisk, what: &str) {
+    let got = snapshot(disk).unwrap_or_else(|e| panic!("{} {what}: {e}", case.name));
+    let mut both = old.clone();
+    both.extend(new.clone());
+    let fine = got == *old || got == *new || (case.may_duplicate && got == both);
+    let names: Vec<&String> = got.keys().collect();
+    assert!(fine, "{} {what}: neither old nor new: {names:?}", case.name);
+}
+
+/// Run the operation with power lost after `cut` writes.
+fn cut_run(case: &Case, base: &[u8], cut: usize) -> TestDisk {
+    let disk = TestDisk::new(base.to_vec());
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    (case.run)(&mut vol).unwrap();
+    disk.cut_after.set(cut);
+    let flushed = vol.flush();
+    assert!(flushed.is_err(), "{} cut {cut}: flush succeeded", case.name);
+    disk.heal();
+    disk
+}
+
+fn cut_every_write(case: &Case) -> usize {
+    let base = base_image(case);
+    let old = snapshot(&TestDisk::new(base.clone())).unwrap();
+    let (new, _, writes, _) = reference(case, &base);
+    for cut in 0..writes {
+        let disk = cut_run(case, &base, cut);
+        check_state(case, &old, &new, &disk, &format!("cut after {cut}"));
+        check_fsck(&disk.image(), case, &format!("cut after {cut}"));
+        for seed in 0..CACHE_SEEDS {
+            let disk = cut_run(case, &base, cut);
+            disk.lose_unsynced(seed * 1000 + cut as u64);
+            let what = format!("cut after {cut}, cache lost, seed {seed}");
+            check_state(case, &old, &new, &disk, &what);
+            check_fsck(&disk.image(), case, &what);
+        }
+    }
+    writes
+}
+
+/// One write (or barrier) fails, the retry must give the fault-free result.
+fn fail_then_retry(case: &Case) {
+    let base = base_image(case);
+    let (_, image, writes, barriers) = reference(case, &base);
+    let faults = (0..writes)
+        .map(|i| (true, i))
+        .chain((0..barriers).map(|i| (false, i)));
+    for (is_write, index) in faults {
+        let disk = TestDisk::new(base.clone());
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        (case.run)(&mut vol).unwrap();
+        let fault = if is_write { &disk.fail_write } else { &disk.fail_barrier };
+        fault.set(index);
+        let what = format!("{} {} {index}", case.name, if is_write { "write" } else { "barrier" });
+        assert_eq!(vol.flush(), Err(FatError::Io), "{what}");
+        disk.heal();
+        assert_eq!(vol.flush(), Ok(()), "{what} retry");
+        assert!(disk.image() == image, "{what}: retry differs from fault-free run");
+    }
+}
+
+#[test]
+fn every_operation_survives_a_cut_at_every_write() {
+    let mut failures = Vec::new();
+    println!("CUT-TABLE | operation | cut points | runs |");
+    for case in cases() {
+        match std::panic::catch_unwind(|| cut_every_write(&case)) {
+            Ok(cuts) => println!(
+                "CUT-TABLE | {} | {cuts} | {} |",
+                case.name,
+                cuts * (1 + CACHE_SEEDS as usize)
+            ),
+            Err(_) => failures.push(case.name),
+        }
+    }
+    assert!(failures.is_empty(), "failed operations: {failures:?}");
+}
+
+#[test]
+fn every_operation_survives_one_failed_write_and_a_retry() {
+    let mut failures = Vec::new();
+    for case in cases() {
+        if std::panic::catch_unwind(|| fail_then_retry(&case)).is_err() {
+            failures.push(case.name);
+        }
+    }
+    assert!(failures.is_empty(), "failed operations: {failures:?}");
+}

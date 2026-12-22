@@ -12,6 +12,13 @@ mod dir;
 mod fat;
 mod names;
 mod path;
+#[cfg(test)]
+mod tests_cut;
+#[cfg(test)]
+mod tests_disk;
+#[cfg(test)]
+mod tests_probes;
+#[cfg(test)]
 mod tests_support;
 mod volume;
 
@@ -145,28 +152,6 @@ mod tests {
         vol.write_file("/f.txt", b"new").expect("write2");
         let data = vol.read_file("/f.txt").expect("read");
         assert_eq!(&data, b"new");
-    }
-
-    #[test]
-    fn lowercase_8_3_name_writes_case_bits_without_lfn() {
-        // All-lowercase 8.3 names are stored as a short entry with NT case
-        // bits (no LFN), so they round-trip with their original case.
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
-        {
-            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
-            vol.write_file("/one.bin", b"data").expect("write");
-            vol.flush().expect("flush");
-        }
-        {
-            let mut vol = FatVolume::mount(&disk, 0).expect("remount");
-            let root = vol.read_dir("/").expect("read_dir");
-            assert!(root.iter().any(|e| e.name == "one.bin"), "{root:?}");
-            assert!(!root.iter().any(|e| e.name == "ONE.BIN"));
-            let st = vol.stat("/one.bin").expect("stat one.bin");
-            assert_eq!(st.size, 4);
-            assert_eq!(&vol.read_file("/one.bin").expect("read"), b"data");
-        }
     }
 
     #[test]
