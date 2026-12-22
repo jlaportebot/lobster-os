@@ -177,6 +177,19 @@ impl core::fmt::Display for WallpaperError {
     }
 }
 
+/// Read and decode a picture within the size limits.
+fn decode_picture(path: &str) -> Result<image::Image, WallpaperError> {
+    let data = vfs::read_file(path).map_err(|_| WallpaperError::Read)?;
+    if data.len() as u64 > MAX_FILE_BYTES {
+        return Err(WallpaperError::TooLarge);
+    }
+    let decoded = image::decode(&data).map_err(WallpaperError::Decode)?;
+    if decoded.width > MAX_DIM || decoded.height > MAX_DIM {
+        return Err(WallpaperError::TooLarge);
+    }
+    Ok(decoded)
+}
+
 /// Set the wallpaper to a picture file in `mode`, scaling it to the
 /// framebuffer size, caching it, persisting the choice and forcing a full
 /// redraw.
@@ -188,19 +201,10 @@ impl core::fmt::Display for WallpaperError {
 /// [`WallpaperError::NoDisplay`] when there is no framebuffer.
 pub fn set_picture(path: &str, mode: FitMode) -> Result<(), WallpaperError> {
     let start = ArchTimer::uptime_ms();
+    let decoded = decode_picture(path)?;
     let fb = device_info();
     if fb.width == 0 || fb.height == 0 || fb.virt_addr == 0 {
         return Err(WallpaperError::NoDisplay);
-    }
-
-    let data = vfs::read_file(path).map_err(|_| WallpaperError::Read)?;
-    if data.len() as u64 > MAX_FILE_BYTES {
-        return Err(WallpaperError::TooLarge);
-    }
-
-    let decoded = image::decode(&data).map_err(WallpaperError::Decode)?;
-    if decoded.width > MAX_DIM || decoded.height > MAX_DIM {
-        return Err(WallpaperError::TooLarge);
     }
 
     let decode_ms = ArchTimer::uptime_ms().saturating_sub(start);
@@ -594,13 +598,14 @@ mod tests {
 
     #[test]
     fn corrupt_picture_falls_back_to_gradient() {
-        // Garbage data is not a PNG/JPEG -> Read path returns Decode error,
-        // caller keeps the gradient.
-        let err = set_picture("/does-not-exist.png", FitMode::Fill).unwrap_err();
-        assert!(matches!(
-            err,
-            WallpaperError::Read | WallpaperError::NoDisplay
-        ));
+        /// A PNG signature followed by bytes that are not a PNG chunk.
+        const CORRUPT_PNG: &[u8] = b"\x89PNG\r\n\x1a\n\xff\xff\xff\xffjunk";
+        let _guard = crate::test_support::serial_guard();
+        vfs::init();
+        vfs::write_file("/tmp/corrupt.png", CORRUPT_PNG).unwrap();
+        let err = set_picture("/tmp/corrupt.png", FitMode::Fill).unwrap_err();
+        assert!(matches!(err, WallpaperError::Decode(_)), "{err}");
+        assert!(status_line().starts_with("wallpaper: source=gradient:"));
     }
 
     #[test]

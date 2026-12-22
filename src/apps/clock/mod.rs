@@ -765,8 +765,7 @@ fn render_timer_control_buttons(
     let btn_y = cy + 255;
     let total_w = 2 * BTN_W + BTN_GAP;
     let start_x = (cx as i32 + cw as i32 / 2 - total_w as i32 / 2) as u32;
-    // Left button is always Start/Pause; right button is always Reset.
-    let label = if c.timer_running { "Pause" } else { "Start" };
+    let [label, reset] = timer_button_labels(c.timer_running);
     let kind = if c.timer_running {
         ButtonKind::Secondary
     } else {
@@ -783,10 +782,15 @@ fn render_timer_control_buttons(
         BTN_W,
         BTN_H,
         31,
-        "Reset",
+        reset,
         ButtonKind::Secondary,
         true,
     );
+}
+
+/// Labels of the two Timer buttons, left to right: Start/Pause, then Reset.
+fn timer_button_labels(is_running: bool) -> [&'static str; 2] {
+    [if is_running { "Pause" } else { "Start" }, "Reset"]
 }
 
 /// Tab bar: three segmented buttons at the bottom of the window.
@@ -1046,12 +1050,7 @@ mod tests {
 
     #[test]
     fn timer_buttons_have_distinct_labels() {
-        // Left button is always Start/Pause, right button always Reset.
-        let render = |running: bool| -> (&'static str, &'static str) {
-            let label = if running { "Pause" } else { "Start" };
-            (label, "Reset")
-        };
-        assert_eq!(render(false), ("Start", "Reset"));
-        assert_eq!(render(true), ("Pause", "Reset"));
+        assert_eq!(timer_button_labels(false), ["Start", "Reset"]);
+        assert_eq!(timer_button_labels(true), ["Pause", "Reset"]);
     }
 }

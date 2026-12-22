@@ -424,27 +424,6 @@ mod editor_impl {
     pub fn get_editor() -> &'static mut Editor {
         unsafe { &mut EDITOR }
     }
-
-    #[cfg(all(test, feature = "std"))]
-    mod tests {
-        use super::*;
-
-        #[test]
-        fn editor_copy_without_selection_copies_line() {
-            let mut ed = Editor::new();
-            ed.buffer.push("first line".to_string());
-            ed.buffer.push("second line".to_string());
-            ed.cursor_y = 1;
-            let (copied, gen_before, gen_after) = crate::wm::clipboard::with_clipboard(|| {
-                let before = crate::wm::clipboard::generation();
-                ed.copy_current_line();
-                let after = crate::wm::clipboard::generation();
-                (crate::wm::clipboard::text(), before, after)
-            });
-            assert_eq!(copied.as_deref(), Some("second line"));
-            assert_eq!(gen_after, gen_before + 1);
-        }
-    }
 }
 
 #[cfg(not(feature = "qemu_raspi5b"))]
@@ -728,6 +707,45 @@ mod editor_stub {
         use super::*;
 
         const BINARY: &[u8] = &[0xff, 0xfe, 0x80];
+
+        fn two_line_document() -> Editor {
+            let mut doc = Editor::new();
+            doc.new_file();
+            doc.buffer = alloc::vec![String::from("first line"), String::from("second line")];
+            doc.cursor_y = 1;
+            doc
+        }
+
+        #[test]
+        fn editor_copy_without_selection_copies_line() {
+            let doc = two_line_document();
+            let (copied, before, after) = crate::wm::clipboard::with_clipboard(|| {
+                let before = crate::wm::clipboard::generation();
+                doc.copy_current_line();
+                let after = crate::wm::clipboard::generation();
+                (crate::wm::clipboard::text(), before, after)
+            });
+            assert_eq!(copied.as_deref(), Some("second line"));
+            assert_eq!(after, before + 1);
+        }
+
+        #[test]
+        fn editor_wheel_moves_top_line() {
+            use crate::wm::controls::scroll::WHEEL_STEP_LINES;
+            let mut doc = Editor::new();
+            doc.view_rows = 4;
+            doc.buffer = (0..20).map(|i| alloc::format!("line {i}")).collect();
+            for _ in 0..3 {
+                doc.scroll_lines(WHEEL_STEP_LINES);
+            }
+            assert_eq!(doc.top, 9);
+            for _ in 0..4 {
+                doc.scroll_lines(-WHEEL_STEP_LINES);
+            }
+            assert_eq!(doc.top, 0);
+            doc.scroll_lines(1000);
+            assert_eq!(doc.top, 16);
+        }
 
         #[test]
         fn open_refuses_a_non_utf8_file_and_binds_nothing() {
@@ -1436,40 +1454,4 @@ pub use tabs::{feed_key, handle_click, handle_key, open_file, render_to_windows,
 #[cfg(not(feature = "qemu_raspi5b"))]
 pub fn handle_click(_cx: u32, _cy: u32) -> bool {
     false
-}
-
-#[cfg(all(test, feature = "std"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn editor_wheel_moves_top_line() {
-        use crate::wm::controls::scroll;
-
-        let mut e = Editor::new();
-        e.view_rows = 4;
-        for i in 0..20 {
-            e.buffer.push(alloc::format!("line {i}"));
-        }
-
-        // Wheel down 3 notches = 9 lines.
-        for _ in 0..3 {
-            e.scroll_lines(scroll::WHEEL_STEP_LINES);
-        }
-        assert_eq!(e.top, 9);
-
-        // Wheel up 3 notches: back to 0.
-        for _ in 0..3 {
-            e.scroll_lines(-scroll::WHEEL_STEP_LINES);
-        }
-        assert_eq!(e.top, 0);
-
-        // Never below 0.
-        e.scroll_lines(-scroll::WHEEL_STEP_LINES);
-        assert_eq!(e.top, 0);
-
-        // Never past the end: 20 lines, 4 visible -> max top is 16.
-        e.scroll_lines(1000);
-        assert_eq!(e.top, 16);
-    }
 }
