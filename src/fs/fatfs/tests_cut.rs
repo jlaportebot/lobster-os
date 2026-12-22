@@ -2,6 +2,7 @@
 
 use super::tests_disk::{fsck, snapshot, TestDisk, Tree};
 use super::{FatError, FatVolume};
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -15,6 +16,8 @@ struct Case {
     run: Step,
     /// A cut may leave both the old and the new name (never neither).
     may_duplicate: bool,
+    /// The entry set spans two blocks, so a cut may orphan long-name slots.
+    may_orphan: bool,
 }
 
 /// Seeds for the lost-write-cache variant of every cut.
@@ -48,18 +51,97 @@ fn cases() -> Vec<Case> {
         setup: base_tree,
         run,
         may_duplicate,
+        may_orphan: false,
+    };
+    let spanning = |name, setup, run| Case {
+        name,
+        setup,
+        run,
+        may_duplicate: false,
+        may_orphan: true,
     };
     vec![
-        case("create", |v| v.write_file("/new file.txt", &content(b'N', 1800)), false),
-        case("overwrite", |v| v.write_file("/save.txt", &content(b'N', 3000)), false),
+        case(
+            "create",
+            |v| v.write_file("/new file.txt", &content(b'N', 1800)),
+            false,
+        ),
+        case(
+            "overwrite",
+            |v| v.write_file("/save.txt", &content(b'N', 3000)),
+            false,
+        ),
         case("delete", |v| v.remove("/save.txt"), false),
         case("rename", |v| v.rename("/save.txt", "/kept.txt"), false),
-        case("rename across dirs", |v| v.rename("/save.txt", "/e/moved long name.txt"), true),
-        case("rename dir across dirs", |v| v.rename("/d/moving dir", "/e/moved"), true),
+        case(
+            "rename across dirs",
+            |v| v.rename("/save.txt", "/e/moved long name.txt"),
+            true,
+        ),
+        case(
+            "rename dir across dirs",
+            |v| v.rename("/d/moving dir", "/e/moved"),
+            true,
+        ),
         case("mkdir", |v| v.create_dir("/d/sub directory"), false),
         case("rmdir", |v| v.remove("/empty"), false),
-        case("directory growth", |v| v.write_file("/full/grown file.bin", &content(b'G', 900)), false),
+        case(
+            "directory growth",
+            |v| v.write_file("/full/grown file.bin", &content(b'G', 900)),
+            false,
+        ),
+        case(
+            "directory growth by mkdir",
+            |v| v.create_dir("/full/grown dir"),
+            false,
+        ),
+        case(
+            "append",
+            |v| v.append_file("/save.txt", &content(b'A', 1000)),
+            false,
+        ),
+        case("truncate", |v| v.truncate_file("/save.txt", 100), false),
+        case(
+            "case-only rename",
+            |v| v.rename("/save.txt", "/SAVE.txt"),
+            false,
+        ),
+        case(
+            "rename over",
+            |v| v.rename_replace("/d/keep.bin", "/d/moving dir/inner"),
+            true,
+        ),
+        case(
+            "rename over same dir",
+            |v| v.rename_replace("/full/F01", "/full/F02"),
+            false,
+        ),
+        case(
+            "rename over across dirs",
+            |v| v.rename_replace("/e/target file.dat", "/save.txt"),
+            true,
+        ),
+        case(
+            "rename needing a new block",
+            |v| v.rename("/full/F00", "/full/a longer name"),
+            true,
+        ),
+        spanning("create 255-char name", base_tree, |v| {
+            v.write_file(&long_path(), b"x")
+        }),
+        spanning("delete 255-char name", long_tree, |v| {
+            v.remove(&long_path())
+        }),
     ]
+}
+
+fn long_path() -> alloc::string::String {
+    format!("/{}", "n".repeat(255))
+}
+
+fn long_tree(v: &mut FatVolume<'_>) -> Result<(), FatError> {
+    base_tree(v)?;
+    v.write_file(&long_path(), b"x")
 }
 
 /// The image after `setup`, flushed.
@@ -92,18 +174,56 @@ fn line_allowed(line: &str, may_duplicate: bool) -> bool {
         "FATs differ but appear to be intact.",
         "  Using first FAT.",
     ];
-    const DUPLICATE: [&str; 5] = [" share clusters.", "  Truncating second", "  Truncating first", " File size is ", "  File size is "];
+    const DUPLICATE: [&str; 7] = [
+        " share clusters.",
+        "  Truncating second",
+        "  Truncating first",
+        "  Truncating file to",
+        " File size is ",
+        "  File size is ",
+        "Invalid '..' entry",
+    ];
     ALWAYS.iter().any(|p| line.starts_with(p))
         || (may_duplicate && DUPLICATE.iter().any(|p| line.contains(p)))
 }
 
-fn check_fsck(image: &[u8], case: &Case, what: &str) {
+/// What fsck.fat prints for long-name slots whose short entry is missing.
+const ORPHAN: [&str; 4] = [
+    "rphaned long file name",
+    "Auto-deleting.",
+    "Not auto-correcting",
+    "ong filename",
+];
+
+/// The kinds of complaint counted in the report.
+const KINDS: [(&str, &str); 6] = [
+    ("Reclaimed ", "lost clusters"),
+    ("Free cluster summary wrong", "stale free count"),
+    ("FATs differ", "FAT copies differ"),
+    ("share clusters", "two names, one chain"),
+    ("Invalid '..' entry", "stale '..'"),
+    ("ong file name", "orphan long-name slots"),
+];
+
+type Seen = BTreeSet<&'static str>;
+
+fn check_fsck(image: &[u8], case: &Case, what: &str, seen: &mut Seen) {
     let (_, report) = fsck(image, "cut");
+    let shared = case.may_duplicate && report.contains("share clusters.");
+    let orphan = |l: &str| case.may_orphan && ORPHAN.iter().any(|p| l.contains(p));
     let bad: Vec<&str> = report
         .lines()
-        .filter(|l| !line_allowed(l, case.may_duplicate))
+        .filter(|l| !line_allowed(l, shared) && !orphan(l))
+        // The two paths of a shared chain are printed on their own lines.
+        .filter(|l| !(shared && l.starts_with('/')))
         .collect();
-    assert!(bad.is_empty(), "{} {what}: fsck.fat says\n{report}", case.name);
+    assert!(
+        bad.is_empty(),
+        "{} {what}: fsck.fat says\n{report}",
+        case.name
+    );
+    let kinds = KINDS.iter().filter(|(text, _)| report.contains(text));
+    seen.extend(kinds.map(|(_, kind)| *kind));
 }
 
 /// Old, new, or (where allowed) both names.
@@ -132,18 +252,20 @@ fn cut_every_write(case: &Case) -> usize {
     let base = base_image(case);
     let old = snapshot(&TestDisk::new(base.clone())).unwrap();
     let (new, _, writes, _) = reference(case, &base);
+    let mut seen = Seen::new();
     for cut in 0..writes {
         let disk = cut_run(case, &base, cut);
         check_state(case, &old, &new, &disk, &format!("cut after {cut}"));
-        check_fsck(&disk.image(), case, &format!("cut after {cut}"));
+        check_fsck(&disk.image(), case, &format!("cut after {cut}"), &mut seen);
         for seed in 0..CACHE_SEEDS {
             let disk = cut_run(case, &base, cut);
             disk.lose_unsynced(seed * 1000 + cut as u64);
             let what = format!("cut after {cut}, cache lost, seed {seed}");
             check_state(case, &old, &new, &disk, &what);
-            check_fsck(&disk.image(), case, &what);
+            check_fsck(&disk.image(), case, &what, &mut seen);
         }
     }
+    println!("FSCK | {} | {seen:?}", case.name);
     writes
 }
 
@@ -158,13 +280,24 @@ fn fail_then_retry(case: &Case) {
         let disk = TestDisk::new(base.clone());
         let mut vol = FatVolume::mount(&disk, 0).unwrap();
         (case.run)(&mut vol).unwrap();
-        let fault = if is_write { &disk.fail_write } else { &disk.fail_barrier };
+        let fault = if is_write {
+            &disk.fail_write
+        } else {
+            &disk.fail_barrier
+        };
         fault.set(index);
-        let what = format!("{} {} {index}", case.name, if is_write { "write" } else { "barrier" });
+        let what = format!(
+            "{} {} {index}",
+            case.name,
+            if is_write { "write" } else { "barrier" }
+        );
         assert_eq!(vol.flush(), Err(FatError::Io), "{what}");
         disk.heal();
         assert_eq!(vol.flush(), Ok(()), "{what} retry");
-        assert!(disk.image() == image, "{what}: retry differs from fault-free run");
+        assert!(
+            disk.image() == image,
+            "{what}: retry differs from fault-free run"
+        );
     }
 }
 
@@ -194,4 +327,100 @@ fn every_operation_survives_one_failed_write_and_a_retry() {
         }
     }
     assert!(failures.is_empty(), "failed operations: {failures:?}");
+}
+
+/// Operations batched into one flush.
+const BATCH: [Step; 8] = [
+    |v| v.remove("/save.txt"),
+    |v| v.write_file("/save.txt", &content(b'2', 900)),
+    |v| v.create_dir("/x"),
+    |v| v.write_file("/x/y", &content(b'Y', 600)),
+    |v| v.rename("/d/keep.bin", "/x/keep"),
+    |v| v.write_file("/full/grown file.bin", &content(b'G', 900)),
+    |v| v.rename("/full/grown file.bin", "/x/grown"),
+    |v| v.remove("/full/F03"),
+];
+
+/// The tree after each prefix of the batch.
+fn batch_states(base: &[u8]) -> Vec<Tree> {
+    let disk = TestDisk::new(base.to_vec());
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    let mut states = vec![snapshot(&disk).unwrap()];
+    for step in BATCH {
+        step(&mut vol).unwrap();
+        vol.flush().unwrap();
+        states.push(snapshot(&disk).unwrap());
+    }
+    states
+}
+
+/// Every path holds something it held between two operations, and a file that
+/// is only moved is never missing from both places.
+fn check_batch(states: &[Tree], disk: &TestDisk, what: &str) {
+    let got = snapshot(disk).unwrap_or_else(|e| panic!("batch {what}: {e}"));
+    let paths = states.iter().flat_map(|s| s.keys()).chain(got.keys());
+    for path in paths {
+        let now = got.get(path);
+        assert!(
+            states.iter().any(|s| s.get(path) == now),
+            "batch {what}: {path}"
+        );
+    }
+    let keep = Some(content(b'K', 1500));
+    assert!(
+        got.values().any(|v| *v == keep),
+        "batch {what}: moved file lost"
+    );
+}
+
+#[test]
+fn batched_operations_survive_a_cut_at_every_write() {
+    let case = Case {
+        name: "batch",
+        setup: base_tree,
+        run: |v| BATCH.iter().try_for_each(|step| step(v)),
+        may_duplicate: true,
+        may_orphan: false,
+    };
+    let base = base_image(&case);
+    let states = batch_states(&base);
+    let (_, _, writes, _) = reference(&case, &base);
+    let mut seen = Seen::new();
+    for cut in 0..writes {
+        for seed in 0..=CACHE_SEEDS {
+            let disk = cut_run(&case, &base, cut);
+            if seed > 0 {
+                disk.lose_unsynced(seed * 1000 + cut as u64);
+            }
+            let what = format!("cut after {cut}, seed {seed}");
+            check_batch(&states, &disk, &what);
+            check_fsck(&disk.image(), &case, &what, &mut seen);
+        }
+    }
+    println!(
+        "CUT-TABLE | batch of {} operations | {writes} |",
+        BATCH.len()
+    );
+    println!("FSCK | batch | {seen:?}");
+    fail_then_retry(&case);
+}
+
+#[test]
+fn a_failed_read_stages_nothing() {
+    let case = &cases()[0];
+    let base = base_image(case);
+    for run in cases().iter().filter(|c| c.name != "delete 255-char name") {
+        let disk = TestDisk::new(base.clone());
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        disk.fail_reads.set(true);
+        assert_eq!((run.run)(&mut vol), Err(FatError::Io), "{}", run.name);
+        disk.heal();
+        vol.flush().unwrap();
+        assert!(
+            disk.image() == base,
+            "{}: a failed operation wrote",
+            run.name
+        );
+        (run.run)(&mut vol).unwrap_or_else(|e| panic!("{} after the error: {e:?}", run.name));
+    }
 }

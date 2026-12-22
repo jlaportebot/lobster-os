@@ -1,9 +1,7 @@
 //! The critic's probes (findings B1, M1-M8) as tests.
 
 use super::dir::build_entry_set;
-use super::tests_disk::{
-    assert_clean, cluster_offset, set_fat, snapshot, TestDisk, BLOCK,
-};
+use super::tests_disk::{assert_clean, cluster_offset, set_fat, snapshot, TestDisk, BLOCK};
 use super::{FatError, FatTimestamp, FatVolume};
 use alloc::string::String;
 use alloc::vec;
@@ -16,7 +14,10 @@ const EOC: u32 = 0x0FFF_FFFF;
 /// Raw 32-byte slots of a one-cluster directory.
 fn raw_slots(image: &[u8], cluster: u32) -> Vec<Vec<u8>> {
     let at = cluster_offset(image, cluster);
-    image[at..at + BLOCK].chunks(ENTRY).map(<[u8]>::to_vec).collect()
+    image[at..at + BLOCK]
+        .chunks(ENTRY)
+        .map(<[u8]>::to_vec)
+        .collect()
 }
 
 /// Live short names stored in the root directory's first cluster.
@@ -77,7 +78,11 @@ fn assert_boot_untouched(fs_info: u16) {
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.write_file("/a.txt", b"data").unwrap();
     vol.flush().unwrap();
-    assert_eq!(&disk.image()[..BLOCK], &boot[..], "boot sector, FSInfo={fs_info}");
+    assert_eq!(
+        &disk.image()[..BLOCK],
+        &boot[..],
+        "boot sector, FSInfo={fs_info}"
+    );
     assert_eq!(vol.read_file("/a.txt"), Ok(b"data".to_vec()));
 }
 
@@ -95,7 +100,10 @@ fn m2_fsinfo_pointing_into_data_is_not_written() {
     vol.flush().unwrap();
     let image = disk.image();
     let slots = raw_slots(&image, 2);
-    let slot = slots.iter().find(|s| s.starts_with(b"KEEP    BIN")).unwrap();
+    let slot = slots
+        .iter()
+        .find(|s| s.starts_with(b"KEEP    BIN"))
+        .unwrap();
     let cluster = u32::from(u16::from_le_bytes([slot[26], slot[27]]));
     let sector = (cluster_offset(&image, cluster) / BLOCK) as u16;
     disk.patch(48, &sector.to_le_bytes());
@@ -116,7 +124,7 @@ fn m3_long_name_spanning_three_clusters_deletes_completely() {
     set_fat(&disk, 3, 4);
     set_fat(&disk, 4, EOC);
     disk.patch(BLOCK + 488, &[0xFF; 4]); // free count unknown
-    // Slots 1..15 are deleted entries, the set starts at slot 15.
+                                         // Slots 1..15 are deleted entries, the set starts at slot 15.
     let base = cluster_offset(&disk.image(), 2);
     for slot in 1..15 {
         disk.patch(base + slot * ENTRY, &[0xE5]);
@@ -173,7 +181,9 @@ fn m4_short_names_are_unique_in_all_branches() {
     shorts.dedup();
     assert_eq!(shorts.len(), total, "duplicate short names");
     assert_eq!(total, names.len());
-    assert!(shorts.iter().all(|s| s[..8].iter().all(|b| !b.is_ascii_lowercase())));
+    assert!(shorts
+        .iter()
+        .all(|s| s[..8].iter().all(|b| !b.is_ascii_lowercase())));
     for name in names {
         assert_eq!(vol.read_file(name), Ok(name.as_bytes().to_vec()), "{name}");
     }
@@ -187,7 +197,9 @@ fn m4_names_with_spaces_get_a_long_name_and_a_numeric_tail() {
     vol.write_file("/a b.txt", b"x").unwrap();
     vol.flush().unwrap();
     assert_eq!(root_short_names(&disk), vec![b"AB~1    TXT".to_vec()]);
-    assert!(raw_slots(&disk.image(), 2).iter().any(|s| s[11] == ATTR_LFN));
+    assert!(raw_slots(&disk.image(), 2)
+        .iter()
+        .any(|s| s[11] == ATTR_LFN));
 }
 
 #[test]
@@ -219,6 +231,7 @@ fn image_4k() -> Vec<u8> {
     img[48..50].copy_from_slice(&1u16.to_le_bytes());
     img[50..52].copy_from_slice(&6u16.to_le_bytes());
     img[66] = 0x29;
+    img[71..82].copy_from_slice(b"NO NAME    ");
     img[82..90].copy_from_slice(b"FAT32   ");
     img[510..512].copy_from_slice(&[0x55, 0xAA]);
     let boot = img[..bps].to_vec();
@@ -265,7 +278,10 @@ fn m7_dotdot_cycle_is_reported_and_returns() {
         let _ = tx.send(vol.rename("/c", "/a/b/c"));
     });
     let result = rx.recv_timeout(std::time::Duration::from_secs(10));
-    assert!(matches!(result, Ok(Err(FatError::Corrupt(_)))), "{result:?}");
+    assert!(
+        matches!(result, Ok(Err(FatError::Corrupt(_)))),
+        "{result:?}"
+    );
 }
 
 #[test]
@@ -301,7 +317,10 @@ fn lowercase_8_3_name_writes_case_bits_without_lfn() {
     vol.write_file("/one.bin", b"data").unwrap();
     vol.flush().unwrap();
     let slots = raw_slots(&disk.image(), 2);
-    assert!(slots.iter().all(|s| s[11] != ATTR_LFN), "no LFN entry expected");
+    assert!(
+        slots.iter().all(|s| s[11] != ATTR_LFN),
+        "no LFN entry expected"
+    );
     assert_eq!(&slots[1][..11], b"ONE     BIN");
     assert_eq!(slots[1][12], 0x18, "both NT lowercase bits");
     let tree = snapshot(&disk).unwrap();

@@ -71,7 +71,10 @@ impl TestDisk {
         let log = self.unsynced.take();
         let mut versions: BTreeMap<u64, Vec<[u8; BLOCK]>> = BTreeMap::new();
         for (block, old, new) in log {
-            versions.entry(block).or_insert_with(|| alloc::vec![old]).push(new);
+            versions
+                .entry(block)
+                .or_insert_with(|| alloc::vec![old])
+                .push(new);
         }
         let mut rng = Rng::new(seed);
         for (block, list) in versions {
@@ -88,7 +91,9 @@ impl BlockDevice for TestDisk {
         }
         let start = block as usize * BLOCK;
         let data = self.data.borrow();
-        let slice = data.get(start..start + BLOCK).ok_or(BlockError::InvalidBlock)?;
+        let slice = data
+            .get(start..start + BLOCK)
+            .ok_or(BlockError::InvalidBlock)?;
         buf.copy_from_slice(slice);
         Ok(())
     }
@@ -104,7 +109,9 @@ impl BlockDevice for TestDisk {
         }
         let start = block as usize * BLOCK;
         let mut data = self.data.borrow_mut();
-        let slice = data.get_mut(start..start + BLOCK).ok_or(BlockError::InvalidBlock)?;
+        let slice = data
+            .get_mut(start..start + BLOCK)
+            .ok_or(BlockError::InvalidBlock)?;
         let mut old = [0u8; BLOCK];
         old.copy_from_slice(slice);
         self.unsynced.borrow_mut().push((block, old, *buf));
@@ -171,7 +178,9 @@ pub(super) fn snapshot(disk: &TestDisk) -> Result<Tree, String> {
 
 fn walk(vol: &mut FatVolume<'_>, dir: &str, tree: &mut Tree) -> Result<(), String> {
     let path = if dir.is_empty() { "/" } else { dir };
-    let entries = vol.read_dir(path).map_err(|e| format!("list {path}: {e:?}"))?;
+    let entries = vol
+        .read_dir(path)
+        .map_err(|e| format!("list {path}: {e:?}"))?;
     for entry in entries {
         let child = format!("{dir}/{}", entry.name);
         let content = if entry.is_dir {
@@ -190,12 +199,20 @@ fn walk(vol: &mut FatVolume<'_>, dir: &str, tree: &mut Tree) -> Result<(), Strin
     Ok(())
 }
 
-/// Run `fsck.fat -n` on `image`; returns (exit code, report without banner).
-pub(super) fn fsck(image: &[u8], tag: &str) -> (i32, String) {
+/// Write `bytes` to a new sparse file under the build directory.
+pub(super) fn scratch_file(tag: &str, bytes: &[u8]) -> PathBuf {
+    static NEXT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
     let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/fat-tests"));
     std::fs::create_dir_all(&dir).expect("test image dir");
-    let path = dir.join(format!("{tag}-{}.img", std::process::id()));
-    write_sparse(&path, image);
+    let number = NEXT.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    let path = dir.join(format!("{tag}-{}-{number}.img", std::process::id()));
+    write_sparse(&path, bytes);
+    path
+}
+
+/// Run `fsck.fat -n` on `image`; returns (exit code, report without banner).
+pub(super) fn fsck(image: &[u8], tag: &str) -> (i32, String) {
+    let path = scratch_file(tag, image);
     let tool = ["/usr/sbin/fsck.fat", "/sbin/fsck.fat"]
         .into_iter()
         .find(|p| std::path::Path::new(p).exists())
@@ -212,7 +229,9 @@ pub(super) fn fsck(image: &[u8], tag: &str) -> (i32, String) {
         .lines()
         .filter(|l| !l.starts_with("fsck.fat ") && !l.trim().is_empty())
         .collect();
-    let report = report.join("\n").replace(&path.display().to_string(), "IMG");
+    let report = report
+        .join("\n")
+        .replace(&path.display().to_string(), "IMG");
     (out.status.code().unwrap_or(-1), report)
 }
 
@@ -221,7 +240,8 @@ fn write_sparse(path: &std::path::Path, image: &[u8]) {
     file.set_len(image.len() as u64).expect("size test image");
     for (i, chunk) in image.chunks(SPARSE_CHUNK).enumerate() {
         if chunk.iter().any(|b| *b != 0) {
-            file.seek(SeekFrom::Start((i * SPARSE_CHUNK) as u64)).expect("seek");
+            file.seek(SeekFrom::Start((i * SPARSE_CHUNK) as u64))
+                .expect("seek");
             file.write_all(chunk).expect("write test image");
         }
     }

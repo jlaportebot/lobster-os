@@ -7,6 +7,7 @@
 //! or generated from the long name (`BASIS~N.EXT`).
 
 use super::FatError;
+use alloc::collections::BTreeSet;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -69,47 +70,19 @@ pub(super) fn is_short_name(name: &str) -> bool {
     basis.bytes().all(safe) && ext.bytes().all(safe)
 }
 
-/// True when `name` fits 8.3 after uppercasing and its base and extension are
-/// each uniformly cased (all lowercase or all uppercase, or an empty
-/// extension), so it can be stored as a short entry with NT case bits instead
-/// of LFN entries. mtools/Linux store all-lowercase 8.3 names this way.
+/// True when `name` fits 8.3 after uppercasing and its base and extension
+/// each use one case, so it can be stored as a short entry with NT case bits
+/// instead of long-name entries. Names with spaces never qualify.
 pub(super) fn is_case_short_name(name: &str) -> bool {
     let (basis, ext) = split_ext(name);
     if basis.is_empty() || basis.len() > SHORT_NAME_LEN || ext.len() > SHORT_EXT_LEN {
         return false;
     }
-    if !basis
-        .bytes()
-        .all(|b| safe(b.to_ascii_uppercase()) || b == b' ')
-    {
-        return false;
-    }
-    if !ext
-        .bytes()
-        .all(|b| safe(b.to_ascii_uppercase()) || b == b' ')
-    {
-        return false;
-    }
-    let basis_letters: Vec<u8> = basis.bytes().filter(|b| *b != b' ').collect();
-    if basis_letters.is_empty() {
-        return false;
-    }
-    let basis_all_lower = basis_letters.iter().all(|b| b.is_ascii_lowercase());
-    let basis_all_upper = basis_letters.iter().all(|b| b.is_ascii_uppercase());
-    if !basis_all_lower && !basis_all_upper {
-        return false;
-    }
-    if !ext.is_empty() {
-        let ext_letters: Vec<u8> = ext.bytes().filter(|b| *b != b' ').collect();
-        if !ext_letters.is_empty() {
-            let ext_all_lower = ext_letters.iter().all(|b| b.is_ascii_lowercase());
-            let ext_all_upper = ext_letters.iter().all(|b| b.is_ascii_uppercase());
-            if !ext_all_lower && !ext_all_upper {
-                return false;
-            }
-        }
-    }
-    true
+    [basis, ext].into_iter().all(|part| {
+        let mixed = part.bytes().any(|b| b.is_ascii_lowercase())
+            && part.bytes().any(|b| b.is_ascii_uppercase());
+        !mixed && part.bytes().all(|b| safe(b.to_ascii_uppercase()))
+    })
 }
 
 /// NT case bits (DIR_NTRes, byte 12) for an all-lowercase base/extension.
@@ -236,6 +209,7 @@ pub(super) fn pack_short(display: &str) -> Option<[u8; 11]> {
 }
 
 /// Display form of a packed 11-byte short name: `NAME.EXT` without padding.
+#[cfg(test)]
 pub(super) fn short_display(name: &[u8; 11]) -> String {
     short_display_case(name, 0)
 }
@@ -280,6 +254,42 @@ fn byte_ascii(byte: u8) -> char {
     } else {
         char::from_u32(byte as u32).unwrap_or('_')
     }
+}
+
+/// How a new name is stored in a directory.
+pub(super) struct NamePlan {
+    pub(super) short: [u8; 11],
+    /// NT case bits of the short entry.
+    pub(super) nt_reserved: u8,
+    /// Whether long-name entries are needed.
+    pub(super) needs_long: bool,
+}
+
+/// Choose a short name for `name` that no entry in `taken` uses.
+pub(super) fn plan_name(name: &str, taken: &BTreeSet<[u8; 11]>) -> Result<NamePlan, FatError> {
+    let exact = if is_short_name(name) {
+        pack_short(name).map(|short| (short, 0))
+    } else if is_case_short_name(name) {
+        pack_short(&name.to_ascii_uppercase()).map(|short| (short, short_case_bits(name)))
+    } else {
+        None
+    };
+    if let Some((short, nt_reserved)) = exact.filter(|(short, _)| !taken.contains(short)) {
+        return Ok(NamePlan {
+            short,
+            nt_reserved,
+            needs_long: false,
+        });
+    }
+    let used = |candidate: &str| pack_short(candidate).is_none_or(|p| taken.contains(&p));
+    let short = pack_short(&generate_short(name, &used))
+        .filter(|short| !taken.contains(short))
+        .ok_or(FatError::NoSpace)?;
+    Ok(NamePlan {
+        short,
+        nt_reserved: 0,
+        needs_long: true,
+    })
 }
 
 /// Case-fold a name for lookups (ASCII case-fold is enough).
