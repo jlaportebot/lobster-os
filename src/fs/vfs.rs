@@ -257,7 +257,7 @@ impl VfsNode {
         self.data_len = 0;
     }
 
-    /// Replace the entire file contents with `src` (used by initrd loader,
+    /// Replace the entire file contents with `src` (used by
     /// symlink targets, and on-demand writers).
     pub fn set_data(&mut self, src: &[u8]) -> Result<(), VfsError> {
         if src.len() > MAX_FILE_DATA {

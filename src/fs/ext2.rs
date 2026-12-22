@@ -2324,7 +2324,7 @@ pub fn probe_and_mount_etc() {
         }
     }
 
-    println!("[fs] No mountable /etc filesystem found, /etc will be on initrd (read-only)");
+    println!("[fs] No mountable /etc filesystem found, /etc stays in RAM");
 }
 
 // ═══════════════════════════════════════════════════════════════
