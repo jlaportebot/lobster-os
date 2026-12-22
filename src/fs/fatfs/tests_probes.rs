@@ -94,7 +94,8 @@ fn m2_fsinfo_pointing_into_data_is_not_written() {
     vol.write_file("/KEEP.BIN", &[b'K'; 512]).unwrap();
     vol.flush().unwrap();
     let image = disk.image();
-    let slot = &raw_slots(&image, 2)[1];
+    let slots = raw_slots(&image, 2);
+    let slot = slots.iter().find(|s| s.starts_with(b"KEEP    BIN")).unwrap();
     let cluster = u32::from(u16::from_le_bytes([slot[26], slot[27]]));
     let sector = (cluster_offset(&image, cluster) / BLOCK) as u16;
     disk.patch(48, &sector.to_le_bytes());
