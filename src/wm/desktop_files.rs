@@ -132,7 +132,8 @@ fn open_image(path: &str) {
 
 #[cfg(feature = "qemu_raspi5b")]
 fn open_text(path: &str) {
-    crate::apps::editor::open_file(path);
+    // A failure is reported to the user by the editor.
+    let _ = crate::apps::editor::open_file(path);
 }
 
 /// The tabbed editor only exists in the QEMU/GUI build.

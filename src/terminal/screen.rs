@@ -2,6 +2,7 @@
 
 use crate::display::console::{BLACK, BLUE, CYAN, GREEN, MAGENTA, RED, WHITE, YELLOW};
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// Character cell in the terminal screen
 #[derive(Clone, Copy, Debug)]
@@ -539,30 +540,6 @@ impl Default for Scrollback {
 
 // ─── System-wide clipboard wrappers ───────────────────────────────────
 
-/// The terminal's copy/paste now shares the system-wide clipboard
-/// ([`crate::clipboard`]). This static buffer is only a read-through
-/// cache so `paste_from_clipboard` / `clipboard_str` can keep returning a
-/// `&'static` slice; the authoritative text lives in `crate::clipboard`.
-static mut CLIP_BUF: [u8; crate::clipboard::MAX_CLIPBOARD_BYTES] =
-    [0; crate::clipboard::MAX_CLIPBOARD_BYTES];
-static mut CLIP_LEN: usize = 0;
-
-/// Refresh the static buffer from the system clipboard and return it.
-fn sync_clip_buf() -> &'static [u8] {
-    let text = crate::clipboard::text().unwrap_or_default();
-    let bytes = text.as_bytes();
-    // SAFETY: CLIP_BUF and CLIP_LEN are only touched here and read by the
-    // callers of paste_from_clipboard / clipboard_str, all on the kernel's
-    // single UI thread, so there are no concurrent aliases. The returned
-    // slice is consumed synchronously before anything mutates the clipboard.
-    unsafe {
-        let len = bytes.len().min(CLIP_BUF.len());
-        CLIP_BUF[..len].copy_from_slice(&bytes[..len]);
-        CLIP_LEN = len;
-        &CLIP_BUF[..CLIP_LEN]
-    }
-}
-
 /// Copy text to the system-wide clipboard.
 pub fn copy_to_clipboard(text: &[u8]) {
     let s = core::str::from_utf8(text).unwrap_or("");
@@ -570,8 +547,8 @@ pub fn copy_to_clipboard(text: &[u8]) {
 }
 
 /// Paste from the system-wide clipboard.
-pub fn paste_from_clipboard() -> &'static [u8] {
-    sync_clip_buf()
+pub fn paste_from_clipboard() -> Vec<u8> {
+    clipboard_str().into_bytes()
 }
 
 /// Check if the system clipboard has content.
@@ -579,7 +556,7 @@ pub fn clipboard_has_content() -> bool {
     crate::clipboard::has_text()
 }
 
-/// Get clipboard content as a string slice.
-pub fn clipboard_str() -> &'static str {
-    core::str::from_utf8(sync_clip_buf()).unwrap_or("")
+/// The clipboard content, empty when there is none.
+pub fn clipboard_str() -> String {
+    crate::clipboard::text().unwrap_or_default()
 }

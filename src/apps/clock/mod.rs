@@ -20,6 +20,7 @@ use crate::clock::{local_at, use_24_hour};
 use crate::display::fb::FramebufferInfo;
 use crate::display::graphics::{draw_line, fill_circle, fill_rect};
 use crate::display::text::{self, Face, TextStyle};
+use crate::sync::spinlock::Spinlock;
 use crate::wm::hit_region::{self, HitKind};
 use crate::wm::notifications;
 use crate::wm::theme::{self, Theme};
@@ -108,6 +109,7 @@ impl Tab {
 }
 
 /// Shared state between the window renderer and the shell `clock` command.
+#[derive(Clone, Copy)]
 pub struct Clock {
     /// Currently selected tab.
     pub tab: Tab,
@@ -131,7 +133,7 @@ pub struct Clock {
     pub timer_done: bool,
 }
 
-static mut CLOCK: Option<Clock> = None;
+static CLOCK: Spinlock<Clock> = Spinlock::new(Clock::new());
 
 /// Initialise the Clock application.
 pub fn init() {
@@ -156,25 +158,24 @@ pub fn open_window() {
 
 /// Switch the visible tab.
 pub fn set_tab(tab: Tab) {
-    get().tab = tab;
+    CLOCK.lock().tab = tab;
     crate::wm::dirty::mark();
 }
 
 /// Start the stopwatch.
 pub fn stopwatch_start() {
-    unsafe {
-        let c = CLOCK.as_mut().expect("Clock not initialized");
-        if !c.stopwatch_running {
-            c.stopwatch_start = ArchTimer::uptime_ms();
-            c.stopwatch_running = true;
-        }
+    let mut c = CLOCK.lock();
+    if !c.stopwatch_running {
+        c.stopwatch_start = ArchTimer::uptime_ms();
+        c.stopwatch_running = true;
     }
+    drop(c);
     crate::wm::dirty::mark();
 }
 
 /// Stop the stopwatch (accumulating elapsed time).
 pub fn stopwatch_stop() {
-    let c = get();
+    let mut c = CLOCK.lock();
     if c.stopwatch_running {
         c.stopwatch_ms = c
             .stopwatch_ms
@@ -186,7 +187,7 @@ pub fn stopwatch_stop() {
 
 /// Reset the stopwatch.
 pub fn stopwatch_reset() {
-    let c = get();
+    let mut c = CLOCK.lock();
     c.stopwatch_ms = 0;
     c.stopwatch_start = 0;
     c.stopwatch_running = false;
@@ -197,7 +198,7 @@ pub fn stopwatch_reset() {
 
 /// Record a stopwatch lap (newest first, capped at MAX_LAPS).
 pub fn stopwatch_lap() {
-    let c = get();
+    let mut c = CLOCK.lock();
     let now = elapsed_stopwatch(&c);
     for i in (1..MAX_LAPS).rev() {
         c.stopwatch_laps[i] = c.stopwatch_laps[i - 1];
@@ -209,7 +210,7 @@ pub fn stopwatch_lap() {
 
 /// Set (and start) the timer from `seconds`.
 pub fn timer_set(seconds: u64) {
-    let c = get();
+    let mut c = CLOCK.lock();
     c.timer_ms = seconds * MS_PER_SEC;
     c.timer_running = seconds > 0;
     c.timer_end = if c.timer_running {
@@ -223,9 +224,9 @@ pub fn timer_set(seconds: u64) {
 
 /// Pause / resume the timer.
 pub fn timer_toggle() {
-    let c = get();
+    let mut c = CLOCK.lock();
     if c.timer_running {
-        c.timer_ms = remaining_timer(c);
+        c.timer_ms = remaining_timer(&c);
         c.timer_running = false;
     } else if c.timer_ms > 0 && !c.timer_done {
         c.timer_end = ArchTimer::uptime_ms().saturating_add(c.timer_ms);
@@ -236,7 +237,7 @@ pub fn timer_toggle() {
 
 /// Reset the timer.
 pub fn timer_reset() {
-    let c = get();
+    let mut c = CLOCK.lock();
     c.timer_ms = 0;
     c.timer_end = 0;
     c.timer_running = false;
@@ -246,7 +247,7 @@ pub fn timer_reset() {
 
 /// Adjust timer minutes by `delta` (clamps at zero).
 pub fn timer_adjust_minutes(delta: i64) {
-    let c = get();
+    let mut c = CLOCK.lock();
     let m = (c.timer_ms / MS_PER_MIN) as i64;
     let new_m = (m + delta).max(0) as u64;
     c.timer_ms = new_m * MS_PER_MIN + (c.timer_ms % MS_PER_MIN);
@@ -257,7 +258,7 @@ pub fn timer_adjust_minutes(delta: i64) {
 
 /// Adjust timer seconds by `delta` (clamps at zero).
 pub fn timer_adjust_seconds(delta: i64) {
-    let c = get();
+    let mut c = CLOCK.lock();
     let s = ((c.timer_ms % MS_PER_MIN) / MS_PER_SEC) as i64;
     let new_s = (s + delta).clamp(0, 59) as u64;
     let m = c.timer_ms / MS_PER_MIN;
@@ -270,9 +271,9 @@ pub fn timer_adjust_seconds(delta: i64) {
 /// Status line for `clock status`. While the stopwatch runs, reports the
 /// elapsed time (not just the accumulated stopped time).
 pub fn status_line() -> alloc::string::String {
-    let c = get();
+    let c = state();
     let stopwatch_ms = if c.stopwatch_running {
-        elapsed_stopwatch(c)
+        elapsed_stopwatch(&c)
     } else {
         c.stopwatch_ms
     };
@@ -291,18 +292,13 @@ pub fn status_line() -> alloc::string::String {
     )
 }
 
-/// Global mutable access.
-fn get() -> &'static mut Clock {
-    unsafe {
-        if CLOCK.is_none() {
-            CLOCK = Some(Clock::new());
-        }
-        CLOCK.as_mut().expect("Clock not initialized")
-    }
+/// A copy of the current state, for reading without holding the lock.
+fn state() -> Clock {
+    *CLOCK.lock()
 }
 
 impl Clock {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             tab: Tab::Clock,
             stopwatch_ms: 0,
@@ -355,33 +351,36 @@ pub fn render_clock_window(fb: &FramebufferInfo) {
         &target, win_id, win.x, win.y, win.w, win.h, TITLE, focused,
     );
     hit_region::set_handler(win_id, on_hit);
-    let c = get();
-    // Advance running timers once per render pass.
-    if c.timer_running && ArchTimer::uptime_ms() >= c.timer_end {
-        drop(c);
-        finish_timer();
-    }
-    let c = get();
+    let c = state();
     match c.tab {
         Tab::Clock => render_face_tab(&target, win_id, cx, cy, cw, ch),
         Tab::Stopwatch => render_stopwatch_tab(&target, win_id, cx, cy, cw, ch),
         Tab::Timer => render_timer_tab(&target, win_id, cx, cy, cw, ch),
     }
     render_tab_bar(&target, win_id, cx, cy, cw, ch, c.tab);
-    // Keep repainting while a timer or stopwatch runs so timer completion is
-    // detected and the stopwatch display advances (heartbeat cadence).
+    // Keep repainting while a timer or stopwatch runs so the readout advances
+    // (heartbeat cadence).
     if c.timer_running || c.stopwatch_running {
         crate::wm::dirty::mark();
     }
-    drop(c);
 }
 
-/// Finish a timer that just reached zero: post the notification once.
-fn finish_timer() {
-    let c = get();
+/// Finish the timer once it is due. Called every WM tick, so it does not
+/// matter whether the Clock window is open, minimised or closed.
+pub fn tick() {
+    expire_timer(ArchTimer::uptime_ms());
+}
+
+/// Post the notification, once, if the running timer has reached zero.
+fn expire_timer(now_ms: u64) {
+    let mut c = CLOCK.lock();
+    if !c.timer_running || now_ms < c.timer_end {
+        return;
+    }
     c.timer_running = false;
     c.timer_ms = 0;
     c.timer_done = true;
+    drop(c);
     notifications::post("Timer finished", "Time's up", notifications::Level::Info);
     crate::wm::dirty::mark();
 }
@@ -527,12 +526,11 @@ fn render_stopwatch_tab(
     cw: u32,
     _ch: u32,
 ) {
-    let c = get();
+    let c = state();
     let ms = elapsed_stopwatch(&c);
     render_stopwatch_readout(target, cx, cy, cw, ms);
     render_stopwatch_buttons(target, win_id, cx, cy, cw, &c);
     render_stopwatch_laps(target, cx, cy, &c);
-    drop(c);
 }
 
 /// Large `mm:ss.cc` readout.
@@ -638,7 +636,7 @@ fn render_stopwatch_laps(target: &FramebufferInfo, cx: u32, cy: u32, c: &Clock) 
 
 /// Timer tab.
 fn render_timer_tab(target: &FramebufferInfo, win_id: u32, cx: u32, cy: u32, cw: u32, _ch: u32) {
-    let c = get();
+    let c = state();
     let rem = remaining_timer(&c);
     render_timer_readout(target, cx, cy, cw, rem, c.timer_done);
     render_timer_adjust_row(
@@ -662,7 +660,6 @@ fn render_timer_tab(target: &FramebufferInfo, win_id: u32, cx: u32, cy: u32, cw:
         23,
     );
     render_timer_control_buttons(target, win_id, cx, cy, cw, &c);
-    drop(c);
 }
 
 /// `mm:ss.cc` for a duration in milliseconds.
@@ -768,8 +765,7 @@ fn render_timer_control_buttons(
     let btn_y = cy + 255;
     let total_w = 2 * BTN_W + BTN_GAP;
     let start_x = (cx as i32 + cw as i32 / 2 - total_w as i32 / 2) as u32;
-    // Left button is always Start/Pause; right button is always Reset.
-    let label = if c.timer_running { "Pause" } else { "Start" };
+    let [label, reset] = timer_button_labels(c.timer_running);
     let kind = if c.timer_running {
         ButtonKind::Secondary
     } else {
@@ -786,10 +782,15 @@ fn render_timer_control_buttons(
         BTN_W,
         BTN_H,
         31,
-        "Reset",
+        reset,
         ButtonKind::Secondary,
         true,
     );
+}
+
+/// Labels of the two Timer buttons, left to right: Start/Pause, then Reset.
+fn timer_button_labels(is_running: bool) -> [&'static str; 2] {
+    [if is_running { "Pause" } else { "Start" }, "Reset"]
 }
 
 /// Tab bar: three segmented buttons at the bottom of the window.
@@ -901,7 +902,7 @@ fn on_hit_tab(tag: u32) -> bool {
 fn on_hit_stopwatch(tag: u32) -> bool {
     match tag {
         10 => {
-            if get().stopwatch_running {
+            if state().stopwatch_running {
                 stopwatch_stop();
             } else {
                 stopwatch_start();
@@ -933,14 +934,14 @@ mod tests {
     #[test]
     fn stopwatch_start_stop_accumulates() {
         stopwatch_reset();
-        assert!(!get().stopwatch_running);
+        assert!(!state().stopwatch_running);
         stopwatch_start();
-        assert!(get().stopwatch_running);
+        assert!(state().stopwatch_running);
         stopwatch_stop();
-        assert!(!get().stopwatch_running);
+        assert!(!state().stopwatch_running);
         // Stopping an already-stopped watch is a no-op.
         stopwatch_stop();
-        assert!(!get().stopwatch_running);
+        assert!(!state().stopwatch_running);
     }
 
     #[test]
@@ -949,7 +950,7 @@ mod tests {
         for _ in 0..7 {
             stopwatch_lap();
         }
-        assert_eq!(get().stopwatch_lap_count, MAX_LAPS);
+        assert_eq!(state().stopwatch_lap_count, MAX_LAPS);
     }
 
     #[test]
@@ -957,38 +958,35 @@ mod tests {
         timer_reset();
         timer_set(60);
         timer_adjust_minutes(-100);
-        assert_eq!(get().timer_ms / MS_PER_MIN, 0);
+        assert_eq!(state().timer_ms / MS_PER_MIN, 0);
     }
 
     #[test]
-    fn timer_counts_down_and_finishes_once() {
+    fn a_due_timer_finishes_without_a_window_and_only_once() {
+        let _guard = crate::test_support::serial_guard();
         timer_reset();
         timer_set(1);
-        {
-            let c = get();
-            assert!(c.timer_running);
-            assert!(!c.timer_done);
-        }
-        finish_timer();
-        let c = get();
-        assert!(!c.timer_running);
-        assert!(c.timer_done);
-        assert_eq!(c.timer_ms, 0);
-        // Finishing again is idempotent: the notification posts once.
-        finish_timer();
-        assert!(get().timer_done);
+        let end = state().timer_end;
+        let posted = notifications::total_posted();
+        expire_timer(end - 1);
+        assert!(state().timer_running);
+        expire_timer(end);
+        expire_timer(end + 1);
+        assert!(state().timer_done);
+        assert!(!state().timer_running);
+        assert_eq!(state().timer_ms, 0);
+        assert_eq!(notifications::total_posted(), posted + 1);
     }
 
     #[test]
     fn timer_toggle_sets_done_flag() {
         timer_reset();
         timer_set(1);
-        let c = get();
+        let c = state();
         assert!(c.timer_running);
         assert!(!c.timer_done);
-        drop(c);
         timer_toggle();
-        assert!(!get().timer_running);
+        assert!(!state().timer_running);
     }
 
     #[test]
@@ -1025,13 +1023,13 @@ mod tests {
     #[test]
     fn lap_enabled_only_while_running() {
         stopwatch_reset();
-        assert!(!get().stopwatch_running);
+        assert!(!state().stopwatch_running);
         stopwatch_start();
-        assert!(get().stopwatch_running);
+        assert!(state().stopwatch_running);
         // Lap is enabled exactly while running.
-        assert!(get().stopwatch_running);
+        assert!(state().stopwatch_running);
         stopwatch_stop();
-        assert!(!get().stopwatch_running);
+        assert!(!state().stopwatch_running);
     }
 
     #[test]
@@ -1052,12 +1050,7 @@ mod tests {
 
     #[test]
     fn timer_buttons_have_distinct_labels() {
-        // Left button is always Start/Pause, right button always Reset.
-        let render = |running: bool| -> (&'static str, &'static str) {
-            let label = if running { "Pause" } else { "Start" };
-            (label, "Reset")
-        };
-        assert_eq!(render(false), ("Start", "Reset"));
-        assert_eq!(render(true), ("Pause", "Reset"));
+        assert_eq!(timer_button_labels(false), ["Start", "Reset"]);
+        assert_eq!(timer_button_labels(true), ["Pause", "Reset"]);
     }
 }

@@ -10,8 +10,8 @@
 use crate::sync::spinlock::Spinlock;
 use crate::wm::window;
 
-/// Longest command line the Terminal accepts.
-const MAX_LINE: usize = 256;
+/// Most input the Terminal holds before Enter, all pasted lines together.
+const MAX_LINE: usize = 1024;
 /// Set-1 scancode of Enter.
 const SC_ENTER: u8 = 0x1C;
 /// Set-1 scancode of Backspace.
@@ -31,7 +31,7 @@ const ERASE_LAST: &str = "\u{8} \u{8}";
 /// Clear screen and home the cursor.
 const CLEAR_SCREEN: &str = "\x1B[2J\x1B[H";
 
-/// The command line being typed.
+/// The input being typed: one command line, or several after a paste.
 pub struct LineBuffer {
     bytes: [u8; MAX_LINE],
     len: usize,
@@ -55,6 +55,30 @@ impl LineBuffer {
         self.bytes[self.len] = c as u8;
         self.len += 1;
         true
+    }
+
+    /// Append pasted text, line breaks included, and return what was added.
+    /// Characters a command line cannot hold are dropped and tabs become
+    /// spaces. `None`, leaving the input untouched, when it does not all fit:
+    /// a truncated command must never be run.
+    pub fn paste(&mut self, text: &str) -> Option<alloc::string::String> {
+        let added: alloc::string::String = text
+            .replace("\r\n", "\n")
+            .chars()
+            .map(|c| match c {
+                '\r' => '\n',
+                '\t' => ' ',
+                _ => c,
+            })
+            .filter(|c| *c == '\n' || (' '..='~').contains(c))
+            .collect();
+        let end = self
+            .len
+            .checked_add(added.len())
+            .filter(|&end| end <= MAX_LINE)?;
+        self.bytes[self.len..end].copy_from_slice(added.as_bytes());
+        self.len = end;
+        Some(added)
     }
 
     /// Remove the last character; false if the line was already empty.
@@ -121,12 +145,17 @@ fn prompt() {
     echo(&crate::shell::gui_prompt());
 }
 
-/// Run the typed line and print the next prompt.
+/// Echo input text; a line break in it needs a carriage return on the VT.
+fn echo_input(text: &str) {
+    echo(&text.replace('\n', "\r\n"));
+}
+
+/// Run the typed lines in order and print the next prompt.
 fn submit() {
-    let line = LINE.lock().take();
+    let input = LINE.lock().take();
     echo("\r\n");
-    if !line.is_empty() {
-        crate::console::with_terminal_mirror(|| crate::shell::execute_for_gui(&line));
+    for line in input.lines().filter(|line| !line.is_empty()) {
+        crate::console::with_terminal_mirror(|| crate::shell::execute_for_gui(line));
     }
     if !crate::shell::foreground::holds_prompt() {
         prompt();
@@ -149,65 +178,62 @@ fn cancel_line() {
 fn clear_screen() {
     echo(CLEAR_SCREEN);
     prompt();
-    let typed = alloc::string::String::from(LINE.lock().as_str());
-    echo(&typed);
+    echo_input(&current_line());
 }
 
-/// Paste the clipboard into the typed command line. Each newline in the
-/// pasted text submits the current line (Enter); any trailing text without
-/// a newline is inserted at the end of the line and echoed. Returns true if
-/// anything was pasted.
+/// Insert the clipboard at the cursor, the end of the typed input. Nothing
+/// runs until the user presses Enter (bracketed-paste behaviour). Returns
+/// true if anything was pasted.
 pub fn paste_into_line() -> bool {
     let Some(clip) = crate::wm::clipboard::text() else {
         return false;
     };
-    if clip.is_empty() {
-        return false;
-    }
-    let mut consumed = false;
-    let mut rest = clip.as_str();
-    // Every newline terminates a line: store it, echo it, submit it.
-    while let Some(idx) = rest.find('\n') {
-        let (line, remaining) = rest.split_at(idx);
-        let line = line.trim_end_matches('\r');
-        replace_line(line);
-        echo(line);
-        submit();
-        rest = &remaining[1..];
-        consumed = true;
-    }
-    // Trailing text without a newline is appended to the typed line.
-    let tail = rest.trim_end_matches('\r');
-    if !tail.is_empty() {
-        append_line(tail);
-        echo(tail);
-        consumed = true;
-    }
-    consumed
-}
-
-/// Replace the typed line with `text` without submitting it.
-fn replace_line(text: &str) {
-    let mut line = LINE.lock();
-    line.clear();
-    for c in text.chars() {
-        let _ = line.push(c);
+    let added = LINE.lock().paste(&clip);
+    match added {
+        Some(text) if !text.is_empty() => {
+            echo_input(&text);
+            true
+        }
+        Some(_) => false,
+        None => {
+            let message = alloc::format!("Paste exceeds {MAX_LINE} characters");
+            crate::wm::notifications::error("Terminal", &message);
+            false
+        }
     }
 }
 
-/// Append `text` to the end of the typed line, clamped to MAX_LINE.
-fn append_line(text: &str) {
-    let mut combined = alloc::string::String::new();
-    {
-        let line = LINE.lock();
-        combined.push_str(line.as_str());
-    }
-    combined.push_str(text);
-    let trimmed: alloc::string::String = combined.chars().take(MAX_LINE).collect();
+/// Backspace: remove the last character and take it off the screen.
+fn erase_last() {
     let mut line = LINE.lock();
-    line.clear();
-    for c in trimmed.chars() {
-        let _ = line.push(c);
+    let joins_lines = line.as_str().ends_with('\n');
+    if !line.backspace() {
+        return;
+    }
+    if !joins_lines {
+        drop(line);
+        echo(ERASE_LAST);
+        return;
+    }
+    let (column, is_first) = match line.as_str().rsplit_once('\n') {
+        Some((_, last)) => (last.len(), false),
+        None => (line.as_str().len(), true),
+    };
+    drop(line);
+    let prompt_width = if is_first {
+        crate::shell::gui_prompt().chars().count()
+    } else {
+        0
+    };
+    cursor_up_to(column + prompt_width);
+}
+
+/// Move the VT cursor to `column` of the row above.
+fn cursor_up_to(column: usize) {
+    echo("\x1B[A\r");
+    // CSI 0 C still moves one column, so it is only sent for a real offset.
+    if column > 0 {
+        echo(&alloc::format!("\x1B[{column}C"));
     }
 }
 
@@ -250,11 +276,7 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
     }
     match scancode {
         SC_ENTER => submit(),
-        SC_BACKSPACE => {
-            if LINE.lock().backspace() {
-                echo(ERASE_LAST);
-            }
-        }
+        SC_BACKSPACE => erase_last(),
         _ => return type_char(ch),
     }
     true
@@ -323,6 +345,22 @@ mod tests {
         }
         assert!(!line.push('y'));
         assert_eq!(line.as_str().len(), MAX_LINE);
+    }
+
+    #[test]
+    fn paste_keeps_typed_text_and_holds_line_breaks() {
+        let mut line = LineBuffer::new();
+        line.push('a');
+        assert_eq!(line.paste("b\r\nc\td\n\x1b").as_deref(), Some("b\nc d\n"));
+        assert_eq!(line.as_str(), "ab\nc d\n");
+    }
+
+    #[test]
+    fn a_paste_that_does_not_fit_changes_nothing() {
+        let mut line = LineBuffer::new();
+        line.push('a');
+        assert_eq!(line.paste(&"x".repeat(MAX_LINE)), None);
+        assert_eq!(line.as_str(), "a");
     }
 
     #[test]

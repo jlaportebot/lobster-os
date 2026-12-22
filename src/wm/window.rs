@@ -134,13 +134,14 @@ static WIN_COUNT: Spinlock<usize> = Spinlock::new(0);
 static NEXT_WIN_ID: Spinlock<u32> = Spinlock::new(1);
 static FOCUSED_ID: Spinlock<u32> = Spinlock::new(0);
 
-/// Double-click tracking for title-bar maximize
-static mut LAST_TITLE_CLICK_MS: u64 = 0;
-static mut LAST_TITLE_CLICK_WIN: u32 = 0;
+/// The last title-bar press as `(window id, uptime ms)`, for double clicks.
+static LAST_TITLE_CLICK: Spinlock<(u32, u64)> = Spinlock::new((0, 0));
+/// Two title-bar presses this close together (ms) maximize the window.
+const DOUBLE_CLICK_MS: u64 = 400;
 
 /// Drag-to-edge snap: when a drag ends with the window at a screen edge,
 /// snap it to that half (Windows-style).
-static mut SNAP_PREVIEW: Option<(u32, u32, u32, u32)> = None; // (x,y,w,h) preview rect
+static SNAP_PREVIEW: Spinlock<Option<(u32, u32, u32, u32)>> = Spinlock::new(None);
 
 /// Drag state for window moving
 static DRAG_WIN_ID: Spinlock<u32> = Spinlock::new(0);
@@ -224,12 +225,30 @@ pub fn resize_zone_at(cx: u32, cy: u32, x: u32, y: u32, w: u32, h: u32) -> Optio
     }
 }
 
-/// Clamp a dragged origin so the far edge stays fixed and the window never
-/// shrinks below `min_size`. Returns the new origin.
+/// Resize one axis and return its new `(origin, length)`. The edge that is
+/// not dragged stays put. A window already shorter than `min` keeps its
+/// length as the floor: it may grow, but is never forced to.
 #[must_use]
-fn clamp_origin(start: u32, far_edge: u32, min_size: u32, delta: i32) -> u32 {
-    let max_origin = far_edge.saturating_sub(min_size);
-    (start as i32 + delta).clamp(0, max_origin as i32) as u32
+fn resize_axis(
+    (start, len): (u32, u32),
+    delta: i32,
+    (moves_start, moves_end): (bool, bool),
+    min: u32,
+    screen: u32,
+) -> (u32, u32) {
+    let floor = min.min(len);
+    if moves_start {
+        let far = start.saturating_add(len);
+        let max_origin = far.saturating_sub(floor) as i32;
+        let origin = (start as i32 + delta).clamp(0, max_origin) as u32;
+        (origin, far - origin)
+    } else if moves_end {
+        let max = screen.saturating_sub(start).max(floor) as i32;
+        let new_len = (len as i32 + delta).clamp(floor as i32, max) as u32;
+        (start, new_len)
+    } else {
+        (start, len)
+    }
 }
 
 #[must_use]
@@ -279,33 +298,21 @@ pub fn resize_zone_geometry(
     screen_w: u32,
     screen_h: u32,
 ) -> (u32, u32, u32, u32) {
-    let right_edge = start_x.saturating_add(start_w);
-    let bottom_edge = start_y.saturating_add(start_h);
-    let ox = clamp_origin(start_x, right_edge, MIN_WINDOW_W, dx);
-    let oy = clamp_origin(start_y, bottom_edge, MIN_WINDOW_H, dy);
-    let max_w = screen_w.saturating_sub(start_x);
-    let max_h = screen_h.saturating_sub(start_y);
-    let nw = ((start_w as i32 + dx).max(MIN_WINDOW_W as i32) as u32).min(max_w);
-    let nh = ((start_h as i32 + dy).max(MIN_WINDOW_H as i32) as u32).min(max_h);
-    let new_x = if moves_left(zone) { ox } else { start_x };
-    let new_y = if moves_top(zone) { oy } else { start_y };
-    let nw_l = right_edge.saturating_sub(new_x).max(MIN_WINDOW_W);
-    let nh_t = bottom_edge.saturating_sub(new_y).max(MIN_WINDOW_H);
-    let new_w = if moves_right(zone) {
-        nw
-    } else if moves_left(zone) {
-        nw_l
-    } else {
-        start_w
-    };
-    let new_h = if moves_bottom(zone) {
-        nh
-    } else if moves_top(zone) {
-        nh_t
-    } else {
-        start_h
-    };
-    (new_x, new_y, new_w, new_h)
+    let (x, w) = resize_axis(
+        (start_x, start_w),
+        dx,
+        (moves_left(zone), moves_right(zone)),
+        MIN_WINDOW_W,
+        screen_w,
+    );
+    let (y, h) = resize_axis(
+        (start_y, start_h),
+        dy,
+        (moves_top(zone), moves_bottom(zone)),
+        MIN_WINDOW_H,
+        screen_h,
+    );
+    (x, y, w, h)
 }
 
 /// Pure pick of a drag-to-edge snap target for a pointer over a screen.
@@ -552,46 +559,81 @@ pub fn move_window(id: u32, x: u32, y: u32) {
     }
 }
 
-/// Resize a window
+/// Resize a window. Requests under the minimum size are ignored.
 pub fn resize(id: u32, w: u32, h: u32) {
-    crate::wm::dirty::mark();
-    let mut windows = WINDOWS.lock();
-    for i in 0..MAX_WINDOWS {
-        if windows[i].active && windows[i].id == id {
-            if w < MIN_WINDOW_W || h < MIN_WINDOW_H {
-                return;
-            }
-            // Free old content buffer
-            let old_ptr = windows[i].content_ptr();
-            if !old_ptr.is_null() && windows[i].content_size > 0 {
-                let layout =
-                    core::alloc::Layout::from_size_align(windows[i].content_size, 16).unwrap();
-                unsafe { crate::memory::heap::heap_free(old_ptr as *mut u8, layout) };
-                windows[i].set_content_ptr(core::ptr::null_mut());
-            }
-            windows[i].w = w;
-            windows[i].h = h;
-            windows[i].client_w = w.saturating_sub(2 * BORDER_W);
-            windows[i].client_h = h.saturating_sub(TITLE_BAR_H + BORDER_W);
-            // Allocate new content buffer
-            let content_pixels = (windows[i].client_w * windows[i].client_h) as usize;
-            windows[i].content_size = content_pixels * 4;
-            if content_pixels > 0 {
-                let layout =
-                    core::alloc::Layout::from_size_align(windows[i].content_size, 16).unwrap();
-                let ptr = unsafe { crate::memory::heap::heap_alloc(layout) };
-                if !ptr.is_null() {
-                    unsafe { core::ptr::write_bytes(ptr, 0, windows[i].content_size) };
-                    windows[i].set_content_ptr(ptr as *mut u32);
-                }
-            }
-            let x = windows[i].x;
-            let y = windows[i].y;
-            drop(windows);
-            compositor::update_layer(id, x, y, w, h);
-            return;
-        }
+    if w < MIN_WINDOW_W || h < MIN_WINDOW_H {
+        return;
     }
+    if let Some((x, y, _, _)) = get_info(id) {
+        set_geometry(id, x, y, w, h);
+    }
+}
+
+/// Give a window its new rectangle in one step. The caller has already
+/// decided it is acceptable.
+fn set_geometry(id: u32, x: u32, y: u32, w: u32, h: u32) {
+    let mut windows = WINDOWS.lock();
+    let Some(win) = windows.iter_mut().find(|win| win.active && win.id == id) else {
+        return;
+    };
+    let is_resized = (win.w, win.h) != (w, h);
+    if is_resized {
+        free_content(win);
+        win.w = w;
+        win.h = h;
+        win.client_w = w.saturating_sub(2 * BORDER_W);
+        win.client_h = h.saturating_sub(TITLE_BAR_H + BORDER_W);
+        alloc_content(win);
+    }
+    win.x = x;
+    win.y = y;
+    win.client_x = x + BORDER_W;
+    win.client_y = y + TITLE_BAR_H;
+    drop(windows);
+    // A move only recomposes on the scene path; surfaces do not depend on
+    // position, so only a new size needs the apps to draw again.
+    #[cfg(not(feature = "qemu_raspi5b"))]
+    crate::wm::dirty::mark();
+    compositor::update_layer(id, x, y, w, h);
+    if is_resized {
+        crate::wm::dirty::mark();
+    }
+}
+
+/// Free a window's content buffer; it no longer fits after a resize.
+fn free_content(win: &mut Window) {
+    let old_ptr = win.content_ptr();
+    if old_ptr.is_null() || win.content_size == 0 {
+        return;
+    }
+    let Ok(layout) = core::alloc::Layout::from_size_align(win.content_size, 16) else {
+        return;
+    };
+    // SAFETY: the pointer came from the kernel heap with this size and
+    // alignment, and is cleared below so it cannot be freed or read again.
+    unsafe { crate::memory::heap::heap_free(old_ptr as *mut u8, layout) };
+    win.set_content_ptr(core::ptr::null_mut());
+}
+
+/// Allocate a zeroed content buffer for a window's current client size. A
+/// window the heap cannot serve is left without one.
+fn alloc_content(win: &mut Window) {
+    let content_pixels = (win.client_w * win.client_h) as usize;
+    win.content_size = content_pixels * 4;
+    if content_pixels == 0 {
+        return;
+    }
+    let Ok(layout) = core::alloc::Layout::from_size_align(win.content_size, 16) else {
+        return;
+    };
+    // SAFETY: the layout has a non-zero size.
+    let ptr = unsafe { crate::memory::heap::heap_alloc(layout) };
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: `ptr` is a fresh allocation of exactly `content_size` bytes.
+    unsafe { core::ptr::write_bytes(ptr, 0, win.content_size) };
+    win.set_content_ptr(ptr as *mut u32);
 }
 
 /// Minimize a window
@@ -835,215 +877,220 @@ fn handle_keypress(scancode: u8) {
 }
 
 /// Handle mouse movement — process drag and resize operations
-fn handle_mouse_move(dx: i16, dy: i16) {
+fn handle_mouse_move(_dx: i16, _dy: i16) {
     let dragging = *DRAGGING.lock();
     let resizing = *RESIZING.lock();
-
     if dragging {
-        let drag_win_id = *DRAG_WIN_ID.lock();
-        if drag_win_id != 0 {
-            let (cx, cy) = crate::wm::input::cursor_pos();
-            let start_cx = *DRAG_START_CURSOR_X.lock();
-            let start_cy = *DRAG_START_CURSOR_Y.lock();
-            let win_start_x = *DRAG_WIN_START_X.lock();
-            let win_start_y = *DRAG_WIN_START_Y.lock();
+        drag_to_pointer();
+    } else if resizing {
+        resize_to_pointer();
+    }
+}
 
-            let mut armed = DRAG_ARMED.lock();
-            if !*armed {
-                let ddx = cx as i32 - start_cx;
-                let ddy = cy as i32 - start_cy;
-                let t = crate::wm::config::DRAG_THRESHOLD_PX as i32;
-                if ddx * ddx + ddy * ddy < t * t {
-                    return;
-                }
-                *armed = true;
-            }
-            drop(armed);
-
-            let new_x = (win_start_x as i32 + cx as i32 - start_cx).max(0) as u32;
-            let new_y = (win_start_y as i32 + cy as i32 - start_cy).max(0) as u32;
-            move_window(drag_win_id, new_x, new_y);
-
-            // Drag-to-edge snap preview: translucent rect of the target half
-            // (left/right) or full screen (top edge), shown while the pointer
-            // is within SNAP_EDGE_PX of an edge; cleared when it moves away.
-            if let Some(fb) = compositor::fb_info() {
-                let (cx, cy) = crate::wm::input::cursor_pos();
-                let preview =
-                    snap_target((cx, cy), (fb.width, fb.height)).map(|target| match target {
-                        SnapPosition::Left => (0, 0, fb.width / 2, fb.height),
-                        SnapPosition::Right => (fb.width / 2, 0, fb.width / 2, fb.height),
-                        SnapPosition::Full => (0, 0, fb.width, fb.height),
-                        _ => (0, 0, fb.width, fb.height),
-                    });
-                unsafe {
-                    SNAP_PREVIEW = preview;
-                }
-            }
-        }
+/// Move the dragged window with the pointer and update the snap preview.
+fn drag_to_pointer() {
+    let win_id = *DRAG_WIN_ID.lock();
+    if win_id == 0 {
         return;
     }
-
-    if resizing {
-        let resize_id = *RESIZE_WIN_ID.lock();
-        if resize_id != 0 {
-            let (cx, cy) = crate::wm::input::cursor_pos();
-            let start_cx = *RESIZE_START_CURSOR_X.lock();
-            let start_cy = *RESIZE_START_CURSOR_Y.lock();
-            let start_x = *RESIZE_START_X.lock();
-            let start_y = *RESIZE_START_Y.lock();
-            let start_w = *RESIZE_START_W.lock();
-            let start_h = *RESIZE_START_H.lock();
-            let zone = *RESIZE_EDGE.lock();
-
-            let dx_total = cx as i32 - start_cx;
-            let dy_total = cy as i32 - start_cy;
-
-            let fb = match compositor::fb_info() {
-                Some(fb) => fb,
-                None => return,
-            };
-            let (new_x, new_y, new_w, new_h) = resize_zone_geometry(
-                zone, start_x, start_y, start_w, start_h, dx_total, dy_total, fb.width, fb.height,
-            );
-            move_window(resize_id, new_x, new_y);
-            resize(resize_id, new_w, new_h);
-        }
+    let (cx, cy) = crate::wm::input::cursor_pos();
+    let dx = cx as i32 - *DRAG_START_CURSOR_X.lock();
+    let dy = cy as i32 - *DRAG_START_CURSOR_Y.lock();
+    if !arm_drag(dx, dy) {
         return;
     }
+    let new_x = (*DRAG_WIN_START_X.lock() as i32 + dx).max(0) as u32;
+    let new_y = (*DRAG_WIN_START_Y.lock() as i32 + dy).max(0) as u32;
+    move_window(win_id, new_x, new_y);
+    if let Some(fb) = compositor::fb_info() {
+        set_snap_preview(preview_rect((cx, cy), (fb.width, fb.height)));
+    }
+}
 
-    let _ = (dx, dy);
+/// True once the pointer has travelled far enough for the press to be a drag.
+fn arm_drag(dx: i32, dy: i32) -> bool {
+    let mut armed = DRAG_ARMED.lock();
+    let threshold = crate::wm::config::DRAG_THRESHOLD_PX as i32;
+    *armed = *armed || dx * dx + dy * dy >= threshold * threshold;
+    *armed
+}
+
+/// The rectangle previewing where a release at `pointer` would snap to: a
+/// half (left/right edge) or the whole screen (top edge).
+fn preview_rect(pointer: (u32, u32), screen: (u32, u32)) -> Option<(u32, u32, u32, u32)> {
+    let (width, height) = screen;
+    snap_target(pointer, screen).map(|target| match target {
+        SnapPosition::Left => (0, 0, width / 2, height),
+        SnapPosition::Right => (width / 2, 0, width / 2, height),
+        _ => (0, 0, width, height),
+    })
+}
+
+/// Apply the live resize for the current pointer position.
+fn resize_to_pointer() {
+    let win_id = *RESIZE_WIN_ID.lock();
+    if win_id == 0 {
+        return;
+    }
+    let Some(fb) = compositor::fb_info() else {
+        return;
+    };
+    let (cx, cy) = crate::wm::input::cursor_pos();
+    let (x, y, w, h) = resize_zone_geometry(
+        *RESIZE_EDGE.lock(),
+        *RESIZE_START_X.lock(),
+        *RESIZE_START_Y.lock(),
+        *RESIZE_START_W.lock(),
+        *RESIZE_START_H.lock(),
+        cx as i32 - *RESIZE_START_CURSOR_X.lock(),
+        cy as i32 - *RESIZE_START_CURSOR_Y.lock(),
+        fb.width,
+        fb.height,
+    );
+    set_geometry(win_id, x, y, w, h);
 }
 
 /// Handle mouse button changes — proper hit testing with focus, drag, close, resize
 fn handle_mouse_button(left: bool, _right: bool, _middle: bool) {
     if left {
-        // Left button pressed — hit test and determine action
-        let (cx, cy) = crate::wm::input::cursor_pos();
-
-        if let Some((win_id, win_x, win_y, win_w, win_h)) = window_at(cx, cy) {
-            // Check resize edge first (border area). A title-bar drag only
-            // yields to a resize within the top resize-handle strip (corners
-            // / top edge); elsewhere dragging the title bar wins.
-            if let Some(zone) = resize_zone_at(cx, cy, win_x, win_y, win_w, win_h) {
-                let in_top_strip = cy < win_y.saturating_add(RESIZE_HANDLE);
-                let is_title_drag = cy < win_y + TITLE_BAR_H && !in_top_strip;
-                if !is_title_drag {
-                    // Start resizing
-                    *RESIZE_WIN_ID.lock() = win_id;
-                    *RESIZE_START_CURSOR_X.lock() = cx as i32;
-                    *RESIZE_START_CURSOR_Y.lock() = cy as i32;
-                    *RESIZE_START_X.lock() = win_x;
-                    *RESIZE_START_Y.lock() = win_y;
-                    *RESIZE_START_W.lock() = win_w;
-                    *RESIZE_START_H.lock() = win_h;
-                    *RESIZE_EDGE.lock() = zone;
-                    *RESIZING.lock() = true;
-                    focus(win_id);
-                    return;
-                }
-            }
-
-            // Check close button
-            if is_on_close_button(cx, cy, win_x, win_y, win_w) {
-                // S6: closing an EL0 app window kills its process (its
-                // slices stop; reap frees stacks). Kernel windows just
-                // destroy as before.
-                if let Some(owner_pid) = crate::wm::user_windows::owner_of_wm(win_id) {
-                    // S6: deactivate the app's user windows NOW (not at
-                    // reap) — the WM would keep re-drawing the dead app's
-                    // pixels every dirty cycle otherwise.
-                    #[cfg(feature = "qemu_raspi5b")]
-                    crate::wm::scene::damage_window(win_id);
-                    crate::wm::user_windows::close_all_for_pid(owner_pid);
-                    crate::sched::kill(owner_pid);
-                    crate::wm::dirty::mark();
-                    return;
-                }
-                destroy(win_id);
-                return;
-            }
-
-            // Check maximize button
-            if is_on_maximize_button(cx, cy, win_x, win_y, win_w) {
-                maximize(win_id);
-                return;
-            }
-
-            // Check minimize button
-            if is_on_minimize_button(cx, cy, win_x, win_y, win_w) {
-                minimize(win_id);
-                return;
-            }
-
-            // Check title bar for dragging
-            if is_on_title_bar(cy, win_y) {
-                focus(win_id);
-
-                // Double-click on title bar → toggle maximize
-                unsafe {
-                    let now = crate::arch::ArchTimer::uptime_ms();
-                    if LAST_TITLE_CLICK_WIN == win_id
-                        && now.saturating_sub(LAST_TITLE_CLICK_MS) < 400
-                    {
-                        // Double-click: toggle maximize, no drag start
-                        LAST_TITLE_CLICK_MS = 0;
-                        LAST_TITLE_CLICK_WIN = 0;
-                        maximize(win_id);
-                        return;
-                    }
-                    LAST_TITLE_CLICK_MS = now;
-                    LAST_TITLE_CLICK_WIN = win_id;
-                }
-
-                *DRAG_WIN_ID.lock() = win_id;
-                *DRAG_START_CURSOR_X.lock() = cx as i32;
-                *DRAG_START_CURSOR_Y.lock() = cy as i32;
-                *DRAG_WIN_START_X.lock() = win_x;
-                *DRAG_WIN_START_Y.lock() = win_y;
-                *DRAG_ARMED.lock() = false;
-                *DRAGGING.lock() = true;
-                return;
-            }
-
-            // Click inside client area — just focus
-            focus(win_id);
-        }
+        press_left(crate::wm::input::cursor_pos());
     } else {
-        // Left button released — stop all drag/resize
-        let was_dragging = *DRAGGING.lock();
-        let drag_win = *DRAG_WIN_ID.lock();
+        release_left();
+    }
+}
 
-        // Drag-to-edge snap: release within SNAP_EDGE_PX of an edge snaps to
-        // a half (left/right) or full screen (top edge).
-        if was_dragging && drag_win != 0 && *DRAG_ARMED.lock() {
-            if let Some(fb) = compositor::fb_info() {
-                let (cx, cy) = crate::wm::input::cursor_pos();
-                if let Some(target) = snap_target((cx, cy), (fb.width, fb.height)) {
-                    match target {
-                        SnapPosition::Left => {
-                            resize(drag_win, fb.width / 2, fb.height);
-                            move_window(drag_win, 0, 0);
-                        }
-                        SnapPosition::Right => {
-                            resize(drag_win, fb.width / 2, fb.height);
-                            move_window(drag_win, fb.width / 2, 0);
-                        }
-                        SnapPosition::Full => maximize(drag_win),
-                        _ => {}
-                    }
-                }
-                unsafe {
-                    SNAP_PREVIEW = None;
-                }
-            }
+/// Left press on a window: resize border, title buttons, title bar, body.
+fn press_left((cx, cy): (u32, u32)) {
+    let Some((win_id, x, y, w, h)) = window_at(cx, cy) else {
+        return;
+    };
+    // Resize border first. A title-bar drag only yields to a resize within the
+    // top resize-handle strip (corners / top edge).
+    if let Some(zone) = resize_zone_at(cx, cy, x, y, w, h) {
+        let in_top_strip = cy < y.saturating_add(RESIZE_HANDLE);
+        let is_title_drag = cy < y + TITLE_BAR_H && !in_top_strip;
+        if !is_title_drag {
+            start_resize(win_id, zone, (cx, cy), (x, y, w, h));
+            return;
         }
+    }
+    if press_title_button(win_id, (cx, cy), (x, y, w)) {
+        return;
+    }
+    if is_on_title_bar(cy, y) {
+        press_title_bar(win_id, (cx, cy), (x, y));
+        return;
+    }
+    // Click inside client area — just focus
+    focus(win_id);
+}
 
-        *DRAGGING.lock() = false;
-        *DRAG_ARMED.lock() = false;
-        *DRAG_WIN_ID.lock() = 0;
-        *RESIZING.lock() = false;
-        *RESIZE_WIN_ID.lock() = 0;
+/// Record the starting state of a live resize.
+fn start_resize(
+    win_id: u32,
+    zone: ResizeZone,
+    (cx, cy): (u32, u32),
+    (x, y, w, h): (u32, u32, u32, u32),
+) {
+    *RESIZE_WIN_ID.lock() = win_id;
+    *RESIZE_START_CURSOR_X.lock() = cx as i32;
+    *RESIZE_START_CURSOR_Y.lock() = cy as i32;
+    *RESIZE_START_X.lock() = x;
+    *RESIZE_START_Y.lock() = y;
+    *RESIZE_START_W.lock() = w;
+    *RESIZE_START_H.lock() = h;
+    *RESIZE_EDGE.lock() = zone;
+    *RESIZING.lock() = true;
+    focus(win_id);
+}
+
+/// Close, maximize or minimize; true when the press was on one of them.
+fn press_title_button(win_id: u32, (cx, cy): (u32, u32), (x, y, w): (u32, u32, u32)) -> bool {
+    if is_on_close_button(cx, cy, x, y, w) {
+        close_from_title_bar(win_id);
+    } else if is_on_maximize_button(cx, cy, x, y, w) {
+        maximize(win_id);
+    } else if is_on_minimize_button(cx, cy, x, y, w) {
+        minimize(win_id);
+    } else {
+        return false;
+    }
+    true
+}
+
+/// Closing an EL0 app window kills its process (reap frees the stacks);
+/// kernel windows are just destroyed.
+fn close_from_title_bar(win_id: u32) {
+    let Some(owner_pid) = crate::wm::user_windows::owner_of_wm(win_id) else {
+        destroy(win_id);
+        return;
+    };
+    // Deactivate the app's user windows now (not at reap), or the WM would
+    // keep re-drawing the dead app's pixels every dirty cycle.
+    #[cfg(feature = "qemu_raspi5b")]
+    crate::wm::scene::damage_window(win_id);
+    crate::wm::user_windows::close_all_for_pid(owner_pid);
+    crate::sched::kill(owner_pid);
+    crate::wm::dirty::mark();
+}
+
+/// Title-bar press: a double click toggles maximize, else a drag is armed.
+fn press_title_bar(win_id: u32, (cx, cy): (u32, u32), (x, y): (u32, u32)) {
+    focus(win_id);
+    if is_double_click(win_id, crate::arch::ArchTimer::uptime_ms()) {
+        maximize(win_id);
+        return;
+    }
+    *DRAG_WIN_ID.lock() = win_id;
+    *DRAG_START_CURSOR_X.lock() = cx as i32;
+    *DRAG_START_CURSOR_Y.lock() = cy as i32;
+    *DRAG_WIN_START_X.lock() = x;
+    *DRAG_WIN_START_Y.lock() = y;
+    *DRAG_ARMED.lock() = false;
+    *DRAGGING.lock() = true;
+}
+
+/// Record a title-bar press and report whether it completes a double click.
+fn is_double_click(win_id: u32, now_ms: u64) -> bool {
+    let mut last = LAST_TITLE_CLICK.lock();
+    let is_double = last.0 == win_id && now_ms.saturating_sub(last.1) < DOUBLE_CLICK_MS;
+    *last = if is_double { (0, 0) } else { (win_id, now_ms) };
+    is_double
+}
+
+/// Left release: snap a dragged window, then end any drag or resize.
+fn release_left() {
+    let was_dragging = *DRAGGING.lock();
+    let win_id = *DRAG_WIN_ID.lock();
+    if was_dragging && win_id != 0 && *DRAG_ARMED.lock() {
+        snap_dragged(win_id);
+    }
+    set_snap_preview(None);
+    *DRAGGING.lock() = false;
+    *DRAG_ARMED.lock() = false;
+    *DRAG_WIN_ID.lock() = 0;
+    *RESIZING.lock() = false;
+    *RESIZE_WIN_ID.lock() = 0;
+}
+
+/// A drag released at a screen edge snaps to a half, or fills the screen.
+fn snap_dragged(win_id: u32) {
+    let Some(fb) = compositor::fb_info() else {
+        return;
+    };
+    let pointer = crate::wm::input::cursor_pos();
+    let half = fb.width / 2;
+    match snap_target(pointer, (fb.width, fb.height)) {
+        Some(SnapPosition::Left) => {
+            resize(win_id, half, fb.height);
+            move_window(win_id, 0, 0);
+        }
+        Some(SnapPosition::Right) => {
+            resize(win_id, half, fb.height);
+            move_window(win_id, half, 0);
+        }
+        Some(SnapPosition::Full) => maximize(win_id),
+        _ => {}
     }
 }
 
@@ -1121,7 +1168,22 @@ pub fn get_info(id: u32) -> Option<(u32, u32, u32, u32)> {
 /// Current drag-to-edge snap preview rectangle, if any — (x, y, w, h).
 /// Read by the compositor to draw the translucent preview while dragging.
 pub fn snap_preview() -> Option<(u32, u32, u32, u32)> {
-    unsafe { SNAP_PREVIEW }
+    *SNAP_PREVIEW.lock()
+}
+
+/// Show, move or hide (`None`) the drag-to-edge preview, repainting both what
+/// it covered and what it covers now.
+fn set_snap_preview(next: Option<(u32, u32, u32, u32)>) {
+    let mut current = SNAP_PREVIEW.lock();
+    if *current == next {
+        return;
+    }
+    for (x, y, w, h) in [*current, next].into_iter().flatten() {
+        crate::wm::scene::damage(crate::wm::scene::Rect::from_xywh(x, y, w, h));
+    }
+    #[cfg(not(feature = "qemu_raspi5b"))]
+    compositor::mark_full_redraw();
+    *current = next;
 }
 
 /// Whether a live window resize is in progress.
@@ -1375,6 +1437,23 @@ mod tests {
             resize_zone_geometry(ResizeZone::Left, 100, 200, 300, 300, -1000, 0, 1280, 720);
         assert!(nw >= MIN_WINDOW_W);
         assert_eq!(nx.saturating_add(nw), 100 + 300);
+    }
+
+    #[test]
+    fn a_window_under_the_minimum_resizes_without_moving() {
+        const SMALL: (u32, u32, u32, u32) = (500, 300, 108, 114);
+        let drag = |zone, dx, dy| {
+            let (x, y, w, h) = SMALL;
+            resize_zone_geometry(zone, x, y, w, h, dx, dy, 1280, 720)
+        };
+        // It cannot shrink, so these drags change nothing.
+        assert_eq!(drag(ResizeZone::Top, 0, 40), SMALL);
+        assert_eq!(drag(ResizeZone::Left, 40, 0), SMALL);
+        // Growing keeps the opposite edge and leaves the other axis alone.
+        assert_eq!(drag(ResizeZone::Top, 0, -40), (500, 260, 108, 154));
+        assert_eq!(drag(ResizeZone::Left, -50, 0), (450, 300, 158, 114));
+        assert_eq!(drag(ResizeZone::Right, 100, 0), (500, 300, 208, 114));
+        assert_eq!(drag(ResizeZone::BottomRight, 10, 10), (500, 300, 118, 124));
     }
 
     #[test]
