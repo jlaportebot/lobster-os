@@ -224,12 +224,30 @@ pub fn resize_zone_at(cx: u32, cy: u32, x: u32, y: u32, w: u32, h: u32) -> Optio
     }
 }
 
-/// Clamp a dragged origin so the far edge stays fixed and the window never
-/// shrinks below `min_size`. Returns the new origin.
+/// Resize one axis and return its new `(origin, length)`. The edge that is
+/// not dragged stays put. A window already shorter than `min` keeps its
+/// length as the floor: it may grow, but is never forced to.
 #[must_use]
-fn clamp_origin(start: u32, far_edge: u32, min_size: u32, delta: i32) -> u32 {
-    let max_origin = far_edge.saturating_sub(min_size);
-    (start as i32 + delta).clamp(0, max_origin as i32) as u32
+fn resize_axis(
+    (start, len): (u32, u32),
+    delta: i32,
+    (moves_start, moves_end): (bool, bool),
+    min: u32,
+    screen: u32,
+) -> (u32, u32) {
+    let floor = min.min(len);
+    if moves_start {
+        let far = start.saturating_add(len);
+        let max_origin = far.saturating_sub(floor) as i32;
+        let origin = (start as i32 + delta).clamp(0, max_origin) as u32;
+        (origin, far - origin)
+    } else if moves_end {
+        let max = screen.saturating_sub(start).max(floor) as i32;
+        let new_len = (len as i32 + delta).clamp(floor as i32, max) as u32;
+        (start, new_len)
+    } else {
+        (start, len)
+    }
 }
 
 #[must_use]
@@ -279,33 +297,21 @@ pub fn resize_zone_geometry(
     screen_w: u32,
     screen_h: u32,
 ) -> (u32, u32, u32, u32) {
-    let right_edge = start_x.saturating_add(start_w);
-    let bottom_edge = start_y.saturating_add(start_h);
-    let ox = clamp_origin(start_x, right_edge, MIN_WINDOW_W, dx);
-    let oy = clamp_origin(start_y, bottom_edge, MIN_WINDOW_H, dy);
-    let max_w = screen_w.saturating_sub(start_x);
-    let max_h = screen_h.saturating_sub(start_y);
-    let nw = ((start_w as i32 + dx).max(MIN_WINDOW_W as i32) as u32).min(max_w);
-    let nh = ((start_h as i32 + dy).max(MIN_WINDOW_H as i32) as u32).min(max_h);
-    let new_x = if moves_left(zone) { ox } else { start_x };
-    let new_y = if moves_top(zone) { oy } else { start_y };
-    let nw_l = right_edge.saturating_sub(new_x).max(MIN_WINDOW_W);
-    let nh_t = bottom_edge.saturating_sub(new_y).max(MIN_WINDOW_H);
-    let new_w = if moves_right(zone) {
-        nw
-    } else if moves_left(zone) {
-        nw_l
-    } else {
-        start_w
-    };
-    let new_h = if moves_bottom(zone) {
-        nh
-    } else if moves_top(zone) {
-        nh_t
-    } else {
-        start_h
-    };
-    (new_x, new_y, new_w, new_h)
+    let (x, w) = resize_axis(
+        (start_x, start_w),
+        dx,
+        (moves_left(zone), moves_right(zone)),
+        MIN_WINDOW_W,
+        screen_w,
+    );
+    let (y, h) = resize_axis(
+        (start_y, start_h),
+        dy,
+        (moves_top(zone), moves_bottom(zone)),
+        MIN_WINDOW_H,
+        screen_h,
+    );
+    (x, y, w, h)
 }
 
 /// Pure pick of a drag-to-edge snap target for a pointer over a screen.
@@ -552,46 +558,81 @@ pub fn move_window(id: u32, x: u32, y: u32) {
     }
 }
 
-/// Resize a window
+/// Resize a window. Requests under the minimum size are ignored.
 pub fn resize(id: u32, w: u32, h: u32) {
-    crate::wm::dirty::mark();
-    let mut windows = WINDOWS.lock();
-    for i in 0..MAX_WINDOWS {
-        if windows[i].active && windows[i].id == id {
-            if w < MIN_WINDOW_W || h < MIN_WINDOW_H {
-                return;
-            }
-            // Free old content buffer
-            let old_ptr = windows[i].content_ptr();
-            if !old_ptr.is_null() && windows[i].content_size > 0 {
-                let layout =
-                    core::alloc::Layout::from_size_align(windows[i].content_size, 16).unwrap();
-                unsafe { crate::memory::heap::heap_free(old_ptr as *mut u8, layout) };
-                windows[i].set_content_ptr(core::ptr::null_mut());
-            }
-            windows[i].w = w;
-            windows[i].h = h;
-            windows[i].client_w = w.saturating_sub(2 * BORDER_W);
-            windows[i].client_h = h.saturating_sub(TITLE_BAR_H + BORDER_W);
-            // Allocate new content buffer
-            let content_pixels = (windows[i].client_w * windows[i].client_h) as usize;
-            windows[i].content_size = content_pixels * 4;
-            if content_pixels > 0 {
-                let layout =
-                    core::alloc::Layout::from_size_align(windows[i].content_size, 16).unwrap();
-                let ptr = unsafe { crate::memory::heap::heap_alloc(layout) };
-                if !ptr.is_null() {
-                    unsafe { core::ptr::write_bytes(ptr, 0, windows[i].content_size) };
-                    windows[i].set_content_ptr(ptr as *mut u32);
-                }
-            }
-            let x = windows[i].x;
-            let y = windows[i].y;
-            drop(windows);
-            compositor::update_layer(id, x, y, w, h);
-            return;
-        }
+    if w < MIN_WINDOW_W || h < MIN_WINDOW_H {
+        return;
     }
+    if let Some((x, y, _, _)) = get_info(id) {
+        set_geometry(id, x, y, w, h);
+    }
+}
+
+/// Give a window its new rectangle in one step. The caller has already
+/// decided it is acceptable.
+fn set_geometry(id: u32, x: u32, y: u32, w: u32, h: u32) {
+    let mut windows = WINDOWS.lock();
+    let Some(win) = windows.iter_mut().find(|win| win.active && win.id == id) else {
+        return;
+    };
+    let is_resized = (win.w, win.h) != (w, h);
+    if is_resized {
+        free_content(win);
+        win.w = w;
+        win.h = h;
+        win.client_w = w.saturating_sub(2 * BORDER_W);
+        win.client_h = h.saturating_sub(TITLE_BAR_H + BORDER_W);
+        alloc_content(win);
+    }
+    win.x = x;
+    win.y = y;
+    win.client_x = x + BORDER_W;
+    win.client_y = y + TITLE_BAR_H;
+    drop(windows);
+    // A move only recomposes on the scene path; surfaces do not depend on
+    // position, so only a new size needs the apps to draw again.
+    #[cfg(not(feature = "qemu_raspi5b"))]
+    crate::wm::dirty::mark();
+    compositor::update_layer(id, x, y, w, h);
+    if is_resized {
+        crate::wm::dirty::mark();
+    }
+}
+
+/// Free a window's content buffer; it no longer fits after a resize.
+fn free_content(win: &mut Window) {
+    let old_ptr = win.content_ptr();
+    if old_ptr.is_null() || win.content_size == 0 {
+        return;
+    }
+    let Ok(layout) = core::alloc::Layout::from_size_align(win.content_size, 16) else {
+        return;
+    };
+    // SAFETY: the pointer came from the kernel heap with this size and
+    // alignment, and is cleared below so it cannot be freed or read again.
+    unsafe { crate::memory::heap::heap_free(old_ptr as *mut u8, layout) };
+    win.set_content_ptr(core::ptr::null_mut());
+}
+
+/// Allocate a zeroed content buffer for a window's current client size. A
+/// window the heap cannot serve is left without one.
+fn alloc_content(win: &mut Window) {
+    let content_pixels = (win.client_w * win.client_h) as usize;
+    win.content_size = content_pixels * 4;
+    if content_pixels == 0 {
+        return;
+    }
+    let Ok(layout) = core::alloc::Layout::from_size_align(win.content_size, 16) else {
+        return;
+    };
+    // SAFETY: the layout has a non-zero size.
+    let ptr = unsafe { crate::memory::heap::heap_alloc(layout) };
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: `ptr` is a fresh allocation of exactly `content_size` bytes.
+    unsafe { core::ptr::write_bytes(ptr, 0, win.content_size) };
+    win.set_content_ptr(ptr as *mut u32);
 }
 
 /// Minimize a window
@@ -904,8 +945,7 @@ fn handle_mouse_move(dx: i16, dy: i16) {
             let (new_x, new_y, new_w, new_h) = resize_zone_geometry(
                 zone, start_x, start_y, start_w, start_h, dx_total, dy_total, fb.width, fb.height,
             );
-            move_window(resize_id, new_x, new_y);
-            resize(resize_id, new_w, new_h);
+            set_geometry(resize_id, new_x, new_y, new_w, new_h);
         }
         return;
     }
@@ -1386,6 +1426,23 @@ mod tests {
             resize_zone_geometry(ResizeZone::Left, 100, 200, 300, 300, -1000, 0, 1280, 720);
         assert!(nw >= MIN_WINDOW_W);
         assert_eq!(nx.saturating_add(nw), 100 + 300);
+    }
+
+    #[test]
+    fn a_window_under_the_minimum_resizes_without_moving() {
+        const SMALL: (u32, u32, u32, u32) = (500, 300, 108, 114);
+        let drag = |zone, dx, dy| {
+            let (x, y, w, h) = SMALL;
+            resize_zone_geometry(zone, x, y, w, h, dx, dy, 1280, 720)
+        };
+        // It cannot shrink, so these drags change nothing.
+        assert_eq!(drag(ResizeZone::Top, 0, 40), SMALL);
+        assert_eq!(drag(ResizeZone::Left, 40, 0), SMALL);
+        // Growing keeps the opposite edge and leaves the other axis alone.
+        assert_eq!(drag(ResizeZone::Top, 0, -40), (500, 260, 108, 154));
+        assert_eq!(drag(ResizeZone::Left, -50, 0), (450, 300, 158, 114));
+        assert_eq!(drag(ResizeZone::Right, 100, 0), (500, 300, 208, 114));
+        assert_eq!(drag(ResizeZone::BottomRight, 10, 10), (500, 300, 118, 124));
     }
 
     #[test]
