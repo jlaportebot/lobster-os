@@ -1630,8 +1630,10 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
             {
                 if argc >= 2 {
-                    let id = crate::apps::editor::open_file(args[1]);
-                    crate::println!("edit: opened {} (win {})", args[1], id);
+                    match crate::apps::editor::open_file(args[1]) {
+                        Ok(id) => crate::println!("edit: opened {} (win {})", args[1], id),
+                        Err(err) => crate::println!("edit: {}: {}", args[1], err),
+                    }
                 } else {
                     crate::println!("edit: usage: edit <path>");
                 }
@@ -6202,8 +6204,8 @@ fn cmd_editor(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 
     // Load existing content
     let mut buffer: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
-    match crate::fs::vfs::read_file(&path) {
-        Ok(data) => {
+    match crate::apps::load::read_for_edit(&path) {
+        Ok(Some(data)) => {
             buffer = data;
             if !buffer.is_empty() {
                 Uart10::puts(&alloc::format!(
@@ -6220,8 +6222,10 @@ fn cmd_editor(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                 Uart10::puts(&alloc::format!("New file: {}\r\n", path));
             }
         }
-        Err(_) => {
-            Uart10::puts(&alloc::format!("New file: {}\r\n", path));
+        Ok(None) => Uart10::puts(&alloc::format!("New file: {}\r\n", path)),
+        Err(err) => {
+            crate::println!("{}: cannot edit {}: {}", args[0], path, err);
+            return 1;
         }
     }
 

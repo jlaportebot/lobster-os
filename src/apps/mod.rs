@@ -9,6 +9,7 @@ pub mod editor;
 pub mod files;
 pub mod help;
 pub mod image_viewer;
+pub mod load;
 pub mod network_manager;
 pub mod notes;
 pub mod process_manager;

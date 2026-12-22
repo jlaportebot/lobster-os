@@ -11,6 +11,8 @@ use crate::wm::theme;
 const NOTES_DIR: &str = "/sd/home/user/notes";
 const MAX_NOTES: usize = 16;
 const TITLE_MAX: usize = 24;
+/// Highest `noteN.txt` number probed.
+const MAX_NOTE_FILES: usize = 64;
 /// Title shown in the window bar; also used to route keys to this app.
 pub const TITLE: &str = "Notes";
 
@@ -18,8 +20,12 @@ pub struct Notes {
     titles: [alloc::string::String; MAX_NOTES],
     count: usize,
     selected: usize,
+    /// File number (`noteN.txt`) of each listed note.
+    ids: [usize; MAX_NOTES],
     /// In-memory content of the selected note
     content: alloc::string::String,
+    /// Why the selected note cannot be edited; nothing is saved while set.
+    problem: Option<alloc::string::String>,
     loaded: bool,
 }
 
@@ -35,7 +41,9 @@ impl Notes {
             titles: core::array::from_fn(|_| alloc::string::String::new()),
             count: 0,
             selected: 0,
+            ids: [0; MAX_NOTES],
             content: alloc::string::String::new(),
+            problem: None,
             loaded: false,
         }
     }
@@ -50,49 +58,49 @@ impl Notes {
         if crate::fs::vfs::resolve_path(NOTES_DIR).is_err() {
             let _ = crate::fs::vfs::create_dir(NOTES_DIR);
         }
-        for i in 0..64 {
+        for id in 0..MAX_NOTE_FILES {
             if self.count >= MAX_NOTES {
                 break;
             }
-            let path = alloc::format!("{}/note{}.txt", NOTES_DIR, i);
-            match crate::fs::vfs::read_file(&path) {
-                Ok(data) => {
-                    let text = core::str::from_utf8(&data).unwrap_or("");
-                    let first_line: alloc::string::String = text
-                        .lines()
-                        .next()
-                        .unwrap_or("untitled")
-                        .chars()
-                        .take(TITLE_MAX)
-                        .collect();
-                    self.titles[self.count] = first_line;
-                    self.count += 1;
-                }
-                Err(_) => continue,
-            }
+            let title = match load_note(id) {
+                Ok(Some(text)) => title_of(&text),
+                Ok(None) => continue,
+                Err(_) => alloc::format!("note{id} (unreadable)"),
+            };
+            self.titles[self.count] = title;
+            self.ids[self.count] = id;
+            self.count += 1;
         }
     }
 
-    fn note_path(idx: usize) -> alloc::string::String {
-        // Titles map back to noteN.txt by scan order — we re-scan to find N
-        // cheap approximation: store index-stable filenames during refresh
-        // (see refresh_with_ids)
-        alloc::format!("{}/note{}.txt", NOTES_DIR, idx)
+    fn note_path(id: usize) -> alloc::string::String {
+        alloc::format!("{}/note{}.txt", NOTES_DIR, id)
     }
 
     pub fn select(&mut self, idx: usize) {
-        if idx < self.count {
-            self.selected = idx;
-            if let Ok(data) = crate::fs::vfs::read_file(&Self::note_path(idx)) {
-                self.content =
-                    alloc::string::String::from(core::str::from_utf8(&data).unwrap_or(""));
-            }
+        if idx >= self.count {
+            return;
         }
+        self.selected = idx;
+        let id = self.ids[idx];
+        (self.content, self.problem) = match load_note(id) {
+            Ok(text) => (text.unwrap_or_default(), None),
+            Err(why) => {
+                let message = alloc::format!("note{id}.txt: {why}");
+                crate::wm::notifications::error(TITLE, &message);
+                (alloc::string::String::new(), Some(message))
+            }
+        };
+    }
+
+    /// Whether the selected note was read and may be changed and saved.
+    fn can_edit(&self) -> bool {
+        self.count > 0 && self.problem.is_none()
     }
 
     /// Insert a character into the selected note + persist.
     pub fn type_char(&mut self, c: char) {
-        if self.count == 0 {
+        if !self.can_edit() {
             return;
         }
         match c {
@@ -102,25 +110,20 @@ impl Notes {
             }
             _ => self.content.push(c),
         }
-        let path = Self::note_path(self.selected);
-        self.save_selected(path);
+        self.save_selected();
     }
 
-    /// Persist `content` as the selected note at `path` and refresh its tab title.
-    fn save_selected(&mut self, path: alloc::string::String) {
+    /// Persist `content` as the selected note and refresh its tab title.
+    fn save_selected(&mut self) {
+        if !self.can_edit() {
+            return;
+        }
+        let path = Self::note_path(self.ids[self.selected]);
         match crate::fs::vfs::write_file(&path, self.content.as_bytes()) {
             Ok(n) => crate::println!("[notes] saved {} bytes to {}", n, path),
             Err(e) => crate::println!("[notes] save {} failed: {:?}", path, e),
         }
-        let first: alloc::string::String = self
-            .content
-            .lines()
-            .next()
-            .unwrap_or("untitled")
-            .chars()
-            .take(TITLE_MAX)
-            .collect();
-        self.titles[self.selected] = first;
+        self.titles[self.selected] = title_of(&self.content);
     }
 
     pub fn new_note(&mut self) {
@@ -128,12 +131,14 @@ impl Notes {
             return;
         }
         // Find a free filename
-        for i in 0..64 {
-            let path = alloc::format!("{}/note{}.txt", NOTES_DIR, i);
-            if crate::fs::vfs::read_file(&path).is_err() {
+        for id in 0..MAX_NOTE_FILES {
+            if matches!(load_note(id), Ok(None)) {
+                let path = Self::note_path(id);
                 let _ = crate::fs::vfs::write_file(&path, b"New note\n");
                 self.refresh();
-                self.select(self.count.saturating_sub(1));
+                if let Some(idx) = self.ids[..self.count].iter().position(|&n| n == id) {
+                    self.select(idx);
+                }
                 return;
             }
         }
@@ -206,7 +211,8 @@ impl Notes {
         let char_h = 16u32;
         let rows = (ch / char_h) as usize;
         let cols = (main_w / 8 - 2) as usize;
-        for (i, line) in self.content.lines().take(rows).enumerate() {
+        let body = self.problem.as_deref().unwrap_or(&self.content);
+        for (i, line) in body.lines().take(rows).enumerate() {
             let text: alloc::string::String = line.chars().take(cols).collect();
             g::draw_text(
                 &fb,
@@ -218,6 +224,25 @@ impl Notes {
             );
         }
     }
+}
+
+/// A note's text; `Ok(None)` when the file does not exist.
+fn load_note(id: usize) -> Result<Option<alloc::string::String>, alloc::string::String> {
+    let data = crate::apps::load::read_for_edit(&Notes::note_path(id))
+        .map_err(|err| alloc::format!("cannot read file: {err}"))?;
+    data.map(alloc::string::String::from_utf8)
+        .transpose()
+        .map_err(|_| alloc::string::String::from("not a UTF-8 text file"))
+}
+
+/// First line of a note, shortened for the sidebar.
+fn title_of(text: &str) -> alloc::string::String {
+    text.lines()
+        .next()
+        .unwrap_or("untitled")
+        .chars()
+        .take(TITLE_MAX)
+        .collect()
 }
 
 fn get_info_nonzero() -> Option<crate::display::fb::FramebufferInfo> {
@@ -298,6 +323,9 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
     let Some(note) = instance() else {
         return false;
     };
+    if !note.can_edit() {
+        return false;
+    }
     let ctrl = crate::usb::hid::ctrl_held();
     // Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A on the note content, shared with
     // every other text field through wm::clipboard. Notes has no caret or
@@ -325,8 +353,7 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
                     // above already cover it.
                 }
             }
-            let path = Notes::note_path(note.selected);
-            note.save_selected(path);
+            note.save_selected();
             return true;
         }
     }
@@ -335,17 +362,43 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
         (SC_BACKSPACE, _) => {
             if !note.content.is_empty() {
                 note.content.pop();
-                let path = Notes::note_path(note.selected);
-                note.save_selected(path);
+                note.save_selected();
             }
             true
         }
         (_, Some(c)) if c == '\n' || c.is_ascii_graphic() || c == ' ' => {
             note.content.push(c);
-            let path = Notes::note_path(note.selected);
-            note.save_selected(path);
+            note.save_selected();
             true
         }
         _ => false,
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_never_overwrites_a_note_that_is_not_text() {
+        let _guard = crate::test_support::serial_guard();
+        crate::fs::vfs::init();
+        for dir in ["/sd", "/sd/home", "/sd/home/user", NOTES_DIR] {
+            crate::fs::vfs::create_dir(dir).unwrap();
+        }
+        let path = Notes::note_path(3);
+        crate::fs::vfs::write_file(&path, &[0xff, 0xfe, 0x80]).unwrap();
+        let mut notes = Notes::new();
+        notes.refresh();
+        notes.select(0);
+        notes.type_char('x');
+        notes.new_note();
+        assert_eq!(
+            crate::fs::vfs::read_file(&path).unwrap(),
+            [0xff, 0xfe, 0x80]
+        );
+        assert!(notes.problem.is_none(), "the new note is editable");
+        notes.select(1);
+        assert!(notes.problem.is_some());
     }
 }

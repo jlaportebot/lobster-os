@@ -33,12 +33,18 @@ pub fn join_lines(items: &[String]) -> String {
     body
 }
 
-/// Load the saved bookmarks (empty when none).
-#[must_use]
-pub fn load() -> Vec<String> {
-    crate::fs::vfs::read_file(BOOKMARKS_FILE)
-        .map(|d| parse_lines(&d))
-        .unwrap_or_default()
+/// Load the saved bookmarks (empty when none were saved).
+///
+/// # Errors
+/// The file exists but cannot be read as text; saving would erase it.
+pub fn load() -> Result<Vec<String>, String> {
+    let data = crate::apps::load::read_for_edit(BOOKMARKS_FILE)
+        .map_err(|err| alloc::format!("cannot read {BOOKMARKS_FILE}: {err}"))?
+        .unwrap_or_default();
+    if core::str::from_utf8(&data).is_err() {
+        return Err(alloc::format!("{BOOKMARKS_FILE} is not UTF-8 text"));
+    }
+    Ok(parse_lines(&data))
 }
 
 /// Save the bookmarks; failures are logged, never fatal.
