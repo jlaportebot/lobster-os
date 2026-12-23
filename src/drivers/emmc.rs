@@ -808,7 +808,12 @@ unsafe fn complete_transfer(
 ) -> Result<(), EmmcError> {
     wait_command_done()?;
     check_r1(reg_read(RESP0))?;
-    data_phase(buffer, count, ready, deadline(DATA_TIMEOUT_US * count as u64))?;
+    data_phase(
+        buffer,
+        count,
+        ready,
+        deadline(DATA_TIMEOUT_US * count as u64),
+    )?;
     // The auto CMD12 and the card's busy signal follow the data.
     wait_for(deadline(DATA_TIMEOUT_US), || {
         check_interrupts(reg_read(INTERRUPT))?;

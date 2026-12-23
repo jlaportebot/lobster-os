@@ -57,7 +57,13 @@ impl FatVolume<'_> {
             let len = len as usize;
             match len.checked_sub(target.size) {
                 Some(0) => Ok(()),
-                Some(more) => v.extend(&target, &Tail { data: &[], len: more }),
+                Some(more) => v.extend(
+                    &target,
+                    &Tail {
+                        data: &[],
+                        len: more,
+                    },
+                ),
                 None => v.shrink(&target, len),
             }
         })

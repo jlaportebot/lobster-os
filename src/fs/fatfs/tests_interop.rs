@@ -87,7 +87,10 @@ fn mixed_load(vol: &mut FatVolume<'_>) -> Result<(), FatError> {
         }
         vol.append_file(&format!("{dir}/holiday picture number 1.jpg"), &[9; 5000])?;
         vol.truncate_file(&format!("{dir}/holiday picture number 4.jpg"), 100)?;
-        vol.rename(&format!("{dir}/holiday picture number 0.jpg"), &format!("/kept {round}"))?;
+        vol.rename(
+            &format!("{dir}/holiday picture number 0.jpg"),
+            &format!("/kept {round}"),
+        )?;
         vol.rename_replace(
             &format!("{dir}/holiday picture number 2.jpg"),
             &format!("{dir}/holiday picture number 3.jpg"),
@@ -104,7 +107,10 @@ const CUT_STRIDE: usize = 1;
 
 fn mkfs_image() -> Vec<u8> {
     let path = scratch_file("load", &vec![0u8; 40 * 1024 * 1024]);
-    run("/usr/sbin/mkfs.vfat", &["-F", "32", "-s", "1", path.to_str().unwrap()]);
+    run(
+        "/usr/sbin/mkfs.vfat",
+        &["-F", "32", "-s", "1", path.to_str().unwrap()],
+    );
     let image = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).unwrap();
     image
@@ -139,7 +145,9 @@ fn a_mixed_load_on_a_mkfs_volume_is_clean_also_after_cuts() {
             "Leaving filesystem unchanged.",
             "IMG: ",
         ];
-        let fine = report.lines().all(|l| allowed.iter().any(|p| l.starts_with(p)));
+        let fine = report
+            .lines()
+            .all(|l| allowed.iter().any(|p| l.starts_with(p)));
         assert!(fine, "cut {cut}: fsck.fat after repair:\n{report}");
         cuts += 1;
         unclean += usize::from(code != 0);

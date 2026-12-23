@@ -50,7 +50,13 @@ fn setup(v: &mut FatVolume<'_>) -> Result<(), FatError> {
 
 fn rename(name: &'static str, from: &str, to: &str, run: Step) -> Rename {
     let (from, to) = (String::from(from), String::from(to));
-    Rename { name, from, to, run, over: false }
+    Rename {
+        name,
+        from,
+        to,
+        run,
+        over: false,
+    }
 }
 
 fn renames() -> Vec<Rename> {
@@ -99,7 +105,10 @@ fn under<'a>(tree: &'a Tree, root: &str) -> Vec<&'a String> {
 
 /// Remove `root` and everything below it.
 fn delete(v: &mut FatVolume<'_>, tree: &Tree, root: &str) -> Result<(), FatError> {
-    under(tree, root).into_iter().rev().try_for_each(|p| v.remove(p))
+    under(tree, root)
+        .into_iter()
+        .rev()
+        .try_for_each(|p| v.remove(p))
 }
 
 /// The repaired tree is the old or the new one. A cut rename-over may instead
@@ -122,7 +131,9 @@ fn assert_only_lost(disk: &TestDisk, what: &str) {
         "IMG: ",
     ];
     let (_, report) = fsck(&disk.image(), "repair");
-    let fine = report.lines().all(|l| ALLOWED.iter().any(|p| l.starts_with(p)));
+    let fine = report
+        .lines()
+        .all(|l| ALLOWED.iter().any(|p| l.starts_with(p)));
     assert!(fine, "{what}: fsck.fat after repair:\n{report}");
 }
 
@@ -143,12 +154,19 @@ fn repair_then_use(case: &Rename, disk: &TestDisk, old: &Tree, new: &Tree, what:
     let written = content(b'Z', 6000);
     vol.write_file(NEW_FILE, &written).unwrap();
     vol.unmount().unwrap();
-    for path in under(&want.clone(), moved).into_iter().cloned().collect::<Vec<_>>() {
+    for path in under(&want.clone(), moved)
+        .into_iter()
+        .cloned()
+        .collect::<Vec<_>>()
+    {
         want.remove(&path);
     }
     want.insert(String::from(NEW_FILE), Some(written));
     let got = tree_of(disk, what);
-    let changed: Vec<&String> = want.keys().filter(|k| got.get(*k) != want.get(*k)).collect();
+    let changed: Vec<&String> = want
+        .keys()
+        .filter(|k| got.get(*k) != want.get(*k))
+        .collect();
     assert!(got == want, "{what}: files changed: {changed:?}");
 }
 

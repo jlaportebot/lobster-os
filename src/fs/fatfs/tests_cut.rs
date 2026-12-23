@@ -116,7 +116,11 @@ fn rewrite_cases() -> Vec<Case> {
             false,
         ),
         case("truncate", |v| v.truncate_file("/save.txt", 100), false),
-        case("truncate to zero", |v| v.truncate_file("/save.txt", 0), false),
+        case(
+            "truncate to zero",
+            |v| v.truncate_file("/save.txt", 0),
+            false,
+        ),
         case("extend", |v| v.truncate_file("/save.txt", 3000), false),
         case(
             "append within the last cluster",
@@ -496,7 +500,11 @@ fn an_append_after_an_unflushed_truncate_survives_a_cut() {
         disk.heal();
         let tree = snapshot(&disk).unwrap();
         let got = tree["/save.txt"].clone().unwrap();
-        assert!(got == old || got == short || got == new, "cut {cut}: {} bytes", got.len());
+        assert!(
+            got == old || got == short || got == new,
+            "cut {cut}: {} bytes",
+            got.len()
+        );
         if done.is_ok() {
             assert!(got == new);
             break;

@@ -181,7 +181,10 @@ mod tests {
     #[test]
     fn a_complete_transfer_moves_every_block_once() {
         let ready = INT_WRITE_READY;
-        assert_eq!(run(&[ready, 0, ready, ready, INT_DATA_DONE], 3), (Ok(()), 3));
+        assert_eq!(
+            run(&[ready, 0, ready, ready, INT_DATA_DONE], 3),
+            (Ok(()), 3)
+        );
         assert_eq!(run(&[ready | INT_DATA_DONE], 1), (Ok(()), 1));
     }
 

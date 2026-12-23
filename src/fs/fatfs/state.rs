@@ -21,7 +21,9 @@ impl FatVolume<'_> {
     pub(super) fn is_marked_dirty(&mut self) -> Result<bool, FatError> {
         let mut dirty = self.disk.read(0)?[OFF_STATE] & STATE_DIRTY != 0;
         for copy in 0..self.geo.fat_copies() {
-            let sector = self.disk.read(self.geo.fat_start() + copy * self.geo.fat_blocks())?;
+            let sector = self
+                .disk
+                .read(self.geo.fat_start() + copy * self.geo.fat_blocks())?;
             // Bit 27 of entry 1, in the last of its four bytes.
             dirty |= sector[CLEAN_BYTE] & CLEAN_BIT == 0;
         }
@@ -38,8 +40,7 @@ impl FatVolume<'_> {
         if dirty {
             entry &= !CLEAN_SHUTDOWN;
         }
-        self.fat
-            .set_reserved_entry(self.disk, &self.geo, entry)?;
+        self.fat.set_reserved_entry(self.disk, &self.geo, entry)?;
         self.disk.barrier()
     }
 }

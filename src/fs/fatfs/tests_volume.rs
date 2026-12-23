@@ -543,9 +543,17 @@ fn a_short_name_alias_finds_its_long_name() {
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.write_file("/Foo Bar.txt", b"long").unwrap();
     assert_eq!(vol.read_file("/foobar~1.txt"), Ok(b"long".to_vec()));
-    assert_eq!(vol.create_dir("/FOOBAR~1.TXT"), Err(FatError::AlreadyExists));
+    assert_eq!(
+        vol.create_dir("/FOOBAR~1.TXT"),
+        Err(FatError::AlreadyExists)
+    );
     vol.write_file("/FOOBAR~1.TXT", b"new").unwrap();
-    let names: Vec<_> = vol.read_dir("/").unwrap().into_iter().map(|e| e.name).collect();
+    let names: Vec<_> = vol
+        .read_dir("/")
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
     assert_eq!(names, ["Foo Bar.txt"]);
     assert_eq!(vol.read_file("/Foo Bar.txt"), Ok(b"new".to_vec()));
     vol.unmount().unwrap();

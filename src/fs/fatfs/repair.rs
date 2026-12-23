@@ -163,7 +163,9 @@ impl FatVolume<'_> {
     fn survey_dir(&mut self, survey: &mut Survey, dir: u32) -> Result<(), FatError> {
         let (entries, orphans) = self.scan_with_orphans(dir)?;
         survey.report.orphan_slots += orphans.len() as u32;
-        survey.stale.extend(orphans.into_iter().map(|s| Vec::from([s])));
+        survey
+            .stale
+            .extend(orphans.into_iter().map(|s| Vec::from([s])));
         let empties = empty_seconds(&entries);
         survey.report.removed_names += empties.len() as u32;
         survey.stale.extend(empties);
@@ -173,7 +175,12 @@ impl FatVolume<'_> {
         Ok(())
     }
 
-    fn survey_entry(&mut self, survey: &mut Survey, dir: u32, found: Found) -> Result<(), FatError> {
+    fn survey_entry(
+        &mut self,
+        survey: &mut Survey,
+        dir: u32,
+        found: Found,
+    ) -> Result<(), FatError> {
         let first = found.entry.cluster();
         if first == 0 {
             return match found.entry.is_dir() || found.entry.file_size != 0 {
@@ -206,7 +213,12 @@ impl FatVolume<'_> {
     }
 
     /// Note a ".." that does not name `parent`.
-    fn survey_parent(&mut self, survey: &mut Survey, dir: u32, parent: u32) -> Result<(), FatError> {
+    fn survey_parent(
+        &mut self,
+        survey: &mut Survey,
+        dir: u32,
+        parent: u32,
+    ) -> Result<(), FatError> {
         let image = self.dir_block(self.geo.cluster_block(dir))?;
         let slot = &image[DIR_ENTRY_SIZE..2 * DIR_ENTRY_SIZE];
         if image[..2] != *b". " || slot[..3] != *b".. " {
@@ -239,7 +251,11 @@ impl FatVolume<'_> {
         if survey.seconds.is_empty() {
             return Ok(());
         }
-        let mut wanted: BTreeSet<u32> = survey.seconds.iter().map(|(_, f)| f.entry.cluster()).collect();
+        let mut wanted: BTreeSet<u32> = survey
+            .seconds
+            .iter()
+            .map(|(_, f)| f.entry.cluster())
+            .collect();
         for &(dir, _) in &survey.dirs {
             for first in self.scan(dir)? {
                 let cluster = first.entry.cluster();
