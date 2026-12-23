@@ -11,6 +11,9 @@
 //! - dhcp: DHCP client for auto-configuration
 //! - socket: Socket API for userspace
 
+// Replaced by ADR 0003 step K6 (sockets) and the ADR 0004 NIC driver; not pruned before then.
+#![allow(dead_code)]
+
 #[cfg(target_arch = "aarch64")]
 pub mod arp;
 #[cfg(target_arch = "aarch64")]

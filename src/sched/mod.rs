@@ -7,6 +7,9 @@
 //! - Per-process address spaces (TTBR0)
 //! - Priority-based scheduling (simple: 0=low, 1=normal, 2=high)
 
+// Replaced by ADR 0003 steps K2 (scheduler) and K4 (syscall table); not pruned before then.
+#![allow(dead_code)]
+
 use crate::memory::frame_alloc;
 use crate::memory::{phys_to_virt, PhysAddr, VirtAddr, PAGE_SIZE};
 use crate::net::dhcp;

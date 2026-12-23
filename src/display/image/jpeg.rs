@@ -345,25 +345,6 @@ impl<'a> BitReader<'a> {
         }
     }
 
-    /// Looks at the next `n` bits without consuming them (pads with zeros at
-    /// the end of the stream).
-    fn peek(&mut self, n: u32) -> u32 {
-        if n == 0 {
-            return 0;
-        }
-        self.refill();
-        if self.cnt >= n {
-            (self.acc >> (self.cnt - n)) as u32 & ((1 << n) - 1)
-        } else {
-            ((self.acc << (n - self.cnt)) as u32) & ((1 << n) - 1)
-        }
-    }
-
-    /// Consumes `n` bits.
-    fn drop(&mut self, n: u32) {
-        self.cnt = self.cnt.saturating_sub(n);
-    }
-
     /// Reads a single bit.
     fn get_bit(&mut self) -> Result<u8, ImageError> {
         if self.cnt == 0 {
@@ -553,7 +534,6 @@ struct CompInfo {
     h: u8,
     v: u8,
     tq: usize,
-    pred: i32,
 }
 
 /// Parsed SOF parameters plus the tables referenced by the frame.
@@ -640,21 +620,6 @@ impl<'a> Decoder<'a> {
 
     fn u16(&self, i: usize) -> Option<u16> {
         Some(u16::from_be_bytes([self.byte(i)?, self.byte(i + 1)?]))
-    }
-
-    fn segment(&mut self) -> Result<(&'a [u8], u8), ImageError> {
-        let len = self.u16(self.pos).ok_or(ImageError::Truncated)?;
-        self.pos += 2;
-        if len < 2 {
-            return Err(ImageError::Corrupt("zero-length segment"));
-        }
-        let n = usize::from(len) - 2;
-        let payload = self
-            .data
-            .get(self.pos..self.pos + n)
-            .ok_or(ImageError::Truncated)?;
-        self.pos += n;
-        Ok((payload, MARKER_DQT)) // marker unused by callers
     }
 
     fn skip_segment(&mut self) -> Result<(), ImageError> {
@@ -999,7 +964,6 @@ fn read_component_specs(payload: &[u8], nf: usize) -> Result<([CompInfo; 3], u8,
         h: 0,
         v: 0,
         tq: 0,
-        pred: 0,
     }; 3];
     let mut hmax = 1u8;
     let mut vmax = 1u8;

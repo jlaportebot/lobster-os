@@ -24,9 +24,7 @@ const LAPIC_SVR: u64 = 0x0F0;
 /// LAPIC TPR (Task Priority Register)
 const LAPIC_TPR: u64 = 0x080;
 /// LAPIC LDR (Logical Destination Register)
-const LAPIC_LDR: u64 = 0x0D0;
 /// LAPIC DFR (Destination Format Register)
-const LAPIC_DFR: u64 = 0x0E0;
 /// LAPIC ICR (Interrupt Command Register) - low
 pub const LAPIC_ICR_LOW: u64 = 0x300;
 /// LAPIC ICR (Interrupt Command Register) - high

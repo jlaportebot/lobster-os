@@ -13,6 +13,9 @@
 //! All IPC objects are tracked in global tables with reference counting.
 //! File-descriptor integration is via the per-process fd table in `ipc::FdTable`.
 
+// Replaced by ADR 0003 steps K4 and K5 (syscalls, pipes and files); not pruned before then.
+#![allow(dead_code)]
+
 use crate::sched::uaccess::{read_user, write_user, UserPtr};
 
 /// `-EFAULT` as the negative status IPC calls return.

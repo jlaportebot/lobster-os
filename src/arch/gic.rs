@@ -61,10 +61,6 @@ const GICD_TYPER_OFF: u64 = 0x004; // Type Register
 const GICD_IGROUPR_OFF: u64 = 0x080; // Interrupt Group
 const GICD_ISENABLER_OFF: u64 = 0x100; // Interrupt Set-Enable
 const GICD_ICENABLER_OFF: u64 = 0x180; // Interrupt Clear-Enable
-const GICD_ISPENDR_OFF: u64 = 0x200; // Interrupt Set-Pending
-const GICD_ICPENDR_OFF: u64 = 0x280; // Interrupt Clear-Pending
-const GICD_ISACTIVER_OFF: u64 = 0x300; // Interrupt Set-Active
-const GICD_ICACTIVER_OFF: u64 = 0x380; // Interrupt Clear-Active
 const GICD_IPRIORITYR_OFF: u64 = 0x400; // Interrupt Priority
 const GICD_ITARGETSR_OFF: u64 = 0x800; // Interrupt Targets
 const GICD_ICFGR_OFF: u64 = 0xC00; // Interrupt Configuration
@@ -76,8 +72,6 @@ const GICC_PMR_OFF: u64 = 0x004; // Priority Mask Register
 const GICC_BPR_OFF: u64 = 0x008; // Binary Point Register
 const GICC_IAR_OFF: u64 = 0x00C; // Interrupt Acknowledge Register
 const GICC_EOIR_OFF: u64 = 0x010; // End of Interrupt Register
-const GICC_RPR_OFF: u64 = 0x014; // Running Priority Register
-const GICC_HPPIR_OFF: u64 = 0x018; // Highest Pending Interrupt Register
 
 pub struct Gic;
 

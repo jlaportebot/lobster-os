@@ -221,15 +221,11 @@ pub struct Ext2DirEntry {
     // name follows (up to 255 bytes)
 }
 
+#[cfg(test)]
 /// Directory entry file types
 const EXT2_FT_UNKNOWN: u8 = 0;
 const EXT2_FT_REG_FILE: u8 = 1;
 const EXT2_FT_DIR: u8 = 2;
-const EXT2_FT_CHRDEV: u8 = 3;
-const EXT2_FT_BLKDEV: u8 = 4;
-const EXT2_FT_FIFO: u8 = 5;
-const EXT2_FT_SOCK: u8 = 6;
-const EXT2_FT_SYMLINK: u8 = 7;
 
 /// Inode mode bits
 const EXT2_S_IFMT: u16 = 0xF000;
@@ -272,7 +268,6 @@ struct JournalEntry {
     block_num: u64,  // Block number being written
     inode_num: u32,  // Inode number (for inode updates)
     data_len: usize, // Length of data
-    sequence: u32,   // Sequence number for ordering
 }
 
 /// ext2 filesystem instance
@@ -301,7 +296,6 @@ pub struct Ext2FileSystem {
     journal_data: alloc::vec::Vec<[u8; JOURNAL_BLOCK_SIZE]>,
     journal_head: usize,
     journal_tail: usize,
-    journal_seq: u32,
     journal_enabled: bool,
 }
 
@@ -870,12 +864,10 @@ impl Ext2FileSystem {
                 block_num: 0,
                 inode_num: 0,
                 data_len: 0,
-                sequence: 0,
             }; JOURNAL_SIZE],
             journal_data: alloc::vec![[0u8; JOURNAL_BLOCK_SIZE]; JOURNAL_SIZE],
             journal_head: 0,
             journal_tail: 0,
-            journal_seq: 0,
             journal_enabled: true,
         };
 
@@ -1952,11 +1944,9 @@ impl Ext2FileSystem {
             block_num,
             inode_num: 0,
             data_len: len,
-            sequence: self.journal_seq,
         };
         self.journal_data[idx][..len].copy_from_slice(&data[..len]);
 
-        self.journal_seq += 1;
         self.journal_head = (self.journal_head + 1) % JOURNAL_SIZE;
         if self.journal_head == self.journal_tail {
             // Journal full — commit (replay all entries)
@@ -1975,13 +1965,11 @@ impl Ext2FileSystem {
             block_num: 0,
             inode_num,
             data_len: core::mem::size_of::<Ext2Inode>(),
-            sequence: self.journal_seq,
         };
         let inode_bytes =
             unsafe { core::slice::from_raw_parts(inode as *const Ext2Inode as *const u8, 128) };
         self.journal_data[idx][..128].copy_from_slice(inode_bytes);
 
-        self.journal_seq += 1;
         self.journal_head = (self.journal_head + 1) % JOURNAL_SIZE;
         if self.journal_head == self.journal_tail {
             self.journal_commit()?;

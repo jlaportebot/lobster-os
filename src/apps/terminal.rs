@@ -13,7 +13,10 @@
 
 use crate::ipc::{pty_ioctl, pty_master_read, pty_master_write};
 use crate::println;
-use crate::terminal::{parser::Parser, screen::ScreenBuffer, NlFilter, COLS, ROWS};
+#[cfg(feature = "qemu_raspi5b")]
+use crate::terminal::NlFilter;
+use crate::terminal::{parser::Parser, screen::ScreenBuffer, COLS, ROWS};
+#[cfg(feature = "qemu_raspi5b")]
 use crate::wm::hit_region::{self, HitKind};
 use crate::wm::widget::{WidgetId, WidgetTable};
 use alloc::boxed::Box;
@@ -36,13 +39,13 @@ fn shell_task_entry() -> ! {
     }
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Greeting shown at the top of a fresh Terminal.
 const TERMINAL_BANNER: &str = "LobsterOS Terminal\r\nType 'help' for commands.\r\n";
 
 /// Terminal dimensions
 pub const TERM_COLS: u32 = COLS as u32;
 pub const TERM_ROWS: u32 = ROWS as u32;
-const SCROLLBACK_LINES: usize = 10000;
 
 /// Maximum number of terminal tabs
 pub const MAX_TABS: usize = 4;
@@ -74,12 +77,6 @@ pub struct Terminal {
     /// Terminal size
     width: u32,
     height: u32,
-    /// Input buffer for keyboard
-    input_buf: [u8; 256],
-    input_len: usize,
-    /// DEC private mode flags
-    dec_ckm: bool, // Cursor key mode
-    dec_colm: bool, // Column mode (80/132)
     dec_tcem: bool, // Text cursor enable mode
     /// OSC 52 clipboard buffer
     clipboard: Option<String>,
@@ -90,6 +87,7 @@ pub struct Terminal {
     saved: [Option<Box<(ScreenBuffer, Parser)>>; MAX_TABS],
     /// Font scale: 1 = 8x16 glyphs, 2 = 16x32
     font_scale: u32,
+    #[cfg(feature = "qemu_raspi5b")]
     /// Turns the bare LF of kernel `println!` output into CR LF.
     nl_filter: NlFilter,
 }
@@ -107,16 +105,13 @@ impl Terminal {
             shell_pid: None,
             width: TERM_COLS,
             height: TERM_ROWS,
-            input_buf: [0; 256],
-            input_len: 0,
-            dec_ckm: false,
-            dec_colm: false,
             dec_tcem: true,
             clipboard: None,
             tab_count: 1,
             active_tab: 0,
             saved: [None, None, None, None],
             font_scale: 1,
+            #[cfg(feature = "qemu_raspi5b")]
             nl_filter: NlFilter::new(),
         }
     }
@@ -209,20 +204,6 @@ impl Terminal {
         let id = registry.add_text_input(x, y, w, h);
         self.widget_id = id;
         println!("[terminal] Terminal widget created with id {:?}", id);
-    }
-
-    /// Spawn shell process with PTY slave as stdio
-    fn spawn_shell_on_pty(&mut self, slave_fd: usize) {
-        // We need to set up the shell with the PTY slave fd
-        // For now, we'll set up the current process to use the PTY
-        // In a full implementation, we'd spawn a new process with the PTY fd
-
-        // Store the slave fd for reference
-        self.pty_slave_fd = Some(slave_fd);
-
-        // TODO: Actually spawn a shell process with the PTY slave
-        // For now, the shell runs in the main kernel task and we
-        // manually pump the PTY in tick()
     }
 
     /// Main tick: read from PTY master, update screen
@@ -575,12 +556,14 @@ pub fn font_scale_down() {
     set_font_scale(font_scale().saturating_sub(1));
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Router entry point: the strip region already matched, so the app's own
 /// geometry in `handle_click` picks the button.
 fn on_tab_strip_hit(hit: &hit_region::Hit) -> bool {
     handle_click(hit.screen_x, hit.screen_y)
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Re-register the tab strip after `window_target` cleared the regions.
 fn register_tab_strip(win_id: u32, client_w: u32) {
     hit_region::set_handler(win_id, on_tab_strip_hit);

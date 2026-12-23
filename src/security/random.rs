@@ -17,6 +17,7 @@ const RESEED_INTERVAL: u64 = 256;
 /// busy loop, so the low bits depend on cache, bus and scheduler noise.
 const JITTER_SAMPLES: usize = 128;
 /// Iterations of the busy loop timed per jitter sample.
+#[cfg(not(feature = "std"))]
 const JITTER_SPIN: u32 = 61;
 /// 32-bit words requested from the lobster-sys entropy register per seed.
 const HOST_ENTROPY_WORDS: usize = 16;

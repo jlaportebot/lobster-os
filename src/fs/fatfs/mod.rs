@@ -7,6 +7,9 @@
 //! The implementation is written for `#![no_std]` + `alloc` and is fully
 //! host-testable via an in-memory `BlockDevice`.
 
+// Held back while this driver is being changed; prune its uncalled items with the ADR 0003 step K5 VFS work.
+#![allow(dead_code)]
+
 mod bpb;
 mod dir;
 mod fat;

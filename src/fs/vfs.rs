@@ -424,7 +424,6 @@ pub const O_APPEND: u32 = 0x400;
 
 /// Global open file table
 static mut OPEN_FILES: [Option<FileHandle>; MAX_OPEN_FILES] = [const { None }; MAX_OPEN_FILES];
-static mut NEXT_FD: usize = 0;
 
 /// Permission bits of a freshly created directory / file.
 const DEFAULT_DIR_MODE: u32 = 0o755;

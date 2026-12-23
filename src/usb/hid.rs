@@ -57,24 +57,13 @@ const MAX_HID_DEVICES: usize = 8;
 struct HidDevice {
     active: bool,
     slot_id: u8,
-    ep_addr: u8,
     dev_type: HidType,
     report_buf: [u8; 8],
     prev_report: [u8; 8],
     report_len: usize,
 }
 
-impl HidDevice {
-    const ZERO: HidDevice = HidDevice {
-        active: false,
-        slot_id: 0,
-        ep_addr: 0,
-        dev_type: HidType::Unknown,
-        report_buf: [0; 8],
-        prev_report: [0; 8],
-        report_len: 0,
-    };
-}
+impl HidDevice {}
 
 /// Thread-safe container for HID devices
 static HID_DEVICES: Spinlock<[Option<HidDevice>; MAX_HID_DEVICES]> =
@@ -164,7 +153,6 @@ fn register_device(slot_id: u8, subclass: u8, protocol: u8) {
             *dev = Some(HidDevice {
                 active: true,
                 slot_id,
-                ep_addr: 0x81, // Default EP1 IN
                 dev_type,
                 report_buf: [0; 8],
                 prev_report: [0; 8],

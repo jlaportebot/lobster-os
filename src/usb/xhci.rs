@@ -8,6 +8,9 @@
 //!
 //! References: xHCI Specification 1.2, BCM2712 peripherals datasheet
 
+// Seeds the ADR 0004 DWC3 (xHCI) driver; nothing calls it until then.
+#![allow(dead_code)]
+
 use crate::arch::cpu::delay_us;
 use crate::memory::cache;
 use crate::memory::frame_alloc::allocate_contiguous;

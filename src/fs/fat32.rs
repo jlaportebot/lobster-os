@@ -73,13 +73,11 @@ const ATTR_HIDDEN: u8 = 0x02;
 const ATTR_SYSTEM: u8 = 0x04;
 const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_DIRECTORY: u8 = 0x10;
-const ATTR_ARCHIVE: u8 = 0x20;
 const ATTR_LFN: u8 = ATTR_READ_ONLY | ATTR_HIDDEN | ATTR_SYSTEM | ATTR_VOLUME_ID;
 
 /// FAT32 end-of-chain markers
 const FAT32_EOC: u32 = 0x0FFFFFF8;
 const FAT32_EOC_MAX: u32 = 0x0FFFFFFF;
-const FAT32_FREE: u32 = 0x00000000;
 const FAT32_BAD: u32 = 0x0FFFFFF7;
 
 /// FAT32 cluster cache (4 entries)
@@ -98,11 +96,9 @@ pub struct Fat32FileSystem {
     bpb: Fat32Bpb,
     fat_start_sector: u64,
     data_start_sector: u64,
-    total_clusters: u32,
     cluster_cache: [ClusterCacheEntry; CLUSTER_CACHE_SIZE],
     cache_idx: usize,
-    device_index: usize,  // Which block device
-    partition_start: u64, // LBA offset for partition
+    device_index: usize, // Which block device
 }
 
 static mut FAT32_INSTANCE: Option<Fat32FileSystem> = None;
@@ -160,7 +156,6 @@ impl Fat32FileSystem {
             bpb: *bpb,
             fat_start_sector: fat_start,
             data_start_sector: data_start,
-            total_clusters,
             cluster_cache: [ClusterCacheEntry {
                 cluster: 0,
                 next_cluster: 0,
@@ -168,7 +163,6 @@ impl Fat32FileSystem {
             }; CLUSTER_CACHE_SIZE],
             cache_idx: 0,
             device_index,
-            partition_start,
         })
     }
 

@@ -5,7 +5,6 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![allow(
-    dead_code,
     static_mut_refs,
     clippy::manual_div_ceil,
     clippy::missing_safety_doc,

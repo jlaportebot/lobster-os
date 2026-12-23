@@ -48,12 +48,7 @@ pub struct SpinlockRawGuard<'a> {
     spinlock: &'a SpinlockRaw,
 }
 
-impl<'a> SpinlockRawGuard<'a> {
-    fn new(spinlock: &'a SpinlockRaw) -> Self {
-        spinlock.lock();
-        Self { spinlock }
-    }
-}
+impl<'a> SpinlockRawGuard<'a> {}
 
 impl<'a> Drop for SpinlockRawGuard<'a> {
     fn drop(&mut self) {

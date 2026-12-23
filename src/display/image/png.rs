@@ -156,8 +156,6 @@ struct Ihdr {
     height: u32,
     depth: u8,
     colour_type: u8,
-    compression: u8,
-    filter: u8,
     interlace: u8,
 }
 
@@ -193,8 +191,6 @@ impl Ihdr {
             height,
             depth,
             colour_type,
-            compression,
-            filter,
             interlace,
         })
     }

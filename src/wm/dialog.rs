@@ -173,6 +173,7 @@ pub fn is_open() -> bool {
     unsafe { STACK_DEPTH > 0 }
 }
 
+#[cfg(test)]
 /// Get the current stack depth
 fn depth() -> usize {
     unsafe { STACK_DEPTH }

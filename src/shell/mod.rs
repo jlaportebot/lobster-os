@@ -11,6 +11,9 @@
 //! - Variable expansion: $VAR, ${VAR}, $? (last exit code)
 //! - Integrates with scheduler, memory, and process subsystems
 
+// The shell is being reworked (ADR 0003 step K7 leaves only diagnostics); its uncalled items go then.
+#![allow(dead_code)]
+
 pub mod foreground;
 
 use crate::drivers::serial_input;

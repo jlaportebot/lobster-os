@@ -823,29 +823,6 @@ fn is_on_title_bar(cy: u32, win_y: u32) -> bool {
     cy >= win_y && cy < win_y + TITLE_BAR_H
 }
 
-/// Check if point is on a resize edge
-/// Returns: Some(edge) where 0=right, 1=bottom, 2=bottom-right corner
-fn resize_edge_at(cx: u32, cy: u32, x: u32, y: u32, w: u32, h: u32) -> Option<u8> {
-    let on_right = cx >= x + w - RESIZE_HANDLE && cx < x + w;
-    let on_bottom = cy >= y + h - RESIZE_HANDLE && cy < y + h;
-    let in_window = cx >= x && cx < x + w && cy >= y && cy < y + h;
-
-    if !in_window {
-        return None;
-    }
-
-    if on_right && on_bottom {
-        return Some(2); // corner
-    }
-    if on_right {
-        return Some(0); // right edge
-    }
-    if on_bottom {
-        return Some(1); // bottom edge
-    }
-    None
-}
-
 /// Handle a keyboard press
 fn handle_keypress(scancode: u8) {
     if crate::usb::hid::alt_held() && scancode == crate::wm::shortcuts::SC_TAB {

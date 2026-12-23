@@ -216,11 +216,14 @@ static mut HW_CURSOR: HardwareCursor = HardwareCursor {
     height: 0,
 };
 
+#[cfg(not(feature = "qemu_raspi5b"))]
 /// Default 32x32 arrow cursor (RGBA, 32-bit)
 /// This is a simple arrow cursor pattern
 const CURSOR_WIDTH: u32 = 32;
+#[cfg(not(feature = "qemu_raspi5b"))]
 const CURSOR_HEIGHT: u32 = 32;
 
+#[cfg(not(feature = "qemu_raspi5b"))]
 /// Create the default arrow cursor image data
 fn create_default_cursor() -> alloc::vec::Vec<u32> {
     let mut cursor = alloc::vec::Vec::with_capacity((CURSOR_WIDTH * CURSOR_HEIGHT) as usize);
@@ -860,6 +863,7 @@ unsafe impl Sync for RawPtr {}
 /// - middle: ready to be displayed next (triple buffering only)
 /// - back: being rendered to by CPU
 static FRONT_BUF: Spinlock<Option<RawPtr>> = Spinlock::new(None);
+#[cfg(not(feature = "qemu_raspi5b"))]
 static MIDDLE_BUF: Spinlock<Option<RawPtr>> = Spinlock::new(None);
 static BACK_BUF: Spinlock<Option<RawPtr>> = Spinlock::new(None);
 static BACK_BUF_SIZE: Spinlock<usize> = Spinlock::new(0);

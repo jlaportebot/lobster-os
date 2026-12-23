@@ -118,55 +118,6 @@ fn pt_index(va: u64, level: u32) -> usize {
     ((va >> shift) & VA_INDEX_MASK) as usize
 }
 
-/// Map a single 4KB page: va → pa with given flags
-unsafe fn map_page(root: *mut [u64; PT_ENTRIES], va: u64, pa: u64, flags: u64) {
-    let mut table = root;
-    let _phys = pt_phys(root);
-
-    for level in 0..3 {
-        let idx = pt_index(va, level);
-        let entry = (*table)[idx];
-
-        if entry & PTE_VALID == 0 {
-            // Allocate next-level table
-            let next = alloc_page_table();
-            let next_phys = pt_phys(next);
-            (*table)[idx] = next_phys | PTE_VALID | PTE_TABLE;
-            table = next;
-        } else if entry & PTE_TABLE != 0 {
-            // Follow the table pointer
-            let next_phys = entry & !(PAGE_SIZE - 1);
-            table = core::ptr::with_exposed_provenance_mut(next_phys as usize);
-        } else {
-            // Block entry — we can't split blocks in early boot
-            panic!("[mmu] Block entry at L{} not supported yet", level);
-        }
-    }
-
-    // Level 3 — write the page entry
-    let idx = pt_index(va, 3);
-    (*table)[idx] = pa | flags;
-}
-
-/// Map a range of pages (4KB granularity) — for kernel/device mappings
-unsafe fn map_range(
-    root: *mut [u64; PT_ENTRIES],
-    va_start: u64,
-    pa_start: u64,
-    size: u64,
-    flags: u64,
-) {
-    let mut va = va_start & !(PAGE_SIZE - 1);
-    let pa = pa_start & !(PAGE_SIZE - 1);
-    let end = ((va_start + size) + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-
-    while va < end {
-        let offset = va - (va_start & !(PAGE_SIZE - 1));
-        map_page(root, va, pa + offset, flags);
-        va += PAGE_SIZE;
-    }
-}
-
 /// QEMU raspi5b VideoCore RAM (holds the framebuffer; outside the RAM the device tree reports).
 #[cfg(feature = "qemu_raspi5b")]
 pub(crate) const VC_RAM_PHYS: u64 = 0x3C00_0000;

@@ -17,6 +17,9 @@
 //!     3. Maps the new frame as writable
 //!     4. Decrements the original frame's refcount
 
+// Replaced by ADR 0003 step K3 (Mm); not pruned before then.
+#![allow(dead_code)]
+
 use crate::memory::frame_alloc;
 use crate::memory::{PhysAddr, PAGE_SIZE};
 use crate::println;
