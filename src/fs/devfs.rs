@@ -450,9 +450,6 @@ pub fn init() {
     // /dev/input/kbd0 (13:64)
     register_device("kbd0", 13, 64, false, DeviceOps::null(), 0o660);
 
-    // /dev/nvme0 (8:0) — NVMe block device
-    register_device("nvme0", 8, 0, true, DeviceOps::null(), 0o660);
-
     // /dev/rtc0 (253:0) — real-time clock
     register_device("rtc0", 253, 0, false, DeviceOps::null(), 0o660);
 
