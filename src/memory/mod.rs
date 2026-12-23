@@ -3,6 +3,7 @@
 pub mod asid;
 pub mod aspace;
 pub mod cache;
+pub mod devmap;
 pub mod frame_alloc;
 pub mod heap;
 pub mod mmu;

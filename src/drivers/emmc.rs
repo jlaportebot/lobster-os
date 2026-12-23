@@ -18,18 +18,16 @@
 // Rewritten by the ADR 0004 SD host driver step; not pruned before then.
 #![allow(dead_code)]
 
-#[cfg(target_arch = "aarch64")]
 use crate::arch::cpu;
 #[cfg(target_arch = "aarch64")]
 use crate::arch::gic::Gic;
 use crate::fs::block_dev::{BlockDevice, BlockError};
+#[cfg(target_arch = "aarch64")]
+use crate::memory::devmap::{mmio, EMMC2_PHYS};
 use crate::memory::{PhysAddr, VirtAddr};
 
 // ─── eMMC2 Controller Base Address ─────────────────────────────────
-// Physical: 0x10_00C0_0000 (AXI offset 0x00C0_0000)
-// Virtual: DEVICE_MAP_START + 0x00C0_0000
-const EMMC2_PHYS_BASE: u64 = 0x10_00C0_0000;
-const EMMC2_VIRT_BASE: u64 = crate::memory::DEVICE_MAP_START + 0x00C0_0000;
+const EMMC2_VIRT_BASE: u64 = mmio(EMMC2_PHYS);
 
 /// GIC SPI number for eMMC2 on BCM2712
 const EMMC2_IRQ: u32 = 62;

@@ -10,11 +10,10 @@
 //!
 //! No_std compatible — uses only core.
 
+use crate::memory::devmap::{mmio, AUDIO_GPIO_PHYS, CLOCK_PHYS, PWM_PHYS};
 use crate::println;
 
-// ─── BCM2712 PWM Registers ──────────────────────────────────────
-// PWM controller base (mapped via device region)
-const PWM_BASE: u64 = 0x10_7C00_C000;
+const PWM_BASE: u64 = mmio(PWM_PHYS);
 
 const PWM_CTL: u64 = PWM_BASE; // Control
 const PWM_STA: u64 = PWM_BASE + 0x04; // Status
@@ -38,9 +37,7 @@ const DMAC_ENAB: u32 = 1 << 31; // DMA enable
 const DMAC_PANIC_SHIFT: u32 = 8; // Panic threshold shift
 const DMAC_DREQ_SHIFT: u32 = 16; // DREQ threshold shift
 
-// ─── Clock Manager ──────────────────────────────────────────────
-// The PWM clock is derived from the PLLD (750 MHz on Pi 5)
-const CLOCK_BASE: u64 = 0x10_7C10_1000;
+const CLOCK_BASE: u64 = mmio(CLOCK_PHYS);
 const CLK_PWM_CTL: u64 = CLOCK_BASE + 0xA0; // PWM clock control
 const CLK_PWM_DIV: u64 = CLOCK_BASE + 0xA4; // PWM clock divisor
 
@@ -66,8 +63,7 @@ pub const MAX_VOLUME: u8 = 255;
 /// Minimum volume
 pub const MIN_VOLUME: u8 = 0;
 
-// ─── GPIO Function Select ───────────────────────────────────────
-const GPIO_BASE: u64 = 0x10_7C20_0000;
+const GPIO_BASE: u64 = mmio(AUDIO_GPIO_PHYS);
 const GPFSEL1: u64 = GPIO_BASE + 0x04; // GPIO 10-19 function select
 
 /// GPIO 12 alt function 0 = PWM0

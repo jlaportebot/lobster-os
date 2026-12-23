@@ -4,7 +4,8 @@
 //! writes LEN to play them on the HOST's speakers through QEMU's audio
 //! backend. RATE sets the sample rate; VOL scales 0..100.
 
-const AUDIO_BASE: u64 = 0x7D40_0000;
+use crate::memory::devmap::{mmio, LOBSTER_AUDIO_PHYS};
+const AUDIO_BASE: u64 = mmio(LOBSTER_AUDIO_PHYS);
 
 const REG_MAGIC: u64 = 0x00; // "LAUD"
 const REG_RATE: u64 = 0x08;

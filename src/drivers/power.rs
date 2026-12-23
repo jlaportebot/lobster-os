@@ -12,10 +12,10 @@ use crate::arch::cpu::{disable_irqs, wfe};
 #[cfg(target_arch = "aarch64")]
 use crate::arch::timer::Timer;
 use crate::drivers::mailbox;
+use crate::memory::devmap::{mmio, PM_PHYS};
 use crate::println;
 
-/// Power management base address
-const PM_BASE: u64 = 0x10_7C10_0000;
+const PM_BASE: u64 = mmio(PM_PHYS);
 
 /// Power management registers
 const PM_RSTC: u64 = PM_BASE + 0x1C;

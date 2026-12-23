@@ -10,15 +10,12 @@
 //! - Link status polling
 //! - Scatter-gather DMA support
 
-#[cfg(target_arch = "aarch64")]
 use crate::arch::gic::Gic;
 use crate::memory::cache;
+#[cfg(target_arch = "aarch64")]
+use crate::memory::devmap::{mmio, GENET_PHYS};
 use crate::memory::{phys_to_virt, virt_to_phys, VirtAddr};
 use crate::println;
-
-// ─── GENET MMIO offsets ────────────────────────────────────────────
-// Full register map for BCM27ETv5
-const GENET_BASE_PHYS: u64 = 0x10_7D50_0000;
 
 /// System Parameter Configuration
 const SYS_REV: u64 = 0x00;
@@ -375,11 +372,7 @@ impl Genet {
 
     /// Initialize the GENET Ethernet controller
     pub unsafe fn init(&mut self) -> Result<(), &'static str> {
-        // Map GENET base via the device mapping region
-        // For now we use the physical address directly through phys_to_virt
-        self.base = crate::memory::DEVICE_MAP_START
-            .wrapping_add(GENET_BASE_PHYS)
-            .wrapping_sub(0x10_0000_0000);
+        self.base = mmio(GENET_PHYS);
 
         println!("[genet] Base VA: {:#018x}", self.base);
 

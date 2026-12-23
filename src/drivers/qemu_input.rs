@@ -15,10 +15,10 @@
 //!   0x18  CLEAR       — write to reset head=tail
 //!   0x20+ EVENT_DATA  — 32 × 16-byte slots
 
+use crate::memory::devmap::{mmio, LOBSTER_INPUT_PHYS};
 use crate::usb::hid::HidEvent;
 
-/// MMIO base address for the lobster-input device
-const INPUT_MMIO_BASE: u64 = 0x7D00_8000;
+const INPUT_MMIO_BASE: u64 = mmio(LOBSTER_INPUT_PHYS);
 
 /// Magic value identifying the device
 const EXPECTED_MAGIC: u32 = 0x4C4F4231;

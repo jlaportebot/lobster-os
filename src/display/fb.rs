@@ -3,18 +3,11 @@
 //! QEMU raspi5b: bcm2835_fb (created by base peripherals) places framebuffer at vcram_base + 0x100000 = 0x8100000
 //! Default resolution: 640x480 @ 16bpp. Property channel works on QEMU raspi5b when mailbox base is correct.
 
+use crate::memory::devmap::{mmio, MAILBOX_PHYS};
 use crate::memory::PHYS_MAP_OFFSET;
 use crate::println;
 
-/// Mailbox base address (mapped via BCM2712 peripheral base)
-#[cfg(not(any(feature = "qemu", feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0x10_7C00_B880; // BCM2712 (real Pi 5) - SOC peripheral base + offset
-
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0xFE_00_B880; // BCM2711 (QEMU raspi4b) - peri_base (0xFE000000) + 0xB880
-
-#[cfg(feature = "qemu_raspi5b")]
-const MAILBOX_BASE: u64 = 0x7C00_B880; // BCM2711-style at peri_base (0x7C000000) + 0xB880 (QEMU raspi5b)
+const MAILBOX_BASE: u64 = mmio(MAILBOX_PHYS);
 
 /// Mailbox register offsets (relative to MAILBOX_BASE)
 const MAILBOX_READ: u64 = MAILBOX_BASE;

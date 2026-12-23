@@ -15,15 +15,10 @@
 //!
 //! No_std compatible — uses only core.
 
+use crate::memory::devmap::{mmio, MAILBOX_PHYS};
 use crate::println;
 
-// ─── Mailbox Interface ──────────────────────────────────────────
-#[cfg(not(any(feature = "qemu", feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0x10_7C00_B880;
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0xFE_00_B880; // BCM2711 (QEMU raspi4b)
-#[cfg(feature = "qemu_raspi5b")]
-const MAILBOX_BASE: u64 = 0x7C00_B880; // BCM2711-style at peri_base (0x7C000000) + 0xB880 (QEMU raspi5b)
+const MAILBOX_BASE: u64 = mmio(MAILBOX_PHYS);
 
 const MAILBOX_READ: u64 = MAILBOX_BASE;
 const MAILBOX_STATUS: u64 = MAILBOX_BASE + 0x18;
