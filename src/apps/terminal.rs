@@ -148,7 +148,7 @@ impl Terminal {
             tab.1.feed(b, &mut tab.0);
         }
         self.saved[idx] = Some(tab);
-        self.shown_input[idx] = crate::wm::gui_shell::current_line();
+        self.shown_input[idx] = crate::wm::gui_shell::prompt_with_line();
         self.tab_count += 1;
         self.switch_tab(idx);
         true
@@ -163,20 +163,21 @@ impl Terminal {
             core::mem::swap(&mut self.screen, &mut other.0);
             core::mem::swap(&mut self.parser, &mut other.1);
             self.saved[self.active_tab] = Some(other);
-            self.shown_input[self.active_tab] = crate::wm::gui_shell::current_line();
+            self.shown_input[self.active_tab] = crate::wm::gui_shell::prompt_with_line();
             self.active_tab = idx;
             self.scrollback_offset = 0;
             self.redraw_stale_input();
         }
     }
 
-    /// The typed line is shared by all tabs: if it changed since this tab was
-    /// last shown, draw a new prompt with it.
+    /// The typed line and the working directory are shared by all tabs: if the
+    /// prompt changed since this tab was last shown, draw it again.
     fn redraw_stale_input(&mut self) {
-        if self.shown_input[self.active_tab] == crate::wm::gui_shell::current_line() {
+        let current = crate::wm::gui_shell::prompt_with_line();
+        if self.shown_input[self.active_tab] == current {
             return;
         }
-        let prompt = alloc::format!("\r\n{}", crate::wm::gui_shell::prompt_with_line());
+        let prompt = alloc::format!("\r\n{current}");
         for byte in prompt.bytes() {
             self.parser.feed(byte, &mut self.screen);
         }

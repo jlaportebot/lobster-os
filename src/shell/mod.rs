@@ -19,9 +19,11 @@ pub mod foreground;
 use crate::cmdline::{expand_vars, parse_pipeline, LineError, Redirect, Stage};
 use crate::cmdline::{MAX_ARGS, MAX_CMD_LEN};
 use crate::drivers::serial_input;
+use crate::drivers::serial_input::read_line_blocking;
 use crate::drivers::uart::Uart10;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
+use core::cell::RefCell;
 
 /// Shell prompt string
 const PROMPT: &str = "lobster> ";
@@ -65,16 +67,34 @@ fn reads_secret(args: &[&str]) -> bool {
     )
 }
 
-/// Passwords and tokens are read from the serial console only. From the
-/// Terminal window, refuse `command`: what is typed or pasted next would run
-/// as a command and be printed.
-fn refused_in_terminal(command: &str) -> bool {
+/// Why the command cannot run from the Terminal window, if it reads the
+/// keyboard. `is_piped`: its input comes from the command before it.
+fn keyboard_use(args: &[&str], is_piped: bool) -> Option<&'static str> {
+    if reads_secret(args) {
+        return Some("a secret can only be typed on the serial console; run it there");
+    }
+    match args.first() {
+        Some(&("vi" | "ed" | "nano" | "code")) => Some(
+            "this line editor reads only the serial console; here use the graphical editor: edit FILE",
+        ),
+        Some(&"tee") if !is_piped => Some(
+            "typed input works only on the serial console; pipe into it, or use: edit FILE",
+        ),
+        _ => None,
+    }
+}
+
+/// The serial console is the only keyboard a command can read. From the
+/// Terminal window, refuse a command that would wait for it: the desktop would
+/// freeze, and what is typed or pasted next would run as commands.
+fn refused_in_terminal(args: &[&str], is_piped: bool) -> bool {
     if !foreground::is_gui_executing() {
         return false;
     }
-    Uart10::puts(&alloc::format!(
-        "{command}: a secret can only be typed on the serial console; run it there\r\n"
-    ));
+    let Some(reason) = keyboard_use(args, is_piped) else {
+        return false;
+    };
+    Uart10::puts(&alloc::format!("{}: {reason}\r\n", args[0]));
     refuse_line();
     true
 }
@@ -554,37 +574,18 @@ fn var_value(name: &str) -> Option<String> {
     }
 }
 
-/// Run the commands of a pipeline in order, joining them with IPC pipes.
+/// Run the commands of a pipeline in order. Each one's output is collected
+/// and handed to the next; only `tee` reads it so far.
 fn run_stages(stages: &[Stage<'_>]) {
-    let mut pipe_read_fd: i32 = -1;
+    let mut piped: Option<Vec<u8>> = None;
     for (index, stage) in stages.iter().enumerate() {
         if stage.argc == 0 {
             continue;
         }
-        let (mut next_read, mut write) = (-1, -1);
-        if index + 1 != stages.len() {
-            let Some((r, w)) = crate::ipc::create_pipe() else {
-                Uart10::puts("shell: pipe creation failed\r\n");
-                break;
-            };
-            (next_read, write) = (r as i32, w as i32);
-        }
-        let pipe_out = (write >= 0).then_some(write);
-        set_last_exit_code(run_builtin(stage, pipe_out));
-        close_pipe_end(pipe_read_fd);
-        close_pipe_end(write);
-        pipe_read_fd = next_read;
-    }
-    close_pipe_end(pipe_read_fd);
-}
-
-/// Close one end of a pipeline pipe; a negative descriptor is no pipe.
-fn close_pipe_end(fd: i32) {
-    if fd < 0 {
-        return;
-    }
-    if let Some(idx) = crate::sched::find_task_index(crate::sched::current_pid()) {
-        crate::ipc::fd_close(idx, fd as usize);
+        let pipes_on = index + 1 != stages.len();
+        let (code, output) = run_builtin(stage, piped.as_deref(), pipes_on);
+        set_last_exit_code(code);
+        piped = output;
     }
 }
 
@@ -596,11 +597,13 @@ enum ShellOut {
     Console,
     /// Redirect to a file (fd, append flag already handled at open)
     File(usize),
+    /// Collected for the next command of a pipeline
+    Pipe(RefCell<Vec<u8>>),
 }
 
 impl ShellOut {
     /// Create the sink for the current pipeline stage.
-    fn open(redir: &Redirect<'_>, pipe_out: Option<i32>) -> ShellOut {
+    fn open(redir: &Redirect<'_>, pipes_on: bool) -> ShellOut {
         match redir {
             Redirect::Write(path) | Redirect::Append(path) => {
                 use crate::fs::vfs;
@@ -614,13 +617,8 @@ impl ShellOut {
                     Err(_) => ShellOut::Console,
                 }
             }
-            Redirect::None => {
-                if let Some(fd) = pipe_out {
-                    ShellOut::File(fd as usize)
-                } else {
-                    ShellOut::Console
-                }
-            }
+            Redirect::None if pipes_on => ShellOut::Pipe(RefCell::new(Vec::new())),
+            Redirect::None => ShellOut::Console,
             // stdin redirection doesn't affect the output sink
             Redirect::Read(_) => ShellOut::Console,
         }
@@ -641,6 +639,7 @@ impl ShellOut {
             ShellOut::File(fd) => {
                 let _ = crate::fs::vfs::write(*fd, b);
             }
+            ShellOut::Pipe(data) => data.borrow_mut().extend_from_slice(b),
         }
     }
 
@@ -651,19 +650,27 @@ impl ShellOut {
     }
 }
 
-/// Run a builtin command, returning an exit code (0 = success, 1 = failure)
-fn run_builtin(stage: &Stage<'_>, pipe_out: Option<i32>) -> i32 {
+/// Run one command of a line, returning its exit code (0 = success) and, when
+/// `pipes_on`, the output for the next command.
+fn run_builtin(stage: &Stage<'_>, piped: Option<&[u8]>, pipes_on: bool) -> (i32, Option<Vec<u8>>) {
     // Sink honoring > file / >> file / pipe stages for output-producing builtins.
-    let out = ShellOut::open(&stage.stdout, pipe_out);
+    let out = ShellOut::open(&stage.stdout, pipes_on);
     let (args, argc) = (stage.args, stage.argc);
-    let cmd = args[0];
-    let code = if reads_secret(&args[..argc]) && refused_in_terminal(cmd) {
+    let code = if refused_in_terminal(&args[..argc], piped.is_some()) {
         1
     } else {
-        run_builtin_out(cmd, args, argc, &out)
+        match piped {
+            Some(data) if args[0] == "tee" => tee_piped(args, argc, data, &out),
+            _ => run_builtin_out(args[0], args, argc, &out),
+        }
     };
     out.close();
-    code
+    let output = match out {
+        ShellOut::Pipe(data) => Some(data.into_inner()),
+        // Redirected away: the next command gets an empty input.
+        _ => pipes_on.then(Vec::new),
+    };
+    (code, output)
 }
 
 /// `clock [tab <name>|start|stop|reset|timer <secs>|status]`: drive the Clock app from serial.
@@ -1565,7 +1572,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         "uniq" => cmd_uniq(args, argc),
         "seq" => cmd_seq(args, argc),
         "yes" => cmd_yes(args, argc),
-        "tee" => cmd_tee(args, argc),
+        "tee" => cmd_tee(args, argc, out),
         // File info
         "stat" => cmd_stat(args, argc),
         "file" => cmd_file(args, argc),
@@ -3402,7 +3409,9 @@ fn cmd_login(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let old_echo = crate::drivers::serial_input::echo_enabled();
     crate::drivers::serial_input::set_echo(false);
     let mut passwd_buf = [0u8; 128];
-    let passwd_len = crate::drivers::serial_input::read_line_blocking(&mut passwd_buf);
+    let Some(passwd_len) = read_line_blocking(&mut passwd_buf) else {
+        return 1;
+    };
     crate::drivers::serial_input::set_echo(old_echo);
     Uart10::puts("\r\n");
 
@@ -3446,7 +3455,9 @@ fn cmd_su(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let old_echo = crate::drivers::serial_input::echo_enabled();
     crate::drivers::serial_input::set_echo(false);
     let mut passwd_buf = [0u8; 128];
-    let passwd_len = crate::drivers::serial_input::read_line_blocking(&mut passwd_buf);
+    let Some(passwd_len) = read_line_blocking(&mut passwd_buf) else {
+        return 1;
+    };
     crate::drivers::serial_input::set_echo(old_echo);
     Uart10::puts("\r\n");
 
@@ -3564,7 +3575,9 @@ fn cmd_passwd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let saved_echo = crate::drivers::serial_input::echo_enabled();
     crate::drivers::serial_input::set_echo(false);
     let mut new_passwd_buf = [0u8; 128];
-    let new_passwd_len = crate::drivers::serial_input::read_line_blocking(&mut new_passwd_buf);
+    let Some(new_passwd_len) = read_line_blocking(&mut new_passwd_buf) else {
+        return 1;
+    };
     crate::drivers::serial_input::set_echo(saved_echo);
 
     let new_password = core::str::from_utf8(&new_passwd_buf[..new_passwd_len])
@@ -3575,8 +3588,9 @@ fn cmd_passwd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     Uart10::puts("Retype new password: ");
     crate::drivers::serial_input::set_echo(false);
     let mut confirm_passwd_buf = [0u8; 128];
-    let confirm_passwd_len =
-        crate::drivers::serial_input::read_line_blocking(&mut confirm_passwd_buf);
+    let Some(confirm_passwd_len) = read_line_blocking(&mut confirm_passwd_buf) else {
+        return 1;
+    };
     crate::drivers::serial_input::set_echo(saved_echo);
 
     let confirm_password = core::str::from_utf8(&confirm_passwd_buf[..confirm_passwd_len])
@@ -5827,7 +5841,9 @@ fn cmd_gh(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
                     let mut buf = [0u8; 256];
                     let saved_echo = crate::drivers::serial_input::echo_enabled();
                     crate::drivers::serial_input::set_echo(false);
-                    let len = crate::drivers::serial_input::read_line_blocking(&mut buf);
+                    let Some(len) = read_line_blocking(&mut buf) else {
+                        return 1;
+                    };
                     crate::drivers::serial_input::set_echo(saved_echo);
                     let token = core::str::from_utf8(&buf[..len]).unwrap_or("").trim();
                     if token.is_empty() {
@@ -6010,7 +6026,9 @@ fn cmd_editor(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 
     loop {
         let mut line_buf = [0u8; 512];
-        let len = crate::drivers::serial_input::read_line_blocking(&mut line_buf);
+        let Some(len) = read_line_blocking(&mut line_buf) else {
+            return 1;
+        };
         let line = core::str::from_utf8(&line_buf[..len]).unwrap_or("");
 
         match line.trim() {
@@ -6065,7 +6083,9 @@ fn cmd_editor(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                     loop {
                         Uart10::puts(">> ");
                         let mut ibuf = [0u8; 512];
-                        let ilen = crate::drivers::serial_input::read_line_blocking(&mut ibuf);
+                        let Some(ilen) = read_line_blocking(&mut ibuf) else {
+                            return 1;
+                        };
                         let iline = core::str::from_utf8(&ibuf[..ilen]).unwrap_or("");
                         if iline.trim() == "." {
                             break;
@@ -6485,20 +6505,38 @@ fn cmd_yes(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     0
 }
 
-/// tee — read from stdin (not implemented, just copy file to stdout + write to file)
-fn cmd_tee(args: [&str; MAX_ARGS], argc: usize) -> i32 {
+/// `tee <file>` at the console: one typed line is printed and written to the file.
+fn cmd_tee(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     if argc < 2 {
         Uart10::puts("Usage: tee <file>\r\n");
         return 1;
     }
-    let path = resolve_path(args[1]);
     let mut buf = [0u8; 512];
-    let len = crate::drivers::serial_input::read_line_blocking(&mut buf);
-    let text = core::str::from_utf8(&buf[..len]).unwrap_or("");
-    crate::println!("{}", text);
-    let _ = crate::fs::vfs::write_file(&path, text.as_bytes());
-    crate::println!("tee: wrote {} bytes to {}", len, path);
-    0
+    let Some(len) = read_line_blocking(&mut buf) else {
+        return 1;
+    };
+    tee_write(args[1], &buf[..len], out)
+}
+
+/// `cmd | tee <file>`: pass the input on and write it to the file.
+fn tee_piped(args: [&str; MAX_ARGS], argc: usize, data: &[u8], out: &ShellOut) -> i32 {
+    if argc < 2 {
+        Uart10::puts("Usage: tee <file>\r\n");
+        return 1;
+    }
+    tee_write(args[1], data, out)
+}
+
+fn tee_write(name: &str, data: &[u8], out: &ShellOut) -> i32 {
+    out.write_bytes(data);
+    let path = resolve_path(name);
+    match crate::fs::vfs::write_file(&path, data) {
+        Ok(_) => 0,
+        Err(err) => {
+            Uart10::puts(&alloc::format!("tee: {path}: {err:?}\r\n"));
+            1
+        }
+    }
 }
 
 /// stat — show file statistics

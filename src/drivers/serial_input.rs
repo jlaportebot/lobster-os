@@ -147,13 +147,18 @@ fn drain(next: &mut impl FnMut() -> Option<u8>) -> bool {
     use crate::arch::timer::Timer;
     let start = Timer::counter_ms();
     let (mut last, mut had_text) = (start, false);
+    let mut at_line_end = true;
     loop {
         let now = Timer::counter_ms();
-        if now - last >= DRAIN_QUIET_MS || now - start >= DRAIN_LIMIT_MS {
+        // Past the limit, stop only between lines: the rest of a cut line
+        // would run as a command.
+        let is_over = now - start >= DRAIN_LIMIT_MS && at_line_end;
+        if now - last >= DRAIN_QUIET_MS || is_over {
             return had_text;
         }
         if let Some(byte) = next() {
-            had_text |= byte != b'\r' && byte != b'\n';
+            at_line_end = byte == b'\r' || byte == b'\n';
+            had_text |= !at_line_end;
             last = now;
         }
     }
@@ -308,15 +313,21 @@ pub fn read_line(buf: &mut [u8]) -> usize {
 
 /// Blocking read of a full line (waits for Enter key).
 /// Echoes characters if echo is enabled. Processes backspace.
-/// Returns the line length (excluding the newline).
-pub fn read_line_blocking(buf: &mut [u8]) -> usize {
+/// Returns the line length (excluding the newline), or `None` without
+/// waiting when the command being run came from the Terminal window: its
+/// keys arrive through the main loop, which this would stop.
+pub fn read_line_blocking(buf: &mut [u8]) -> Option<usize> {
+    if crate::shell::foreground::is_gui_executing() {
+        Uart10::puts("this command reads only the serial console; run it there\r\n");
+        return None;
+    }
     let mut line = PromptLine { len: 0, excess: 0 };
     loop {
         // Poll UART directly (same path as shell::poll uses); the line
         // editor is bypassed because this line answers a prompt.
         while let Some(byte) = Uart10::read_byte_nb() {
             if !is_crlf_tail(byte) && line.feed(buf, byte) {
-                return line.len;
+                return Some(line.len);
             }
         }
         // Wait for more input
@@ -401,8 +412,8 @@ mod x86_64_stubs {
         0
     }
 
-    pub fn read_line_blocking(_buf: &mut [u8]) -> usize {
-        0
+    pub fn read_line_blocking(_buf: &mut [u8]) -> Option<usize> {
+        None
     }
 
     pub fn set_echo(_enabled: bool) {}

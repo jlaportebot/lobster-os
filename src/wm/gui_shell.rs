@@ -563,6 +563,37 @@ mod tests {
     }
 
     #[test]
+    fn a_command_that_reads_the_keyboard_is_refused_in_the_terminal() {
+        let _guard = crate::test_support::serial_guard();
+        for command in ["vi x", "ed x", "nano x", "code x", "tee x"] {
+            // Ends the read, should a command get that far.
+            crate::drivers::uart::fake::set_input(b".\n");
+            let out = submit_pasted(&alloc::format!("{command}\necho MARK"));
+            assert!(out.contains("edit FILE"), "{command}: {out:?}");
+            assert!(!out.contains("MARK"), "{command}: {out:?}");
+        }
+        crate::drivers::uart::fake::set_input(b"");
+    }
+
+    #[test]
+    fn tee_takes_its_input_from_a_pipe_in_the_terminal() {
+        let _guard = crate::test_support::serial_guard();
+        let out = submit_pasted("echo piped | tee /tmp/tee-test\necho MARK");
+        assert!(out.contains("piped"), "{out:?}");
+        assert!(!out.contains("serial console"), "{out:?}");
+        assert!(out.contains("MARK"), "{out:?}");
+    }
+
+    #[test]
+    fn a_blocking_read_refuses_to_wait_for_the_terminal() {
+        let _guard = crate::test_support::serial_guard();
+        crate::shell::foreground::set_gui_executing(true);
+        let read = crate::drivers::serial_input::read_line_blocking(&mut [0; 8]);
+        crate::shell::foreground::set_gui_executing(false);
+        assert_eq!(read, None);
+    }
+
+    #[test]
     fn a_password_command_is_refused_in_the_terminal() {
         let _guard = crate::test_support::serial_guard();
         for command in ["su", "login root", "passwd"] {
