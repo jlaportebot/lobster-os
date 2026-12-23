@@ -52,6 +52,9 @@ use crate::sched::uaccess::{
 };
 use crate::sched::{self, TrapFrame};
 
+/// `-ENAMETOOLONG`: the path cannot be kept whole.
+const ENAMETOOLONG: u64 = -36i64 as u64;
+
 /// Syscall numbers
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;
@@ -562,7 +565,9 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
             let path_str = path_string.as_str();
             match crate::fs::vfs::resolve_path(path_str) {
                 Ok(_) => {
-                    crate::shell::set_cwd(path_str);
+                    if !crate::shell::set_cwd(path_str) {
+                        return ENAMETOOLONG;
+                    }
                     0
                 }
                 Err(_) => u64::MAX,

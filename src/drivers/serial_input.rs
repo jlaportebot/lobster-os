@@ -6,6 +6,7 @@
 //! - Non-blocking read interface for the shell
 //! - Line editing: backspace, echo, line buffering
 
+use crate::cmdline::{LineError, SerialLine, MAX_CMD_LEN};
 use crate::drivers::uart::Uart10;
 
 /// UART10 GIC SPI number
@@ -14,24 +15,20 @@ pub const UART10_SPI: u32 = 121;
 /// Ring buffer size (must be power of 2)
 const RX_BUF_SIZE: usize = 512;
 
-/// Line buffer size for shell input
-const LINE_BUF_SIZE: usize = 128;
-
 /// RX ring buffer — stores raw bytes from UART
 static mut RX_RING: [u8; RX_BUF_SIZE] = [0; RX_BUF_SIZE];
 static mut RX_HEAD: usize = 0; // Where to write next (ISR side)
 static mut RX_TAIL: usize = 0; // Where to read next (consumer side)
 
 /// Line buffer — completed lines ready for shell
-static mut LINE_BUF: [u8; LINE_BUF_SIZE] = [0; LINE_BUF_SIZE];
+static mut LINE_BUF: [u8; MAX_CMD_LEN] = [0; MAX_CMD_LEN];
 static mut LINE_LEN: usize = 0;
 
 /// Number of complete lines available
 static mut LINE_COUNT: usize = 0;
 
 /// Current input line being assembled
-static mut INPUT_BUF: [u8; 256] = [0; 256];
-static mut INPUT_LEN: usize = 0;
+static mut INPUT: SerialLine = SerialLine::new();
 
 /// Echo flag — when true, received chars are echoed back
 static mut ECHO_ENABLED: bool = true;
@@ -44,7 +41,7 @@ pub unsafe fn init() {
     RX_TAIL = 0;
     LINE_COUNT = 0;
     LINE_LEN = 0;
-    INPUT_LEN = 0;
+    input().clear();
     ECHO_ENABLED = true;
 
     // UART base address — QEMU uses 0x7D00_1000, real Pi 5 uses 0x10_7D00_1000
@@ -107,14 +104,14 @@ pub unsafe fn handle_irq() {
     while (core::ptr::read_volatile(UART_FR as *const u32) & (1 << 4)) == 0 {
         let byte = core::ptr::read_volatile(UART_DR as *const u32) as u8;
 
-        // Push into ring buffer
-        let next_head = (RX_HEAD + 1) & (RX_BUF_SIZE - 1);
-        if next_head != RX_TAIL {
-            // Buffer not full
-            RX_RING[RX_HEAD] = byte;
-            RX_HEAD = next_head;
+        // A dropped byte would shorten a command, so a full ring is emptied
+        // into the line editor first.
+        if (RX_HEAD + 1) & (RX_BUF_SIZE - 1) == RX_TAIL {
+            process_rx_bytes();
         }
-        // If buffer is full, byte is dropped — should be extremely rare
+        let next_head = (RX_HEAD + 1) & (RX_BUF_SIZE - 1);
+        RX_RING[RX_HEAD] = byte;
+        RX_HEAD = next_head;
     }
 
     // Clear UART interrupts
@@ -148,73 +145,84 @@ unsafe fn process_rx_bytes() {
     }
 }
 
+/// The line being typed on the console.
+///
+/// # Safety
+/// The caller is the only user of the line editor: the UART handler or the
+/// cooperative poll, never both at once.
+unsafe fn input() -> &'static mut SerialLine {
+    // SAFETY: exclusive by this function's contract.
+    unsafe { &mut *core::ptr::addr_of_mut!(INPUT) }
+}
+
+/// Take `count` characters off the screen, if the console echoes.
+unsafe fn erase_echoed(count: usize) {
+    if !ECHO_ENABLED {
+        return;
+    }
+    for _ in 0..count {
+        Uart10::puts("\x08 \x08");
+    }
+}
+
+/// Add a byte to the line, echoing it only if it was kept.
+unsafe fn type_byte(byte: u8) {
+    if input().push(byte) && ECHO_ENABLED {
+        Uart10::putc(byte);
+    }
+}
+
+/// Hand the finished line to the shell, or say why it was refused.
+unsafe fn submit_line() {
+    if ECHO_ENABLED {
+        Uart10::puts("\r\n");
+    }
+    let line = match input().finish() {
+        Ok(line) => line,
+        Err(err) => {
+            refuse(err);
+            &[]
+        }
+    };
+    // An empty line is still a line: the shell must reprint its prompt so the
+    // user (and the test harness) sees that the command finished.
+    if LINE_COUNT == 0 {
+        LINE_BUF[..line.len()].copy_from_slice(line);
+        LINE_LEN = line.len();
+        LINE_COUNT = 1;
+    }
+}
+
+/// Tell the console user that a line will not run.
+fn refuse(err: LineError) {
+    Uart10::puts(&alloc::format!("{err}\r\n"));
+}
+
 /// Process a single byte through the line editor
 unsafe fn process_byte(byte: u8) {
     match byte {
         // Backspace / Delete
         0x7F | 0x08 => {
-            if INPUT_LEN > 0 {
-                INPUT_LEN -= 1;
-                if ECHO_ENABLED {
-                    Uart10::putc(0x08);
-                    Uart10::putc(b' ');
-                    Uart10::putc(0x08);
-                }
+            if input().backspace() {
+                erase_echoed(1);
             }
         }
-        // Enter / Return
-        b'\r' | b'\n' => {
-            if ECHO_ENABLED {
-                Uart10::puts("\r\n");
-            }
-            // An empty line is still a line: the shell must reprint its
-            // prompt so the user (and the test harness) sees that the
-            // command finished.
-            if LINE_COUNT == 0 {
-                let copy_len = INPUT_LEN.min(LINE_BUF_SIZE - LINE_LEN);
-                LINE_BUF[LINE_LEN..LINE_LEN + copy_len].copy_from_slice(&INPUT_BUF[..copy_len]);
-                LINE_LEN += copy_len;
-                LINE_COUNT = 1;
-            }
-            INPUT_LEN = 0;
-        }
+        b'\r' | b'\n' => submit_line(),
         // Ctrl+C — cancel current input
         0x03 => {
             if ECHO_ENABLED {
                 Uart10::puts("^C\r\n");
             }
-            INPUT_LEN = 0;
+            input().clear();
             // SIGINT for the foreground `run` job; delivered by the main loop.
             crate::shell::foreground::request_interrupt();
         }
         // Ctrl+U — kill entire line
-        0x15 => {
-            if ECHO_ENABLED {
-                for _ in 0..INPUT_LEN {
-                    Uart10::putc(0x08);
-                    Uart10::putc(b' ');
-                    Uart10::putc(0x08);
-                }
-            }
-            INPUT_LEN = 0;
-        }
-        0x1B => {}
+        0x15 => erase_echoed(input().clear()),
         // Printable ASCII
-        0x20..=0x7E => {
-            if INPUT_LEN < INPUT_BUF.len() {
-                INPUT_BUF[INPUT_LEN] = byte;
-                INPUT_LEN += 1;
-                if ECHO_ENABLED {
-                    Uart10::putc(byte);
-                }
-            }
-        }
-        // Tab — echo spaces
-        b'\t' => {
-            if ECHO_ENABLED {
-                Uart10::puts("    ");
-            }
-        }
+        0x20..=0x7E => type_byte(byte),
+        // A tab separates words, so it must not vanish from the line.
+        b'\t' => type_byte(b' '),
         _ => {}
     }
 }
@@ -273,6 +281,7 @@ pub fn read_byte() -> u8 {
 /// Returns the line length (excluding the newline).
 pub fn read_line_blocking(buf: &mut [u8]) -> usize {
     let mut len = 0;
+    let mut excess = 0;
     loop {
         // Poll UART directly (same path as shell::poll uses)
         // This is necessary because poll() consumes bytes via feed_byte()
@@ -282,11 +291,22 @@ pub fn read_line_blocking(buf: &mut [u8]) -> usize {
                 match b {
                     b'\r' | b'\n' => {
                         Uart10::puts("\r\n");
-                        return len;
+                        if excess == 0 {
+                            return len;
+                        }
+                        // Cut input must not be used: ask for the line again.
+                        Uart10::puts(&alloc::format!(
+                            "line too long ({} bytes, limit {})\r\n",
+                            len + excess,
+                            buf.len()
+                        ));
+                        (len, excess) = (0, 0);
                     }
                     0x08 | 0x7F => {
                         // Backspace or Delete
-                        if len > 0 {
+                        if excess > 0 {
+                            excess -= 1;
+                        } else if len > 0 {
                             len -= 1;
                             if unsafe { ECHO_ENABLED } {
                                 Uart10::puts("\x08 \x08");
@@ -300,6 +320,8 @@ pub fn read_line_blocking(buf: &mut [u8]) -> usize {
                             if unsafe { ECHO_ENABLED } {
                                 Uart10::putc(b);
                             }
+                        } else {
+                            excess += 1;
                         }
                     }
                 }

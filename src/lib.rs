@@ -79,6 +79,7 @@ pub mod apps;
 #[cfg(target_arch = "aarch64")]
 pub mod cgroups;
 pub mod clipboard;
+pub mod cmdline;
 #[cfg(target_arch = "aarch64")]
 pub mod display;
 #[cfg(target_arch = "aarch64")]

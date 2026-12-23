@@ -10,8 +10,9 @@
 use crate::sync::spinlock::Spinlock;
 use crate::wm::window;
 
-/// Most input the Terminal holds before Enter, all pasted lines together.
-const MAX_LINE: usize = 1024;
+/// Most input the Terminal holds before Enter, all pasted lines together: the
+/// shell's line limit, so no line it accepts is too long to run.
+const MAX_LINE: usize = crate::cmdline::MAX_CMD_LEN;
 /// Set-1 scancode of Enter.
 const SC_ENTER: u8 = 0x1C;
 /// Set-1 scancode of Backspace.
@@ -290,9 +291,13 @@ fn type_char(ch: Option<char>) -> bool {
     if c.is_control() {
         return false;
     }
-    if LINE.lock().push(c) {
+    let added = LINE.lock().push(c);
+    if added {
         let mut buf = [0u8; 4];
         echo(c.encode_utf8(&mut buf));
+    } else {
+        let message = alloc::format!("Line is full ({MAX_LINE} characters)");
+        crate::wm::notifications::error("Terminal", &message);
     }
     true
 }
