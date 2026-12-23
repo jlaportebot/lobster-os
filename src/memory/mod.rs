@@ -6,8 +6,10 @@ pub mod cache;
 pub mod devmap;
 pub mod frame_alloc;
 pub mod heap;
+pub mod kmap;
 pub mod mmu;
 pub mod oom;
+pub mod paging;
 pub mod process_vmem;
 pub mod vmem;
 
@@ -83,9 +85,6 @@ pub const fn phys_to_virt(paddr: PhysAddr) -> VirtAddr {
     VirtAddr::new(paddr.0 + PHYS_MAP_OFFSET)
 }
 
-/// End (exclusive) of the low addresses the boot identity map covers.
-const IDENTITY_END: u64 = 0x800_0000;
-
 /// Physical address behind a kernel address, or `None` when it is not in the
 /// linear map: heap, device-window and user addresses have no fixed offset,
 /// so handing one to hardware would be a silent corruption.
@@ -94,8 +93,6 @@ const IDENTITY_END: u64 = 0x800_0000;
 pub const fn virt_to_phys(vaddr: VirtAddr) -> Option<PhysAddr> {
     if vaddr.0 >= PHYS_MAP_OFFSET && vaddr.0 < HEAP_START {
         Some(PhysAddr::new(vaddr.0 - PHYS_MAP_OFFSET))
-    } else if vaddr.0 < IDENTITY_END {
-        Some(PhysAddr::new(vaddr.0))
     } else {
         None
     }
@@ -123,7 +120,12 @@ mod tests {
 
     #[test]
     fn heap_device_and_user_addresses_have_no_physical_address() {
-        for va in [HEAP_START, DEVICE_MAP_START + 0x7D00_0000, 0x4000_0000] {
+        for va in [
+            HEAP_START,
+            DEVICE_MAP_START + 0x7D00_0000,
+            0x8_0000,
+            0x4000_0000,
+        ] {
             assert_eq!(virt_to_phys(VirtAddr::new(va)), None, "{va:#x}");
         }
     }

@@ -81,16 +81,18 @@ impl Drop for Frame {
     }
 }
 
-/// Size of one core's boot stack (matches `boot.S`: core N's stack is
-/// `__stack_start + N * 4MB`).
+/// Size of one core's boot stack (matches `linker.ld`).
 const CORE_STACK_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Unmapped guard page below each boot stack (matches `linker.ld`).
+const CORE_GUARD_BYTES: u64 = PAGE_SIZE;
 
 /// Cores that get a boot stack right after the kernel image.
 const STACK_CORES: u64 = 4;
 
 /// Bytes after `__kernel_end` that belong to the boot stacks, not to the
 /// frame allocator. Handing these out lets the heap overwrite live stacks.
-pub const BOOT_STACK_RESERVE: u64 = CORE_STACK_BYTES * STACK_CORES;
+pub const BOOT_STACK_RESERVE: u64 = (CORE_GUARD_BYTES + CORE_STACK_BYTES) * STACK_CORES;
 
 /// First physical address the frame allocator may hand out: past the kernel
 /// image and the boot stacks that the linker places directly after it.
@@ -289,7 +291,7 @@ mod tests {
     fn first_allocatable_skips_all_core_stacks() {
         let kernel_end = 0x3c7000;
         let first = first_allocatable_phys(kernel_end);
-        assert_eq!(first, kernel_end + 16 * 1024 * 1024);
+        assert_eq!(first, kernel_end + 16 * 1024 * 1024 + 4 * PAGE_SIZE);
     }
 
     #[test]

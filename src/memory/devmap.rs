@@ -3,6 +3,7 @@
 //! Drivers name a device by its physical constant here and turn it into a
 //! pointer value with [`mmio`]. No driver adds a mapping offset itself.
 
+use super::kmap::PhysRange;
 use super::DEVICE_MAP_START;
 
 /// Start of the BCM2712 SoC peripheral range (above 4 GiB).
@@ -103,19 +104,51 @@ pub const LOBSTER_AUDIO_PHYS: u64 = 0x7D40_0000;
 /// LobsterOS paravirtual host settings.
 pub const LOBSTER_SYS_PHYS: u64 = 0x7D50_0000;
 
-/// First physical address that the low identity map does not cover.
-const IDENTITY_LIMIT: u64 = 0x1_0000_0000;
-/// Start of the identity-mapped 2 MiB block that holds the GIC.
-const GIC_BLOCK_PHYS: u64 = 0x10_7FE0_0000;
-/// Size of that block.
-const GIC_BLOCK_SIZE: u64 = 0x20_0000;
-
 /// Address the kernel uses for the device register at physical address `pa`.
 #[must_use]
 pub const fn mmio(pa: u64) -> u64 {
-    if pa < IDENTITY_LIMIT || (pa >= GIC_BLOCK_PHYS && pa < GIC_BLOCK_PHYS + GIC_BLOCK_SIZE) {
-        pa
-    } else {
-        DEVICE_MAP_START + (pa - SOC_PHYS_BASE)
-    }
+    DEVICE_MAP_START + pa
 }
+
+/// The whole SoC peripheral range.
+const SOC_WINDOW: PhysRange = PhysRange {
+    start: SOC_PHYS_BASE,
+    end: SOC_PHYS_BASE + SOC_PHYS_SIZE,
+};
+
+/// QEMU raspi5b VideoCore RAM, which holds the framebuffer.
+pub const VC_RAM_PHYS: u64 = 0x3C00_0000;
+/// Size of the VideoCore RAM.
+pub const VC_RAM_SIZE: u64 = 0x0400_0000;
+
+/// Physical ranges (2 MiB aligned) mapped in the device window.
+#[cfg(feature = "qemu_raspi5b")]
+pub const WINDOWS: &[PhysRange] = &[
+    PhysRange {
+        start: VC_RAM_PHYS,
+        end: VC_RAM_PHYS + VC_RAM_SIZE,
+    },
+    PhysRange {
+        start: 0x7C00_0000,
+        end: 0x7E00_0000,
+    },
+    SOC_WINDOW,
+];
+/// Physical ranges mapped in the device window (QEMU raspi4b).
+#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
+pub const WINDOWS: &[PhysRange] = &[
+    PhysRange {
+        start: 0xFC00_0000,
+        end: 0x1_0000_0000,
+    },
+    SOC_WINDOW,
+];
+/// Physical ranges mapped in the device window (Pi 5: SoC and USB).
+#[cfg(not(feature = "qemu"))]
+pub const WINDOWS: &[PhysRange] = &[
+    PhysRange {
+        start: 0x1_00C0_0000,
+        end: 0x1_00E0_0000,
+    },
+    SOC_WINDOW,
+];

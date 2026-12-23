@@ -288,8 +288,6 @@ pub use crate::sync::Spinlock;
 // Linker symbols for kernel boundaries (defined in linker script)
 extern "C" {
     static __kernel_end: u64;
-    static __bss_start: u64;
-    static __bss_end: u64;
 }
 
 /// Kernel initialization entry point — called by the binary
@@ -320,23 +318,11 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::arch::cpu::read_sp()
     );
 
-    // 2. Zero BSS
-    let bss_start = unsafe { &__bss_start as *const u64 as u64 };
-    let bss_end = unsafe { &__bss_end as *const u64 as u64 };
-    let bss_size = bss_end - bss_start;
-    unsafe {
-        core::ptr::write_bytes(bss_start as *mut u8, 0, bss_size as usize);
-    }
-    crate::println!(
-        "[boot] BSS zeroed: {:#010x}..{:#010x} ({} bytes)",
-        bss_start,
-        bss_end,
-        bss_size
-    );
-
     // 2b. Parse DTB early for memory detection (16GB Pi 5 variant support)
     crate::println!("[dtb] Parsing device tree (early)...");
-    crate::dtb::parse(dtb_ptr as u64);
+    // Firmware hands over a physical address.
+    let dtb = crate::memory::phys_to_virt(PhysAddr::new(dtb_ptr as u64));
+    crate::dtb::parse(dtb.0);
 
     // 3. GIC
     crate::println!("[gic] Initializing GIC-400...");
@@ -390,7 +376,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // Initialize MMU (this will set up page tables and enable virtual memory)
     unsafe {
-        crate::memory::mmu::init(kernel_phys_start, kernel_size, ram_size);
+        crate::memory::mmu::init(ram_size);
 
         // Now running with virtual memory enabled!
         // Switch to high VA kernel addresses (the identity map is still there
@@ -442,9 +428,11 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::println!("[boot] Region 3 registered.");
         crate::println!("[boot] Registering region 4 (devices)...");
         crate::memory::vmem::register_region(crate::memory::vmem::MemoryRegion {
-            virt_start: crate::memory::VirtAddr::new(crate::memory::DEVICE_MAP_START),
-            phys_start: crate::memory::PhysAddr::new(0x10_0000_0000),
-            size: 0x1_0000_0000,
+            virt_start: crate::memory::VirtAddr::new(crate::memory::devmap::mmio(
+                crate::memory::devmap::SOC_PHYS_BASE,
+            )),
+            phys_start: crate::memory::PhysAddr::new(crate::memory::devmap::SOC_PHYS_BASE),
+            size: crate::memory::devmap::SOC_PHYS_SIZE,
             flags: crate::memory::vmem::PTE_DEVICE,
             name: "devices",
         });
@@ -453,23 +441,14 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     crate::println!("[boot] Memory regions registered, continuing boot...");
 
-    // Initialize UART: keep using physical addresses via TTBR0 identity map.
-    // The TTBR0 identity map covers 0x7C00_0000-0x7E00_0000 as device memory,
-    // so the physical UART at 0x7D00_1000 works after MMU enable.
-    // We skip init_virtual() and let the UART driver use physical addresses.
-    crate::println!("[boot] Using physical UART via TTBR0 identity map");
-
-    // GIC: keep using physical addresses via identity map.
-    // The TTBR0 identity map covers 0x7C00_0000-0x7E00_0000,
-    // and we also mapped the GIC at VA=pysical in TTBR0.
-    // No init_virtual needed — physical addresses work.
-    crate::println!("[gic] Re-initializing GIC-400 (physical addresses)...");
+    // The GIC and timer are set up again now that the final tables are live.
+    crate::println!("[gic] Re-initializing GIC-400...");
     unsafe {
         crate::arch::gic::Gic::init();
     }
     crate::println!("[gic] GIC-400 distributor + CPU interface enabled");
 
-    // 5. Timer - NOW uses virtual addresses (System timer at 0x10_7C00_3000 in DEVICE_MAP)
+    // 5. Timer
     crate::println!("[timer] Initializing system timer...");
     unsafe {
         crate::arch::timer::Timer::init();

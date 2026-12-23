@@ -10,6 +10,7 @@
 //!   0x0000_0000_8000_0000  End of user address space
 
 use crate::memory::frame_alloc;
+pub use crate::memory::process_vmem::map_user_page;
 use crate::memory::{phys_to_virt, PhysAddr, PAGE_SIZE};
 use crate::println;
 
@@ -215,117 +216,6 @@ fn segment_frame(ttbr0: u64, va: u64, flags: u64) -> Result<(PhysAddr, u64, bool
 /// Allocate a user-space page table root (kernel descriptors included).
 fn alloc_user_page_table() -> Option<PhysAddr> {
     crate::memory::aspace::new_user_root().map(PhysAddr::new)
-}
-
-/// Map a page into a user process's address space
-///
-/// This walks/creates page tables under the process's TTBR0 root.
-/// Since we're in kernel mode, we access page tables via the direct phys map.
-pub unsafe fn map_user_page(ttbr0_phys: u64, va: u64, pa: u64, flags: u64) {
-    // We need to walk the user page tables via physical addresses
-    // mapped through our direct phys map.
-    let phys_map = crate::memory::PHYS_MAP_OFFSET;
-
-    // Get the root table
-    let root_virt = (phys_map + ttbr0_phys) as *mut [u64; 512];
-    let mut table = root_virt;
-
-    for level in 0..3 {
-        let idx = ((va >> (39 - level * 9)) & 0x1FF) as usize;
-        let entry = (*table)[idx];
-
-        if entry & crate::memory::vmem::PTE_VALID == 0 {
-            // Allocate next-level table
-            let next_frame = match frame_alloc::allocate_frame() {
-                Some(f) => f,
-                None => {
-                    println!("[elf] Out of frames for user page tables!");
-                    return;
-                }
-            };
-            // Zero the new table
-            let next_virt = (phys_map + next_frame.0) as *mut u64;
-            for i in 0..512 {
-                core::ptr::write_volatile(next_virt.add(i), 0);
-            }
-            crate::arch::cpu::dsb();
-
-            (*table)[idx] =
-                next_frame.0 | crate::memory::vmem::PTE_VALID | crate::memory::vmem::PTE_PAGE; // Table descriptor
-
-            table = (phys_map + next_frame.0) as *mut [u64; 512];
-        } else if entry & crate::memory::mmu::PTE_TABLE != 0 {
-            let next_phys = entry & !(PAGE_SIZE - 1);
-            table = (phys_map + next_phys) as *mut [u64; 512];
-        } else {
-            // Block entry at L0/L1/L2 — split it into L(n+1) pages
-            // This preserves the existing mapping while allowing finer granularity
-            let _block_size = 1u64 << (30 - level * 9); // L0=1GB, L1=2MB, L2=2MB wait...
-                                                        // Actually: L0 table→L1, L1 table→L2, L2 table→L3
-                                                        // Block sizes: L1 block = 1GB, L2 block = 2MB
-            let _block_size_shift = 30 - level * 9; // L0→1GB(30), L1→2MB(21), L2→4KB(12)?? No.
-                                                    // For 4KB granule: L0→L1(512GB table), L1→L2(1GB block/table), L2→L3(2MB block/table)
-                                                    // Block sizes: L1 block = 1GB (bits 30..), L2 block = 2MB (bits 21..)
-            let bs = if level == 0 { 1u64 << 30 } else { 1u64 << 21 }; // L0 children are 1GB blocks, L1 children are 2MB blocks
-
-            // Get the physical base and flags from the block entry
-            let block_phys = entry & !0xFFF;
-            let block_flags = entry & 0x3FF;
-
-            // Allocate a new L(n+1) table
-            let next_frame = match frame_alloc::allocate_frame() {
-                Some(f) => f,
-                None => {
-                    println!("[elf] Out of frames for block split!");
-                    return;
-                }
-            };
-            let next_virt = (phys_map + next_frame.0) as *mut u64;
-            // Fill the new table with entries that replicate the block mapping.
-            // CRITICAL: L3 page descriptors need PTE_PAGE (bit 1) = 1,
-            // but block descriptors have bit 1 = 0. Force it on.
-            let child_flags = if level == 2 {
-                block_flags | crate::memory::vmem::PTE_PAGE // L3 needs page descriptor
-            } else {
-                block_flags // L1/L2 children are blocks, keep bit 1 = 0
-            };
-            for i in 0..512 {
-                let child_pa = block_phys + (i as u64) * (bs / 512);
-                core::ptr::write_volatile(next_virt.add(i), child_pa | child_flags);
-            }
-            crate::arch::cpu::dsb();
-
-            // Replace the block entry with a table entry
-            (*table)[idx] =
-                next_frame.0 | crate::memory::vmem::PTE_VALID | crate::memory::vmem::PTE_PAGE;
-            table = (phys_map + next_frame.0) as *mut [u64; 512];
-
-            // CRITICAL: Invalidate TLB for the VA range we just changed.
-            // Without this, stale TLB entries for the old block mapping
-            // cause permission faults on the new page entries.
-            let tlb_va = va & !((1u64 << (30 - level * 9)) - 1);
-            unsafe {
-                core::arch::asm!(
-                    "tlbi vaae1is, {}",
-                    in(reg) tlb_va >> 12,
-                );
-            }
-            crate::arch::cpu::dsb();
-            crate::arch::cpu::isb();
-        }
-    }
-
-    // Level 3 — write the page entry
-    let idx = ((va >> 12) & 0x1FF) as usize;
-    (*table)[idx] = pa | flags;
-    crate::arch::cpu::dsb();
-
-    // Invalidate TLB for this VA so the new page entry takes effect
-    unsafe {
-        core::arch::asm!("tlbi vaae1is, {}", in(reg) va >> 12);
-    }
-    crate::arch::cpu::dsb();
-    crate::arch::cpu::isb();
 }
 
 /// Load an ELF binary from a byte slice into a new address space
