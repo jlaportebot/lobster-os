@@ -503,3 +503,26 @@ fn an_append_after_an_unflushed_truncate_survives_a_cut() {
         }
     }
 }
+
+/// The first staged image of the new file's entry still has its long size when
+/// the truncate ends the chain early.
+#[test]
+fn a_truncate_after_unflushed_changes_survives_a_cut() {
+    let base = base_image(&cases()[0]);
+    for cut in 0.. {
+        let disk = TestDisk::new(base.clone());
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        disk.cut_after.set(cut);
+        let done = vol
+            .write_file("/d/new", &content(b'N', 3000))
+            .and_then(|()| vol.write_file("/e/other", b"x"))
+            .and_then(|()| vol.truncate_file("/d/new", 100))
+            .and_then(|()| vol.flush());
+        disk.heal();
+        let after = FatVolume::mount(&disk, 0).unwrap();
+        assert_eq!(after.read_only_reason(), None, "cut {cut}");
+        if done.is_ok() {
+            break;
+        }
+    }
+}

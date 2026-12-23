@@ -47,7 +47,11 @@ impl FatVolume<'_> {
 
     /// Cut an existing file to `len` bytes, or extend it with zeros.
     pub fn truncate_file(&mut self, path: &str, len: u32) -> Result<(), FatError> {
-        self.flush_shrunk()?;
+        // A shorter chain is written ahead of the directory blocks, so no
+        // staged image that still shows a longer size may be waiting.
+        if !self.staged.is_empty() {
+            self.flush()?;
+        }
         self.atomically(|v| {
             let target = v.target(path)?;
             let len = len as usize;
