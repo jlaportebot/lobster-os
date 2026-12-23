@@ -10,7 +10,6 @@ const REG_MAGIC: u64 = 0x00; // "LAUD"
 const REG_RATE: u64 = 0x08;
 const REG_VOL: u64 = 0x0C;
 const REG_LEN: u64 = 0x10;
-const REG_STATUS: u64 = 0x14;
 const REG_WAVE: u64 = 0x1000; // 4096-byte PCM window
 
 const MAGIC: u32 = 0x4C41_5544; // "LAUD"

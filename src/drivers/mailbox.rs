@@ -10,10 +10,7 @@ const MAILBOX_BASE: u64 = 0x7C00_B880; // BCM2711-style at peri_base (0x7C000000
 
 /// Mailbox registers
 const MAILBOX_READ: u64 = MAILBOX_BASE;
-const MAILBOX_PEEK: u64 = MAILBOX_BASE + 0x10;
-const MAILBOX_SENDER: u64 = MAILBOX_BASE + 0x14;
 const MAILBOX_STATUS: u64 = MAILBOX_BASE + 0x18;
-const MAILBOX_CONFIG: u64 = MAILBOX_BASE + 0x1C;
 const MAILBOX_WRITE: u64 = MAILBOX_BASE + 0x20;
 
 /// Mailbox channels
@@ -22,72 +19,6 @@ const MAILBOX_CHANNEL_PROPERTY: u32 = 8;
 /// Mailbox status flags
 const MAILBOX_STATUS_EMPTY: u32 = 0x40000000;
 const MAILBOX_STATUS_FULL: u32 = 0x80000000;
-
-/// Mailbox property tags
-const TAG_GET_FIRMWARE_REVISION: u32 = 0x00000001;
-const TAG_GET_BOARD_MODEL: u32 = 0x00010001;
-const TAG_GET_BOARD_REVISION: u32 = 0x00010002;
-const TAG_GET_BOARD_MAC_ADDRESS: u32 = 0x00010003;
-const TAG_GET_ARM_MEMORY: u32 = 0x00010005;
-const TAG_GET_POWER_STATE: u32 = 0x00020001;
-const TAG_SET_POWER_STATE: u32 = 0x00028001;
-const TAG_GET_CLOCK_RATE: u32 = 0x00030002;
-const TAG_SET_CLOCK_RATE: u32 = 0x00038002;
-const TAG_ALLOCATE_BUFFER: u32 = 0x00040001;
-const TAG_RELEASE_BUFFER: u32 = 0x00048001;
-const TAG_BLANK_SCREEN: u32 = 0x00040002;
-const TAG_GET_PHYSICAL_SIZE: u32 = 0x00040003;
-const TAG_SET_PHYSICAL_SIZE: u32 = 0x00048003;
-const TAG_GET_VIRTUAL_SIZE: u32 = 0x00040004;
-const TAG_SET_VIRTUAL_SIZE: u32 = 0x00048004;
-const TAG_GET_DEPTH: u32 = 0x00040005;
-const TAG_SET_DEPTH: u32 = 0x00048005;
-const TAG_GET_PIXEL_ORDER: u32 = 0x00040006;
-const TAG_SET_PIXEL_ORDER: u32 = 0x00048006;
-const TAG_GET_PITCH: u32 = 0x00040008;
-const TAG_GET_VIRTUAL_OFFSET: u32 = 0x00040009;
-const TAG_SET_VIRTUAL_OFFSET: u32 = 0x00048009;
-const TAG_GET_ALPHA_MODE: u32 = 0x00040007;
-const TAG_SET_ALPHA_MODE: u32 = 0x00048007;
-const TAG_GET_OVERSCAN: u32 = 0x0004000A;
-const TAG_SET_OVERSCAN: u32 = 0x0004800A;
-const TAG_GET_PALETTE: u32 = 0x0004000B;
-const TAG_SET_PALETTE: u32 = 0x0004800B;
-const TAG_SET_CURSOR_INFO: u32 = 0x00008010;
-const TAG_SET_CURSOR_STATE: u32 = 0x00008011;
-
-/// Mailbox message header
-#[repr(C)]
-struct MailboxMessageHeader {
-    size: u32,
-    code: u32,
-}
-
-/// Mailbox message footer
-#[repr(C)]
-struct MailboxMessageFooter {
-    end_tag: u32,
-}
-
-/// Mailbox property message
-#[repr(C)]
-struct MailboxPropertyMessage {
-    tag: u32,
-    buffer_size: u32,
-    request_code: u32,
-    data: [u8; 0], // Variable length data
-}
-
-/// Mailbox property buffer
-#[repr(C)]
-struct MailboxPropertyBuffer {
-    header: MailboxMessageHeader,
-    tag: u32,
-    buffer_size: u32,
-    request_code: u32,
-    data: [u32; 32], // Variable length data
-    footer: MailboxMessageFooter,
-}
 
 /// Initialize the mailbox
 pub fn init() {

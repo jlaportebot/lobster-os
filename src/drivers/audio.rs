@@ -20,37 +20,18 @@ const PWM_CTL: u64 = PWM_BASE; // Control
 const PWM_STA: u64 = PWM_BASE + 0x04; // Status
 const PWM_DMAC: u64 = PWM_BASE + 0x08; // DMA Control
 const PWM_RNG1: u64 = PWM_BASE + 0x10; // Range1
-const PWM_DAT1: u64 = PWM_BASE + 0x14; // Data1
 const PWM_FIF1: u64 = PWM_BASE + 0x18; // FIFO
-const PWM_DMAC_CFG: u64 = PWM_BASE + 0x1C; // DMA Config
 const PWM_RNG2: u64 = PWM_BASE + 0x20; // Range2
-const PWM_DAT2: u64 = PWM_BASE + 0x24; // Data2
 
 // PWM control flags
 const CTL_PWEN1: u32 = 1 << 0; // PWM1 enable
 const CTL_MODE1: u32 = 1 << 1; // PWM1 serialiser mode
 const CTL_RPTL1: u32 = 1 << 2; // PWM1 repeat last data
 const CTL_SBIT1: u32 = 1 << 3; // PWM1 silent bit
-const CTL_POLA1: u32 = 1 << 4; // PWM1 polarity inversion
 const CTL_USEF1: u32 = 1 << 5; // PWM1 use FIFO
-const CTL_CLRF1: u32 = 1 << 6; // Clear FIFO
-const CTL_MSEN1: u32 = 1 << 7; // PWM1 M/S enable
-const CTL_PWEN2: u32 = 1 << 8; // PWM2 enable
-const CTL_MODE2: u32 = 1 << 9; // PWM2 serialiser mode
-const CTL_RPTL2: u32 = 1 << 10; // PWM2 repeat last data
-const CTL_SBIT2: u32 = 1 << 11; // PWM2 silent bit
-const CTL_POLA2: u32 = 1 << 12; // PWM2 polarity inversion
-const CTL_USEF2: u32 = 1 << 13; // PWM2 use FIFO
-const CTL_MSEN2: u32 = 1 << 15; // PWM2 M/S enable
 
 // PWM status flags
 const STA_FULL1: u32 = 1 << 0; // FIFO full
-const STA_EMP1: u32 = 1 << 1; // FIFO empty
-const STA_WERR1: u32 = 1 << 2; // FIFO write error
-const STA_RERR1: u32 = 1 << 3; // FIFO read error
-const STA_GAPO1: u32 = 1 << 4; // Gap occurred channel 1
-const STA_GAPO2: u32 = 1 << 5; // Gap occurred channel 2
-const STA_BERR: u32 = 1 << 8; // Bus error
 
 // DMA config flags
 const DMAC_ENAB: u32 = 1 << 31; // DMA enable

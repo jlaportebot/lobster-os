@@ -15,6 +15,9 @@
 //! Reference: SD Specification v6.00, BCM2712 ARM Peripherals,
 //! Circle emmc.c (Plan 9 derived)
 
+// Rewritten by the ADR 0004 SD host driver step; not pruned before then.
+#![allow(dead_code)]
+
 #[cfg(target_arch = "aarch64")]
 use crate::arch::cpu;
 #[cfg(target_arch = "aarch64")]

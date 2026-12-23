@@ -16,13 +16,11 @@
 use crate::arch::cpu;
 #[cfg(target_arch = "aarch64")]
 use crate::arch::gic::Gic;
-use crate::memory::{PhysAddr, VirtAddr};
 
 // ─── SDIO2 Controller Base Address ──────────────────────────────────
 // Physical: 0x10_0110_0000 (AXI offset 0x0110_0000)
 // Virtual:  DEVICE_MAP_START + 0x0110_0000
 // Our device map maps phys 0x10_0000_0000 → DEVICE_MAP_START
-const SDIO2_PHYS_BASE: u64 = 0x10_0110_0000;
 const SDIO2_VIRT_BASE: u64 = crate::memory::DEVICE_MAP_START + 0x0110_0000;
 
 /// GIC SPI number for SDIO2 on BCM2712
@@ -35,7 +33,6 @@ const SDFREQ: u32 = 25_000_000; // Standard SD frequency (25 MHz)
 const SDFREQ_HS: u32 = 50_000_000; // High-speed SD frequency (50 MHz)
 
 // ─── SDHCI Register Offsets ─────────────────────────────────────────
-const ARG2: u64 = 0x00 >> 2;
 const BLKSIZCNT: u64 = 0x04 >> 2;
 const ARG1: u64 = 0x08 >> 2;
 const CMDTM: u64 = 0x0C >> 2;
@@ -50,26 +47,11 @@ const CONTROL1: u64 = 0x2C >> 2;
 const INTERRUPT: u64 = 0x30 >> 2;
 const IRPTMASK: u64 = 0x34 >> 2;
 const IRPTEN: u64 = 0x38 >> 2;
-const CONTROL2: u64 = 0x3C >> 2;
-const FORCEIRPT: u64 = 0x50 >> 2;
-const BOOTTIMEOUT: u64 = 0x70 >> 2;
-const DBGSEL: u64 = 0x74 >> 2;
-const EXRDFIFOCFG: u64 = 0x80 >> 2;
-const EXRDFIFOEN: u64 = 0x84 >> 2;
-const TUNESTEP: u64 = 0x88 >> 2;
-const TUNESTEPSSTD: u64 = 0x8C >> 2;
-const TUNESTEPSDDR: u64 = 0x90 >> 2;
-const SPIINTSPT: u64 = 0xF0 >> 2;
-const SLOTISRVER: u64 = 0xFC >> 2;
 
 // ─── Control0 bits ──────────────────────────────────────────────────
-const HISPEED: u32 = 1 << 2;
 const DWIDTH4: u32 = 1 << 1;
-const DWIDTH1: u32 = 0 << 1;
 
 // ─── Control1 bits ──────────────────────────────────────────────────
-const SRSTDATA: u32 = 1 << 26; // Reset data circuit
-const SRSTCMD: u32 = 1 << 25; // Reset command circuit
 const SRSTHC: u32 = 1 << 24; // Reset complete host controller
 const DATATOSHIFT: u32 = 16; // Data timeout unit exponent
 const DATATOMASK: u32 = 0xF0000;
@@ -77,8 +59,6 @@ const CLKFREQ8SHIFT: u32 = 8; // SD clock base divider LSBs
 const CLKFREQ8MASK: u32 = 0xFF00;
 const CLKFREQMS2SHIFT: u32 = 6; // SD clock base divider MSBs
 const CLKFREQMS2MASK: u32 = 0xC0;
-const CLKGENDIV: u32 = 0 << 5; // SD clock divided
-const CLKGENPROG: u32 = 1 << 5; // SD clock programmable
 const CLKEN: u32 = 1 << 2; // SD clock enable
 const CLKSTABLE: u32 = 1 << 1;
 const CLKINTLEN: u32 = 1 << 0; // Enable internal EMMC clocks
@@ -88,7 +68,6 @@ const INDEXSHIFT: u32 = 24;
 const ISDATA: u32 = 1 << 21;
 const IXCHKEN: u32 = 1 << 20;
 const CRCCHKEN: u32 = 1 << 19;
-const RESPMASK: u32 = 3 << 16;
 const RESPNONE: u32 = 0 << 16;
 const RESP136: u32 = 1 << 16;
 const RESP48: u32 = 2 << 16;
@@ -96,12 +75,9 @@ const RESP48BUSY: u32 = 3 << 16;
 const MULTIBLOCK: u32 = 1 << 5;
 const HOST2CARD: u32 = 0 << 4;
 const CARD2HOST: u32 = 1 << 4;
-const AUTOCMD12: u32 = 1 << 2;
-const AUTOCMD23: u32 = 2 << 2;
 const BLKCNTEN: u32 = 1 << 1;
 
 // ─── Interrupt bits ─────────────────────────────────────────────────
-const ACMDERR: u32 = 1 << 24;
 const DENDERR: u32 = 1 << 22;
 const DCRCERR: u32 = 1 << 21;
 const DTOERR: u32 = 1 << 20;
@@ -109,9 +85,6 @@ const CBADERR: u32 = 1 << 19;
 const CENDERR: u32 = 1 << 18;
 const CCRCERR: u32 = 1 << 17;
 const CTOERR: u32 = 1 << 16;
-const ERR: u32 = 1 << 15;
-const CARDINTR: u32 = 1 << 8;
-const CARDINSERT: u32 = 1 << 6;
 const READRDY: u32 = 1 << 5;
 const WRITERDY: u32 = 1 << 4;
 const DATADONE: u32 = 1 << 1;
@@ -119,10 +92,6 @@ const CMDDONE: u32 = 1 << 0;
 
 // ─── Status bits ────────────────────────────────────────────────────
 const BUFREAD: u32 = 1 << 11;
-const BUFWRITE: u32 = 1 << 10;
-const READTRANS: u32 = 1 << 9;
-const WRITETRANS: u32 = 1 << 8;
-const DATACTIVE: u32 = 1 << 2;
 const DATINHIBIT: u32 = 1 << 1;
 const CMDINHIBIT: u32 = 1 << 0;
 
@@ -131,7 +100,6 @@ const GO_IDLE_STATE: u32 = 0;
 const SEND_RELATIVE_ADDR: u32 = 3;
 const IO_SEND_OP_COND: u32 = 5;
 const SELECT_CARD: u32 = 7;
-const VOLTAGE_SWITCH: u32 = 11;
 const IO_RW_DIRECT: u32 = 52;
 const IO_RW_EXTENDED: u32 = 53;
 
@@ -139,7 +107,6 @@ const IO_RW_EXTENDED: u32 = 53;
 const CCCR_IOENABLE: u32 = 0x02;
 const CCCR_IOREADY: u32 = 0x03;
 const CCCR_INTENABLE: u32 = 0x04;
-const CCCR_INTPEND: u32 = 0x05;
 const CCCR_IOABORT: u32 = 0x06;
 const CCCR_BUSIFC: u32 = 0x07;
 const CCCR_CAPABILITY: u32 = 0x08;
@@ -201,9 +168,6 @@ struct SdioController {
     blk_size: u32,
     /// Whether the controller has been initialized
     initialized: bool,
-    /// DMA buffer for data transfers (4KB, cache-line aligned)
-    dma_buf_virt: VirtAddr,
-    dma_buf_phys: PhysAddr,
     /// Interrupt flags (written by ISR, read by polling)
     interrupt_flags: u32,
 }
@@ -213,8 +177,6 @@ static mut SDIO: SdioController = SdioController {
     rca: 0,
     blk_size: 64,
     initialized: false,
-    dma_buf_virt: VirtAddr::new(0),
-    dma_buf_phys: PhysAddr::new(0),
     interrupt_flags: 0,
 };
 

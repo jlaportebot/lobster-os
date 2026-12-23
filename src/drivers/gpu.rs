@@ -43,14 +43,11 @@ const TAG_GET_POWER_STATE: u32 = 0x00020001;
 const TAG_SET_POWER_STATE: u32 = 0x00028001;
 const TAG_GET_CLOCK_RATE: u32 = 0x00030002;
 const TAG_SET_CLOCK_RATE: u32 = 0x00038002;
-const TAG_GET_CLOCK_STATE: u32 = 0x00030001;
-const TAG_SET_CLOCK_STATE: u32 = 0x00038001;
 const TAG_ALLOCATE_BUFFER: u32 = 0x00040001;
 const TAG_RELEASE_BUFFER: u32 = 0x00048001;
 const TAG_BLANK_SCREEN: u32 = 0x00040002;
 const TAG_GET_PHYSICAL_SIZE: u32 = 0x00040003;
 const TAG_SET_PHYSICAL_SIZE: u32 = 0x00048003;
-const TAG_GET_VIRTUAL_SIZE: u32 = 0x00040004;
 const TAG_SET_VIRTUAL_SIZE: u32 = 0x00048004;
 const TAG_GET_DEPTH: u32 = 0x00040005;
 const TAG_SET_DEPTH: u32 = 0x00048005;
@@ -59,7 +56,6 @@ const TAG_SET_PIXEL_ORDER: u32 = 0x00048006;
 const TAG_GET_ALPHA_MODE: u32 = 0x00040007;
 const TAG_SET_ALPHA_MODE: u32 = 0x00048007;
 const TAG_GET_PITCH: u32 = 0x00040008;
-const TAG_GET_VIRTUAL_OFFSET: u32 = 0x00040009;
 const TAG_SET_VIRTUAL_OFFSET: u32 = 0x00048009;
 const TAG_SET_CURSOR_INFO: u32 = 0x00008010;
 const TAG_SET_CURSOR_STATE: u32 = 0x00008011;
@@ -71,17 +67,10 @@ const TAG_SET_HDMI_HOTPLUG: u32 = 0x0004800F;
 const TAG_HDMI_AUDIO_INFOFRAME: u32 = 0x00048010;
 
 // Clock IDs
-const CLOCK_ID_ARM: u32 = 0;
 const CLOCK_ID_CORE: u32 = 2;
 const CLOCK_ID_V3D: u32 = 5;
 const CLOCK_ID_PIXEL: u32 = 7;
-const CLOCK_ID_PWM: u32 = 9;
 const CLOCK_ID_EMMC: u32 = 10;
-
-// Power domains
-const POWER_DOMAIN_USB: u32 = 0;
-const POWER_DOMAIN_UART0: u32 = 2;
-const POWER_DOMAIN_UART1: u32 = 3;
 
 // ─── VSYNC / Frame Timing ───────────────────────────────────────
 /// Display timing information for VSYNC calculation
@@ -263,30 +252,6 @@ pub fn frame_time_us() -> u32 {
         .unwrap_or(16667)
 }
 
-// ─── Property Message Buffer ────────────────────────────────────
-/// Maximum number of tags per message
-const MAX_TAGS: usize = 16;
-
-/// Maximum data words per tag
-const MAX_TAG_DATA: usize = 32;
-
-/// Property message buffer (static, aligned to 16 bytes for mailbox)
-#[repr(C, align(16))]
-struct PropertyMessage {
-    buf_size: u32,
-    code: u32,
-    tags: [TagEntry; MAX_TAGS],
-    end_tag: u32,
-}
-
-#[repr(C)]
-struct TagEntry {
-    tag_id: u32,
-    buf_size: u32,
-    req_code: u32,
-    data: [u32; MAX_TAG_DATA],
-}
-
 /// Static property message buffer
 static mut PROPERTY_BUFFER: [u32; 264] = [0; 264];
 
@@ -415,45 +380,6 @@ unsafe fn build_single_tag(tag_id: u32, data_words: &[u32]) -> usize {
     buf_size
 }
 
-/// Build a two-tag property message
-unsafe fn build_two_tags(
-    tag1_id: u32,
-    tag1_data: &[u32],
-    tag2_id: u32,
-    tag2_data: &[u32],
-) -> usize {
-    let d1 = tag1_data.len();
-    let d2 = tag2_data.len();
-    let buf_size = 2 + (3 + d1) + (3 + d2) + 1;
-
-    PROPERTY_BUFFER[0] = (buf_size * 4) as u32;
-    PROPERTY_BUFFER[1] = 0;
-
-    let mut off = 2;
-
-    // Tag 1
-    PROPERTY_BUFFER[off] = tag1_id;
-    PROPERTY_BUFFER[off + 1] = (d1 * 4) as u32;
-    PROPERTY_BUFFER[off + 2] = 0;
-    for i in 0..d1 {
-        PROPERTY_BUFFER[off + 3 + i] = tag1_data[i];
-    }
-    off += 3 + d1;
-
-    // Tag 2
-    PROPERTY_BUFFER[off] = tag2_id;
-    PROPERTY_BUFFER[off + 1] = (d2 * 4) as u32;
-    PROPERTY_BUFFER[off + 2] = 0;
-    for i in 0..d2 {
-        PROPERTY_BUFFER[off + 3 + i] = tag2_data[i];
-    }
-    off += 3 + d2;
-
-    PROPERTY_BUFFER[off] = 0; // End tag
-
-    buf_size
-}
-
 // ─── GPU Query Functions ────────────────────────────────────────
 
 /// Query firmware revision from GPU
@@ -537,16 +463,6 @@ pub fn set_physical_size(width: u32, height: u32) -> bool {
     unsafe {
         let size = build_single_tag(TAG_SET_PHYSICAL_SIZE, &[width, height]);
         send_property_message(size)
-    }
-}
-
-/// Get display virtual size
-unsafe fn query_virtual_size() -> (u32, u32) {
-    let size = build_single_tag(TAG_GET_VIRTUAL_SIZE, &[0, 0]);
-    if send_property_message(size) {
-        (PROPERTY_BUFFER[5], PROPERTY_BUFFER[6])
-    } else {
-        (0, 0)
     }
 }
 
@@ -647,16 +563,6 @@ pub fn blank_screen(blank: bool) -> bool {
     unsafe {
         let size = build_single_tag(TAG_BLANK_SCREEN, &[if blank { 1 } else { 0 }]);
         send_property_message(size)
-    }
-}
-
-/// Get virtual offset (double-buffering)
-unsafe fn query_virtual_offset() -> (u32, u32) {
-    let size = build_single_tag(TAG_GET_VIRTUAL_OFFSET, &[0, 0]);
-    if send_property_message(size) {
-        (PROPERTY_BUFFER[5], PROPERTY_BUFFER[6])
-    } else {
-        (0, 0)
     }
 }
 
