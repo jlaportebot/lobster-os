@@ -1053,6 +1053,15 @@ unsafe fn save_current_context(frame: &mut TrapFrame) {
     asm!("mrs {}, SPSR_EL1", out(reg) frame.spsr);
 }
 
+/// The check of [`restore_context`], inlined so that it adds no stack frame.
+#[inline(always)]
+fn assert_irqs_masked() {
+    assert!(
+        crate::arch::cpu::daif_masks_irqs(crate::arch::cpu::read_daif()),
+        "restore_context: entered with IRQs unmasked"
+    );
+}
+
 /// Restore execution context from a TrapFrame.
 /// Restores all 31 general registers, SP_EL0, ELR_EL1 and SPSR_EL1, then does eret.
 /// Never returns to the caller.
@@ -1061,12 +1070,8 @@ unsafe fn save_current_context(frame: &mut TrapFrame) {
 /// If IRQs are unmasked: an IRQ taken after ELR_EL1/SPSR_EL1 are written
 /// overwrites them, and the final eret then loops inside this function.
 pub unsafe fn restore_context(frame: &TrapFrame) {
-    assert!(
-        crate::arch::cpu::daif_masks_irqs(crate::arch::cpu::read_daif()),
-        "restore_context: entered with IRQs unmasked"
-    );
-    let ptr = frame as *const TrapFrame as *const u8;
-    // SAFETY: `ptr` points to a valid, aligned TrapFrame that outlives this call. IRQs are
+    assert_irqs_masked();
+    // SAFETY: `frame` is a valid, aligned TrapFrame that outlives this call. IRQs are
     // masked (asserted above), and the block never returns (eret or noreturn).
     asm!(
         // System registers first, while x17/x18 are still free to use as scratch.
@@ -1100,7 +1105,7 @@ pub unsafe fn restore_context(frame: &TrapFrame) {
         "ldp x28, x29, [x30, #224]",
         "ldr x30, [x30, #240]",
         "eret",
-        in("x16") ptr,
+        in("x16") frame as *const TrapFrame,
         options(noreturn),
     );
 }

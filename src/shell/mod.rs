@@ -1340,20 +1340,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             }
             0
         }
-        "edit" => {
-            #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
-            {
-                if argc >= 2 {
-                    match crate::apps::editor::open_file(args[1]) {
-                        Ok(id) => crate::println!("edit: opened {} (win {})", args[1], id),
-                        Err(err) => crate::println!("edit: {}: {}", args[1], err),
-                    }
-                } else {
-                    crate::println!("edit: usage: edit <path>");
-                }
-            }
-            0
-        }
+        "edit" => cmd_edit(args, argc),
         "alttab" => {
             #[cfg(target_arch = "aarch64")]
             {
@@ -5907,6 +5894,48 @@ fn cmd_gh(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     }
 }
 
+/// `edit <path>`: open the path in the graphical editor.
+fn cmd_edit(args: [&str; MAX_ARGS], argc: usize) -> i32 {
+    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    {
+        if argc >= 2 {
+            match crate::apps::editor::open_file(args[1]) {
+                Ok(id) => crate::println!("edit: opened {} (win {})", args[1], id),
+                Err(err) => crate::println!("edit: {}: {}", args[1], err),
+            }
+        } else {
+            crate::println!("edit: usage: edit <path>");
+        }
+    }
+    0
+}
+
+/// Read `path` into the line editor and list it. `None`, with the reason
+/// printed, when the file exists but cannot be edited.
+fn load_editor_buffer(cmd: &str, path: &str) -> Option<alloc::vec::Vec<u8>> {
+    let data = match crate::apps::load::read_for_edit(path) {
+        Ok(data) => data.unwrap_or_default(),
+        Err(err) => {
+            crate::println!("{}: cannot edit {}: {}", cmd, path, err);
+            return None;
+        }
+    };
+    if data.is_empty() {
+        Uart10::puts(&alloc::format!("New file: {}\r\n", path));
+        return Some(data);
+    }
+    Uart10::puts(&alloc::format!(
+        "Editing {} ({} bytes)\r\n",
+        path,
+        data.len()
+    ));
+    let content = core::str::from_utf8(&data).unwrap_or("");
+    for (i, line) in content.lines().enumerate() {
+        crate::println!("  {:>3}  {}", i + 1, line);
+    }
+    Some(data)
+}
+
 /// Usage: vi <file>    — opens file for editing
 /// In editor mode, each line typed is appended to the buffer.
 /// Commands: . = save & quit, :w = save, :q = quit, :wq = save & quit
@@ -5928,32 +5957,9 @@ fn cmd_editor(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 
     let path = resolve_path(args[1]);
 
-    // Load existing content
-    let mut buffer: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
-    match crate::apps::load::read_for_edit(&path) {
-        Ok(Some(data)) => {
-            buffer = data;
-            if !buffer.is_empty() {
-                Uart10::puts(&alloc::format!(
-                    "Editing {} ({} bytes)\r\n",
-                    path,
-                    buffer.len()
-                ));
-                // Show existing lines
-                let content = core::str::from_utf8(&buffer).unwrap_or("");
-                for (i, line) in content.lines().enumerate() {
-                    crate::println!("  {:>3}  {}", i + 1, line);
-                }
-            } else {
-                Uart10::puts(&alloc::format!("New file: {}\r\n", path));
-            }
-        }
-        Ok(None) => Uart10::puts(&alloc::format!("New file: {}\r\n", path)),
-        Err(err) => {
-            crate::println!("{}: cannot edit {}: {}", args[0], path, err);
-            return 1;
-        }
-    }
+    let Some(mut buffer) = load_editor_buffer(args[0], &path) else {
+        return 1;
+    };
 
     Uart10::puts("Editor mode. Type lines to append. '.' to save & quit, ':q' to quit.\r\n");
     Uart10::puts("> ");

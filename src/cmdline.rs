@@ -390,8 +390,8 @@ mod tests {
 
     #[test]
     fn variable_forms_and_lone_dollars() {
-        let out = expand_vars("$? ${NO}|$NO| a$ $-b ${c $", vars);
-        assert_eq!(out.as_deref(), Ok("0 || a$ $-b ${c $"));
+        let out = expand_vars("$? ${NO}|$NO| a$ $-b $\x7bc $", vars);
+        assert_eq!(out.as_deref(), Ok("0 || a$ $-b $\x7bc $"));
     }
 
     #[test]

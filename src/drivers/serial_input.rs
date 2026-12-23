@@ -256,57 +256,66 @@ pub fn read_line(buf: &mut [u8]) -> usize {
 /// Echoes characters if echo is enabled. Processes backspace.
 /// Returns the line length (excluding the newline).
 pub fn read_line_blocking(buf: &mut [u8]) -> usize {
-    let mut len = 0;
-    let mut excess = 0;
+    let mut line = PromptLine { len: 0, excess: 0 };
     loop {
-        // Poll UART directly (same path as shell::poll uses)
-        // The line editor is bypassed: this line answers a prompt.
-        if crate::drivers::uart::Uart10::has_data() {
-            while let Some(b) = crate::drivers::uart::Uart10::read_byte_nb() {
-                if is_crlf_tail(b) {
-                    continue;
-                }
-                match b {
-                    b'\r' | b'\n' => {
-                        Uart10::puts("\r\n");
-                        if excess == 0 {
-                            return len;
-                        }
-                        // Cut input must not be used: ask for the line again.
-                        Uart10::puts(&alloc::format!(
-                            "line too long ({} bytes, limit {})\r\n",
-                            len + excess,
-                            buf.len()
-                        ));
-                        (len, excess) = (0, 0);
-                    }
-                    0x08 | 0x7F => {
-                        // Backspace or Delete
-                        if excess > 0 {
-                            excess -= 1;
-                        } else if len > 0 {
-                            len -= 1;
-                            if unsafe { ECHO_ENABLED } {
-                                Uart10::puts("\x08 \x08");
-                            }
-                        }
-                    }
-                    _ => {
-                        if len < buf.len() {
-                            buf[len] = b;
-                            len += 1;
-                            if unsafe { ECHO_ENABLED } {
-                                Uart10::putc(b);
-                            }
-                        } else {
-                            excess += 1;
-                        }
-                    }
-                }
+        // Poll UART directly (same path as shell::poll uses); the line
+        // editor is bypassed because this line answers a prompt.
+        while let Some(byte) = Uart10::read_byte_nb() {
+            if !is_crlf_tail(byte) && line.feed(buf, byte) {
+                return line.len;
             }
         }
         // Wait for more input
         crate::arch::cpu::wfe();
+    }
+}
+
+/// How far the answer to a prompt has got.
+struct PromptLine {
+    /// Bytes kept in the caller's buffer.
+    len: usize,
+    /// Bytes that did not fit.
+    excess: usize,
+}
+
+impl PromptLine {
+    /// Take one byte; true when the whole line is in `buf`.
+    fn feed(&mut self, buf: &mut [u8], byte: u8) -> bool {
+        match byte {
+            b'\r' | b'\n' => return self.end(buf.len()),
+            // Backspace or Delete
+            0x08 | 0x7F if self.excess > 0 => self.excess -= 1,
+            0x08 | 0x7F if self.len > 0 => {
+                self.len -= 1;
+                if echo_enabled() {
+                    Uart10::puts("\x08 \x08");
+                }
+            }
+            0x08 | 0x7F => {}
+            _ if self.len < buf.len() => {
+                buf[self.len] = byte;
+                self.len += 1;
+                if echo_enabled() {
+                    Uart10::putc(byte);
+                }
+            }
+            _ => self.excess += 1,
+        }
+        false
+    }
+
+    /// Enter: cut input must not be used, so ask for that line again.
+    fn end(&mut self, limit: usize) -> bool {
+        Uart10::puts("\r\n");
+        if self.excess == 0 {
+            return true;
+        }
+        let needed = self.len + self.excess;
+        Uart10::puts(&alloc::format!(
+            "line too long ({needed} bytes, limit {limit})\r\n"
+        ));
+        (self.len, self.excess) = (0, 0);
+        false
     }
 }
 

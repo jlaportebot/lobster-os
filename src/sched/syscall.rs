@@ -55,6 +55,15 @@ use crate::sched::{self, TrapFrame};
 /// `-ENAMETOOLONG`: the path cannot be kept whole.
 const ENAMETOOLONG: u64 = -36i64 as u64;
 
+/// Make the resolved directory `path` the working directory.
+fn change_cwd(path: &str) -> u64 {
+    if crate::shell::set_cwd(path) {
+        0
+    } else {
+        ENAMETOOLONG
+    }
+}
+
 /// Syscall numbers
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;
@@ -564,12 +573,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
             };
             let path_str = path_string.as_str();
             match crate::fs::vfs::resolve_path(path_str) {
-                Ok(_) => {
-                    if !crate::shell::set_cwd(path_str) {
-                        return ENAMETOOLONG;
-                    }
-                    0
-                }
+                Ok(_) => change_cwd(path_str),
                 Err(_) => u64::MAX,
             }
         }
