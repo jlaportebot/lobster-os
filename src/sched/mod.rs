@@ -1053,13 +1053,26 @@ unsafe fn save_current_context(frame: &mut TrapFrame) {
     asm!("mrs {}, SPSR_EL1", out(reg) frame.spsr);
 }
 
+/// The check of [`restore_context`], inlined so that it adds no stack frame.
+#[inline(always)]
+fn assert_irqs_masked() {
+    assert!(
+        crate::arch::cpu::daif_masks_irqs(crate::arch::cpu::read_daif()),
+        "restore_context: entered with IRQs unmasked"
+    );
+}
+
 /// Restore execution context from a TrapFrame.
 /// Restores all 31 general registers, SP_EL0, ELR_EL1 and SPSR_EL1, then does eret.
 /// Never returns to the caller.
+///
+/// # Panics
+/// If IRQs are unmasked: an IRQ taken after ELR_EL1/SPSR_EL1 are written
+/// overwrites them, and the final eret then loops inside this function.
 pub unsafe fn restore_context(frame: &TrapFrame) {
-    let ptr = frame as *const TrapFrame as *const u8;
-    // SAFETY: `ptr` points to a valid, aligned TrapFrame that outlives this call. IRQs are
-    // masked by every caller, and the block never returns (eret or noreturn).
+    assert_irqs_masked();
+    // SAFETY: `frame` is a valid, aligned TrapFrame that outlives this call. IRQs are
+    // masked (asserted above), and the block never returns (eret or noreturn).
     asm!(
         // System registers first, while x17/x18 are still free to use as scratch.
         "ldr x17, [x16, #248]",     // user SP
@@ -1092,7 +1105,7 @@ pub unsafe fn restore_context(frame: &TrapFrame) {
         "ldp x28, x29, [x30, #224]",
         "ldr x30, [x30, #240]",
         "eret",
-        in("x16") ptr,
+        in("x16") frame as *const TrapFrame,
         options(noreturn),
     );
 }
@@ -1319,11 +1332,24 @@ static mut KERNEL_SP: u64 = 0;
 /// statics restored, so the caller sees a normal function return with the
 /// exit code in x0.
 ///
+/// The caller's IRQ mask state is the same on return as on entry.
+///
 /// # Safety
 /// Called from kernel context at EL1h only.
 #[cfg(target_arch = "aarch64")]
+pub unsafe fn run_and_wait(pid: u64) -> i64 {
+    // The body masks IRQs to enter EL0, and the cooperative exit resumes
+    // with everything masked.
+    let daif = crate::arch::cpu::read_daif();
+    // SAFETY: forwarded caller contract.
+    let code = unsafe { run_and_wait_trampoline(pid) };
+    crate::arch::cpu::irq_restore(daif);
+    code
+}
+
+#[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
-pub unsafe extern "C" fn run_and_wait(_pid: u64) -> i64 {
+unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
     core::arch::naked_asm!(
         // Stash callee-saved regs + lr into statics.
         "ldr x18, =KERNEL_CALLEE_SAVE",
@@ -1399,6 +1425,9 @@ pub unsafe extern "C" fn run_and_wait_body(_pid: u64) -> i64 {
         if let Some(ref mut task) = TASK_TABLE[idx] {
             task.state = TaskState::Running;
             task.time_slice = time_slice_for(task.priority);
+            // From here to the eret an IRQ would corrupt ELR_EL1/SPSR_EL1.
+            // EL0 gets its own mask from the task's SPSR.
+            crate::arch::cpu::disable_irqs();
             preempt::begin_slice();
             enter_address_space(task);
             let frame = task.regs;

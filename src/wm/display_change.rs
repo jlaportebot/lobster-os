@@ -86,7 +86,7 @@ pub fn apply_mode(
     #[cfg(feature = "qemu_raspi5b")]
     crate::wm::scene::init();
     fit_windows(info.width, info.height);
-    crate::wm::wallpaper::paint_to_screen();
+    crate::wm::wallpaper::on_resolution_change();
     crate::wm::compositor::mark_full_redraw();
     crate::wm::dirty::mark();
     Ok(info)

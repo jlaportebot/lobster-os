@@ -102,7 +102,9 @@ mod editor_impl {
                 Ok(fd) => fd,
                 Err(_) => return Err("Failed to open file for writing"),
             };
-            let _ = write(fd, content.as_bytes());
+            if write(fd, content.as_bytes()).is_err() {
+                return Err("write failed");
+            }
             self.modified = false;
             Ok(())
         }
@@ -241,6 +243,44 @@ mod editor_impl {
                 &self.buffer[self.cursor_y]
             } else {
                 ""
+            }
+        }
+
+        /// Copy the current line to the system clipboard.
+        pub fn copy_current_line(&self) {
+            crate::wm::clipboard::set_text(self.current_line());
+        }
+
+        /// Cut the current line: copy it to the system clipboard, then remove
+        /// it from the buffer (or clear the only remaining line).
+        pub fn cut_current_line(&mut self) {
+            crate::wm::clipboard::set_text(self.current_line());
+            if self.buffer.len() > 1 {
+                self.buffer.remove(self.cursor_y);
+                self.cursor_x = 0;
+                self.cursor_y = self.cursor_y.min(self.buffer.len() - 1);
+            } else {
+                self.buffer[0].clear();
+                self.cursor_x = 0;
+            }
+            self.modified = true;
+        }
+
+        /// Paste clipboard contents at the cursor, keeping newlines (each
+        /// newline starts a new editor line; carriage returns are ignored).
+        pub fn paste_clipboard(&mut self) {
+            let Some(text) = crate::wm::clipboard::text() else {
+                return;
+            };
+            for ch in text.chars() {
+                if ch == '\r' {
+                    continue;
+                }
+                if ch == '\n' {
+                    self.newline();
+                } else {
+                    self.insert_char(ch);
+                }
             }
         }
 
@@ -391,10 +431,36 @@ mod editor_impl {
 #[cfg(not(feature = "qemu_raspi5b"))]
 pub use editor_impl::*;
 
-#[cfg(feature = "qemu_raspi5b")]
+/// The editor that ships (QEMU build). Also compiled for host tests.
+#[cfg(any(feature = "qemu_raspi5b", test))]
 mod editor_stub {
+    use crate::fs::vfs::VfsError;
     use alloc::string::String;
     use alloc::vec::Vec;
+
+    /// Why a file was not opened for editing.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    pub enum OpenError {
+        /// The file exists (or may exist) but could not be read.
+        Read(VfsError),
+        /// The content is not UTF-8, so saving it would destroy it.
+        NotText,
+        /// Every tab already holds a document.
+        NoFreeTab,
+        /// The window manager has no room for the Editor window.
+        NoWindow,
+    }
+
+    impl core::fmt::Display for OpenError {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            match self {
+                OpenError::Read(err) => write!(f, "cannot read file: {err}"),
+                OpenError::NotText => write!(f, "not a UTF-8 text file"),
+                OpenError::NoFreeTab => write!(f, "all editor tabs are in use"),
+                OpenError::NoWindow => write!(f, "no free window"),
+            }
+        }
+    }
 
     /// Real file-backed text editor for QEMU builds: loads/saves through the
     /// VFS (which persists to the ext2 /sd disk), renders with line numbers,
@@ -433,6 +499,44 @@ mod editor_stub {
             self.top = 0;
         }
 
+        /// Copy the current line to the system clipboard.
+        pub fn copy_current_line(&self) {
+            crate::wm::clipboard::set_text(self.current_line());
+        }
+
+        /// Cut the current line: copy it to the system clipboard, then remove
+        /// it from the buffer (or clear the only remaining line).
+        pub fn cut_current_line(&mut self) {
+            crate::wm::clipboard::set_text(self.current_line());
+            if self.buffer.len() > 1 {
+                self.buffer.remove(self.cursor_y);
+                self.cursor_x = 0;
+                self.cursor_y = self.cursor_y.min(self.buffer.len() - 1);
+            } else {
+                self.buffer[0].clear();
+                self.cursor_x = 0;
+            }
+            self.modified = true;
+        }
+
+        /// Paste clipboard contents at the cursor, keeping newlines (each
+        /// newline starts a new editor line; carriage returns are ignored).
+        pub fn paste_clipboard(&mut self) {
+            let Some(text) = crate::wm::clipboard::text() else {
+                return;
+            };
+            for ch in text.chars() {
+                if ch == '\r' {
+                    continue;
+                }
+                if ch == '\n' {
+                    self.newline();
+                } else {
+                    self.insert_char(ch);
+                }
+            }
+        }
+
         /// Scroll `delta_lines` lines (negative = down). `top` is clamped
         /// to 0..=buffer.len()-view_rows so it never runs past the end.
         pub fn scroll_lines(&mut self, delta_lines: i32) {
@@ -444,9 +548,15 @@ mod editor_stub {
             };
             self.top = new_top.clamp(0, max) as usize;
         }
-        pub fn open(&mut self, path: &str) -> Result<(), &'static str> {
-            let data = crate::fs::vfs::read_file(path).map_err(|_| "cannot read file")?;
-            let text = core::str::from_utf8(&data).map_err(|_| "not utf-8")?;
+        /// Load `path` into this buffer. A path that does not exist gives an
+        /// empty buffer bound to it, so that saving creates the file.
+        ///
+        /// # Errors
+        /// The file exists but cannot be edited; the buffer is untouched.
+        pub fn open(&mut self, path: &str) -> Result<(), OpenError> {
+            let data = crate::apps::load::read_for_edit(path).map_err(OpenError::Read)?;
+            let text =
+                String::from_utf8(data.unwrap_or_default()).map_err(|_| OpenError::NotText)?;
             self.buffer = text.lines().map(String::from).collect();
             if self.buffer.is_empty() {
                 self.buffer.push(String::new());
@@ -569,11 +679,9 @@ mod editor_stub {
                 }
             }
         }
+        /// The line the cursor is on.
         pub fn current_line(&self) -> &str {
-            ""
-        }
-        pub fn get_text(&self) -> String {
-            String::new()
+            self.buffer.get(self.cursor_y).map_or("", String::as_str)
         }
     }
 
@@ -583,13 +691,103 @@ mod editor_stub {
         }
     }
 
+    #[cfg(feature = "qemu_raspi5b")]
     pub fn init() {
         crate::println!("[editor] Text editor initialized (qemu stub)");
     }
 
     /// The active buffer of the tabbed editor.
+    #[cfg(feature = "qemu_raspi5b")]
     pub fn get_editor() -> &'static mut Editor {
         super::tabs::active_buffer()
+    }
+
+    #[cfg(all(test, feature = "std"))]
+    mod tests {
+        use super::*;
+
+        const BINARY: &[u8] = &[0xff, 0xfe, 0x80];
+
+        fn two_line_document() -> Editor {
+            let mut doc = Editor::new();
+            doc.new_file();
+            doc.buffer = alloc::vec![String::from("first line"), String::from("second line")];
+            doc.cursor_y = 1;
+            doc
+        }
+
+        #[test]
+        fn editor_copy_without_selection_copies_line() {
+            let doc = two_line_document();
+            let (copied, before, after) = crate::wm::clipboard::with_clipboard(|| {
+                let before = crate::wm::clipboard::generation();
+                doc.copy_current_line();
+                let after = crate::wm::clipboard::generation();
+                (crate::wm::clipboard::text(), before, after)
+            });
+            assert_eq!(copied.as_deref(), Some("second line"));
+            assert_eq!(after, before + 1);
+        }
+
+        #[test]
+        fn cut_puts_the_removed_line_on_the_clipboard() {
+            let mut doc = two_line_document();
+            let copied = crate::wm::clipboard::with_clipboard(|| {
+                doc.cut_current_line();
+                crate::wm::clipboard::text()
+            });
+            assert_eq!(copied.as_deref(), Some("second line"));
+            assert_eq!(doc.buffer, ["first line"]);
+        }
+
+        #[test]
+        fn editor_wheel_moves_top_line() {
+            use crate::wm::controls::scroll::WHEEL_STEP_LINES;
+            let mut doc = Editor::new();
+            doc.view_rows = 4;
+            doc.buffer = (0..20).map(|i| alloc::format!("line {i}")).collect();
+            for _ in 0..3 {
+                doc.scroll_lines(WHEEL_STEP_LINES);
+            }
+            assert_eq!(doc.top, 9);
+            for _ in 0..4 {
+                doc.scroll_lines(-WHEEL_STEP_LINES);
+            }
+            assert_eq!(doc.top, 0);
+            doc.scroll_lines(1000);
+            assert_eq!(doc.top, 16);
+        }
+
+        #[test]
+        fn open_refuses_a_non_utf8_file_and_binds_nothing() {
+            let _guard = crate::test_support::serial_guard();
+            crate::fs::vfs::init();
+            crate::fs::vfs::write_file("/tmp/bad.bin", BINARY).unwrap();
+            let mut doc = Editor::new();
+            assert_eq!(doc.open("/tmp/bad.bin"), Err(OpenError::NotText));
+            assert_eq!(doc.filename, None);
+            assert_eq!(doc.save(), Err("no filename"));
+            assert_eq!(crate::fs::vfs::read_file("/tmp/bad.bin").unwrap(), BINARY);
+        }
+
+        #[test]
+        fn open_reports_a_directory_as_unreadable() {
+            let _guard = crate::test_support::serial_guard();
+            crate::fs::vfs::init();
+            let mut doc = Editor::new();
+            assert_eq!(doc.open("/tmp"), Err(OpenError::Read(VfsError::NotAFile)));
+            assert_eq!(doc.filename, None);
+        }
+
+        #[test]
+        fn open_binds_an_empty_buffer_to_a_missing_path() {
+            let _guard = crate::test_support::serial_guard();
+            crate::fs::vfs::init();
+            let mut doc = Editor::new();
+            assert_eq!(doc.open("/tmp/new.txt"), Ok(()));
+            assert_eq!(doc.filename.as_deref(), Some("/tmp/new.txt"));
+            assert_eq!(doc.buffer, [String::new()]);
+        }
     }
 }
 
@@ -600,7 +798,7 @@ pub use editor_stub::*;
 /// a tab strip, inline save-as / find prompt, and keyboard + click routing.
 #[cfg(feature = "qemu_raspi5b")]
 mod tabs {
-    use super::editor_stub::Editor;
+    use super::editor_stub::{Editor, OpenError};
     use crate::wm::hit_region::{self, HitKind};
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -631,6 +829,9 @@ mod tabs {
     const SC_S: u8 = 0x1F;
     const SC_A: u8 = 0x1E;
     const SC_N: u8 = 0x31;
+    const SC_C: u8 = 0x2E;
+    const SC_X: u8 = 0x2D;
+    const SC_V: u8 = 0x2F;
     const SC_ENTER: u8 = 0x1C;
     const SC_F3: u8 = 0x3D;
     const SC_UP: u8 = 0x48;
@@ -870,53 +1071,63 @@ mod tabs {
         }
     }
 
+    impl App {
+        /// Route one key press; false leaves it to the window manager.
+        fn route_key(&mut self, scancode: u8) -> bool {
+            use crate::usb::hid;
+            let shift = hid::shift_held();
+            if self.prompt.is_some() {
+                // Prompt mode: every key goes to the inline prompt
+                self.prompt_key(scancode, shift);
+                true
+            } else if scancode == SC_F3 {
+                self.find_next();
+                true
+            } else if hid::alt_held() {
+                self.alt_key(scancode)
+            } else if hid::ctrl_held() {
+                self.ctrl_key(scancode);
+                true
+            } else {
+                self.edit_key(scancode, shift)
+            }
+        }
+
+        /// Alt+1..4 picks a tab; Alt+Tab, Alt+F4 etc. stay with the WM.
+        fn alt_key(&mut self, scancode: u8) -> bool {
+            let is_tab_number = (SC_1..=SC_4).contains(&scancode);
+            if is_tab_number {
+                self.switch((scancode - SC_1) as usize);
+            }
+            is_tab_number
+        }
+
+        /// Editor shortcuts; every Ctrl chord is consumed.
+        fn ctrl_key(&mut self, scancode: u8) {
+            match scancode {
+                SC_N => {
+                    self.add();
+                }
+                SC_A => self.open_prompt(PromptKind::SaveAs),
+                SC_F => self.open_prompt(PromptKind::Find),
+                SC_S if self.bufs[self.active].filename.is_some() => self.save_active(None),
+                SC_S => self.open_prompt(PromptKind::SaveAs),
+                SC_C => self.bufs[self.active].copy_current_line(),
+                SC_X => self.bufs[self.active].cut_current_line(),
+                SC_V => self.bufs[self.active].paste_clipboard(),
+                _ => {}
+            }
+        }
+    }
+
     /// Keyboard routing for the focused Editor window. Returns true if consumed.
     pub fn handle_key(scancode: u8) -> bool {
-        use crate::usb::hid;
         if crate::wm::window::get_title(crate::wm::window::focused_id()) != APP_NAME {
             return false;
         }
-        let shift = hid::shift_held();
-        let ctrl = hid::ctrl_held();
-        let alt = hid::alt_held();
         let a = app();
         a.msg = None;
-
-        let consumed = if a.prompt.is_some() {
-            // Prompt mode: every key goes to the inline prompt
-            a.prompt_key(scancode, shift);
-            true
-        } else if scancode == SC_F3 {
-            a.find_next();
-            true
-        } else if alt {
-            match scancode {
-                SC_1..=SC_4 => {
-                    a.switch((scancode - SC_1) as usize);
-                    true
-                }
-                _ => false, // Alt+Tab / Alt+F4 etc. stay with the WM
-            }
-        } else if ctrl {
-            match scancode {
-                SC_N => {
-                    a.add();
-                }
-                SC_A => a.open_prompt(PromptKind::SaveAs),
-                SC_F => a.open_prompt(PromptKind::Find),
-                SC_S => {
-                    if a.bufs[a.active].filename.is_some() {
-                        a.save_active(None);
-                    } else {
-                        a.open_prompt(PromptKind::SaveAs);
-                    }
-                }
-                _ => {}
-            }
-            true
-        } else {
-            a.edit_key(scancode, shift)
-        };
+        let consumed = a.route_key(scancode);
         if consumed {
             crate::wm::dirty::mark();
         }
@@ -983,55 +1194,77 @@ mod tabs {
         a.hl = None;
     }
 
-    /// Open `path` in a buffer (reusing an existing tab for the same file,
-    /// or a pristine untitled one) and make sure the Editor window exists.
-    pub fn open_file(path: &str) -> u32 {
-        let win_id = match crate::wm::window::find_by_title(APP_NAME) {
-            Some(id) => {
-                crate::wm::window::focus(id);
-                id
-            }
-            None => match crate::wm::window::create(300, 120, 640, 480, APP_NAME) {
-                Some(id) => id,
-                None => return 0,
-            },
-        };
-        let a = app();
-        if let Some(i) = a
+    /// The tab already showing `path`.
+    fn tab_for(path: &str) -> Option<usize> {
+        app()
             .bufs
             .iter()
             .position(|b| b.filename.as_deref() == Some(path))
-        {
-            a.switch(i);
-            return win_id;
-        }
+    }
+
+    /// The tab a newly opened document goes into: the active one while it is
+    /// untouched and untitled, else a new one.
+    fn free_tab() -> Option<usize> {
+        let a = app();
         let cur = &a.bufs[a.active];
         let pristine = cur.filename.is_none()
             && !cur.modified
             && cur.buffer.len() <= 1
             && cur.buffer.first().map_or(true, |l| l.is_empty());
-        let (idx, pushed) = if pristine {
-            (a.active, false)
-        } else if a.bufs.len() < MAX_BUFS {
-            a.bufs.push(new_buffer());
-            (a.bufs.len() - 1, true)
+        if pristine {
+            Some(a.active)
         } else {
-            crate::println!("[editor] open {}: all {} buffers in use", path, MAX_BUFS);
-            return win_id;
-        };
-        match a.bufs[idx].open(path) {
-            Ok(()) => {
-                a.switch(idx);
-                crate::println!("[editor] opened {}", path);
-            }
+            (a.bufs.len() < MAX_BUFS).then_some(a.bufs.len())
+        }
+    }
+
+    /// Focus the Editor window, creating it when there is none.
+    fn editor_window() -> Result<u32, OpenError> {
+        if let Some(id) = crate::wm::window::find_by_title(APP_NAME) {
+            crate::wm::window::focus(id);
+            return Ok(id);
+        }
+        crate::wm::window::create(300, 120, 640, 480, APP_NAME).ok_or(OpenError::NoWindow)
+    }
+
+    /// Put `path` into a tab. The file is read before any window or tab is
+    /// made, so a failure leaves no trace.
+    fn open_in_tab(path: &str) -> Result<u32, OpenError> {
+        if let Some(i) = tab_for(path) {
+            let win_id = editor_window()?;
+            app().switch(i);
+            return Ok(win_id);
+        }
+        let mut doc = new_buffer();
+        doc.open(path)?;
+        let idx = free_tab().ok_or(OpenError::NoFreeTab)?;
+        let win_id = editor_window()?;
+        let a = app();
+        if idx == a.bufs.len() {
+            a.bufs.push(doc);
+        } else {
+            a.bufs[idx] = doc;
+        }
+        a.switch(idx);
+        Ok(win_id)
+    }
+
+    /// Open `path` in the Editor (reusing the tab already showing it) and
+    /// return the window id.
+    ///
+    /// # Errors
+    /// Why nothing was opened; the user has already been told.
+    pub fn open_file(path: &str) -> Result<u32, OpenError> {
+        let opened = open_in_tab(path);
+        match &opened {
+            Ok(_) => crate::println!("[editor] opened {}", path),
             Err(err) => {
-                if pushed {
-                    a.bufs.pop();
-                }
-                crate::println!("[editor] open {}: {}", path, err);
+                let message = alloc::format!("{path}: {err}");
+                crate::println!("[editor] open failed: {}", message);
+                crate::wm::notifications::error("Editor", &message);
             }
         }
-        win_id
+        opened
     }
 
     /// Render the Editor window (QEMU direct-FB path).
@@ -1239,40 +1472,4 @@ pub use tabs::{feed_key, handle_click, handle_key, open_file, render_to_windows,
 #[cfg(not(feature = "qemu_raspi5b"))]
 pub fn handle_click(_cx: u32, _cy: u32) -> bool {
     false
-}
-
-#[cfg(all(test, feature = "std"))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn editor_wheel_moves_top_line() {
-        use crate::wm::controls::scroll;
-
-        let mut e = Editor::new();
-        e.view_rows = 4;
-        for i in 0..20 {
-            e.buffer.push(alloc::format!("line {i}"));
-        }
-
-        // Wheel down 3 notches = 9 lines.
-        for _ in 0..3 {
-            e.scroll_lines(scroll::WHEEL_STEP_LINES);
-        }
-        assert_eq!(e.top, 9);
-
-        // Wheel up 3 notches: back to 0.
-        for _ in 0..3 {
-            e.scroll_lines(-scroll::WHEEL_STEP_LINES);
-        }
-        assert_eq!(e.top, 0);
-
-        // Never below 0.
-        e.scroll_lines(-scroll::WHEEL_STEP_LINES);
-        assert_eq!(e.top, 0);
-
-        // Never past the end: 20 lines, 4 visible -> max top is 16.
-        e.scroll_lines(1000);
-        assert_eq!(e.top, 16);
-    }
 }

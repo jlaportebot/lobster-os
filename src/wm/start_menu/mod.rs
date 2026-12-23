@@ -62,6 +62,12 @@ pub static APPS: &[AppEntry] = &[
         },
     },
     AppEntry {
+        name: "Clock",
+        launch: || {
+            crate::apps::clock::open_window();
+        },
+    },
+    AppEntry {
         name: "Task Manager",
         launch: || {
             crate::apps::task_manager::open();
@@ -134,6 +140,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("Files", "file manager explorer folders"),
     ("Editor", "text code write"),
     ("Calculator", "math calc numbers"),
+    ("Clock", "time date stopwatch timer alarm"),
     ("Task Manager", "processes monitor kill"),
     ("Settings", "preferences control options"),
     ("Network", "wifi ethernet internet"),
@@ -423,6 +430,22 @@ fn key_from_scancode(scancode: u8, ch: Option<char>) -> Option<Key> {
 pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
     if !is_open() {
         return false;
+    }
+    // Ctrl+C / Ctrl+X / Ctrl+V on the search field, shared with every other
+    // single-line field through wm::clipboard. Plain chords only: with a
+    // modifier held the existing chord filter below ignores the key anyway.
+    if crate::usb::hid::ctrl_held()
+        && !crate::usb::hid::shift_held()
+        && !crate::usb::hid::alt_held()
+        && !crate::usb::hid::gui_held()
+    {
+        if let Some(action) =
+            crate::wm::clipboard::edit_shortcut(scancode, true, crate::usb::hid::shift_held())
+        {
+            let mut cursor = state().nav.query.len();
+            crate::wm::clipboard::apply(&mut state().nav.query, &mut cursor, action);
+            return true;
+        }
     }
     let chord =
         crate::usb::hid::alt_held() || crate::usb::hid::ctrl_held() || crate::usb::hid::gui_held();

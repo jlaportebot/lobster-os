@@ -109,7 +109,7 @@ impl Terminal {
                 Some('v') => {
                     // Paste from clipboard
                     let paste_data = screen::paste_from_clipboard();
-                    for &b in paste_data {
+                    for &b in &paste_data {
                         self.send_byte(b);
                     }
                     return;

@@ -28,9 +28,10 @@ static mut FIRST_FREE_FRAME: usize = 0;
 /// but a simple irq-disable lock works for now)
 static mut FRAME_LOCK: bool = false;
 
-fn lock() {
+/// Take the allocator lock with IRQs masked; returns what [`unlock`] restores.
+fn lock() -> u64 {
+    let daif = crate::arch::cpu::irq_save();
     unsafe {
-        crate::arch::cpu::disable_irqs();
         while core::sync::atomic::AtomicBool::compare_exchange(
             &core::ptr::read_volatile(
                 &FRAME_LOCK as *const bool as *const core::sync::atomic::AtomicBool,
@@ -45,13 +46,14 @@ fn lock() {
             core::hint::spin_loop();
         }
     }
+    daif
 }
 
-fn unlock() {
+fn unlock(daif: u64) {
     unsafe {
         FRAME_LOCK = false;
-        crate::arch::cpu::enable_irqs();
     }
+    crate::arch::cpu::irq_restore(daif);
 }
 
 /// A physical frame handle — automatically deallocates on Drop
@@ -140,18 +142,18 @@ pub unsafe fn init(ram_size: u64, kernel_end_phys: u64) {
 
 /// Allocate a single 4KB physical frame
 pub fn allocate_frame() -> Option<PhysAddr> {
-    lock();
+    let daif = lock();
     let result = unsafe { allocate_frame_inner() };
-    unlock();
+    unlock(daif);
 
     // If allocation failed, try OOM handler
     if result.is_none() {
         // Try soft OOM first (free caches)
         if crate::memory::oom::handle(crate::memory::oom::OomSeverity::Soft, 1) {
             // Retry allocation after cache cleanup
-            lock();
+            let daif = lock();
             let retry = unsafe { allocate_frame_inner() };
-            unlock();
+            unlock(daif);
             if retry.is_some() {
                 return retry;
             }
@@ -159,9 +161,9 @@ pub fn allocate_frame() -> Option<PhysAddr> {
 
         // Hard OOM — kill a process and retry
         if crate::memory::oom::handle(crate::memory::oom::OomSeverity::Hard, 1) {
-            lock();
+            let daif = lock();
             let retry = unsafe { allocate_frame_inner() };
-            unlock();
+            unlock(daif);
             return retry;
         }
     }
@@ -191,17 +193,17 @@ unsafe fn allocate_frame_inner() -> Option<PhysAddr> {
 
 /// Allocate contiguous frames (for larger allocations)
 pub fn allocate_contiguous(count: usize) -> Option<PhysAddr> {
-    lock();
+    let daif = lock();
     let result = unsafe { allocate_contiguous_inner(count) };
-    unlock();
+    unlock(daif);
     result
 }
 
 /// Allocate contiguous frames returning a Vec - wrapper for heap expansion
 pub fn allocate_contiguous_frames(count: usize) -> Option<alloc::vec::Vec<PhysAddr>> {
-    lock();
+    let daif = lock();
     let result = unsafe { allocate_contiguous_inner(count) };
-    unlock();
+    unlock(daif);
     result.map(|start| {
         let mut vec = alloc::vec::Vec::new();
         for i in 0..count {
@@ -251,9 +253,9 @@ unsafe fn allocate_contiguous_inner(count: usize) -> Option<PhysAddr> {
 
 /// Deallocate a physical frame
 pub fn deallocate_frame(paddr: PhysAddr) {
-    lock();
+    let daif = lock();
     unsafe { deallocate_frame_inner(paddr) };
-    unlock();
+    unlock(daif);
 }
 
 unsafe fn deallocate_frame_inner(paddr: PhysAddr) {
@@ -272,10 +274,10 @@ unsafe fn deallocate_frame_inner(paddr: PhysAddr) {
 
 /// Get frame allocator statistics
 pub fn stats() -> (usize, usize, usize) {
-    lock();
+    let daif = lock();
     let (total, allocated, first_free) =
         unsafe { (TOTAL_FRAMES, ALLOCATED_FRAMES, FIRST_FREE_FRAME) };
-    unlock();
+    unlock(daif);
     (total, allocated, first_free)
 }
 

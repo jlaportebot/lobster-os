@@ -162,6 +162,17 @@ fn key_in_search(scancode: u8, ch: Option<char>) -> bool {
     let st = state::get();
     let search = Action::Search.key();
     let on_button = matches!(scancode, SC_ENTER | SC_SPACE) && state::controls().focus != search;
+    // Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A on the search field, shared with
+    // every other single-line field through wm::clipboard.
+    let ctrl = crate::usb::hid::ctrl_held();
+    let shift = crate::usb::hid::shift_held();
+    if let Some(action) = crate::wm::clipboard::edit_shortcut(scancode, ctrl, shift) {
+        let mut cursor = st.query.len();
+        crate::wm::clipboard::apply(&mut st.query, &mut cursor, action);
+        state::controls().focus = search;
+        st.scroll = 0;
+        return true;
+    }
     if scancode == SC_BACKSPACE && state::controls().focus == search {
         st.query.pop();
         st.scroll = 0;

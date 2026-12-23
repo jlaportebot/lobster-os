@@ -11,14 +11,26 @@ use crate::wm::theme;
 const NOTES_DIR: &str = "/sd/home/user/notes";
 const MAX_NOTES: usize = 16;
 const TITLE_MAX: usize = 24;
+/// Width of the note list.
+const SIDEBAR_W: u32 = 180;
+/// Highest `noteN.txt` number probed.
+const MAX_NOTE_FILES: usize = 64;
+/// Title shown in the window bar; also used to route keys to this app.
+pub const TITLE: &str = "Notes";
 
 pub struct Notes {
     titles: [alloc::string::String; MAX_NOTES],
     count: usize,
     selected: usize,
+    /// File number (`noteN.txt`) of each listed note.
+    ids: [usize; MAX_NOTES],
     /// In-memory content of the selected note
     content: alloc::string::String,
+    /// Why the selected note cannot be edited; nothing is saved while set.
+    problem: Option<alloc::string::String>,
     loaded: bool,
+    /// The user has been told that saving fails; cleared by the next success.
+    save_failed: bool,
 }
 
 impl Default for Notes {
@@ -33,8 +45,11 @@ impl Notes {
             titles: core::array::from_fn(|_| alloc::string::String::new()),
             count: 0,
             selected: 0,
+            ids: [0; MAX_NOTES],
             content: alloc::string::String::new(),
+            problem: None,
             loaded: false,
+            save_failed: false,
         }
     }
 
@@ -48,49 +63,49 @@ impl Notes {
         if crate::fs::vfs::resolve_path(NOTES_DIR).is_err() {
             let _ = crate::fs::vfs::create_dir(NOTES_DIR);
         }
-        for i in 0..64 {
+        for id in 0..MAX_NOTE_FILES {
             if self.count >= MAX_NOTES {
                 break;
             }
-            let path = alloc::format!("{}/note{}.txt", NOTES_DIR, i);
-            match crate::fs::vfs::read_file(&path) {
-                Ok(data) => {
-                    let text = core::str::from_utf8(&data).unwrap_or("");
-                    let first_line: alloc::string::String = text
-                        .lines()
-                        .next()
-                        .unwrap_or("untitled")
-                        .chars()
-                        .take(TITLE_MAX)
-                        .collect();
-                    self.titles[self.count] = first_line;
-                    self.count += 1;
-                }
-                Err(_) => continue,
-            }
+            let title = match load_note(id) {
+                Ok(Some(text)) => title_of(&text),
+                Ok(None) => continue,
+                Err(_) => alloc::format!("note{id} (unreadable)"),
+            };
+            self.titles[self.count] = title;
+            self.ids[self.count] = id;
+            self.count += 1;
         }
     }
 
-    fn note_path(idx: usize) -> alloc::string::String {
-        // Titles map back to noteN.txt by scan order — we re-scan to find N
-        // cheap approximation: store index-stable filenames during refresh
-        // (see refresh_with_ids)
-        alloc::format!("{}/note{}.txt", NOTES_DIR, idx)
+    fn note_path(id: usize) -> alloc::string::String {
+        alloc::format!("{}/note{}.txt", NOTES_DIR, id)
     }
 
     pub fn select(&mut self, idx: usize) {
-        if idx < self.count {
-            self.selected = idx;
-            if let Ok(data) = crate::fs::vfs::read_file(&Self::note_path(idx)) {
-                self.content =
-                    alloc::string::String::from(core::str::from_utf8(&data).unwrap_or(""));
-            }
+        if idx >= self.count {
+            return;
         }
+        self.selected = idx;
+        let id = self.ids[idx];
+        (self.content, self.problem) = match load_note(id) {
+            Ok(text) => (text.unwrap_or_default(), None),
+            Err(why) => {
+                let message = alloc::format!("note{id}.txt: {why}");
+                crate::wm::notifications::error(TITLE, &message);
+                (alloc::string::String::new(), Some(message))
+            }
+        };
+    }
+
+    /// Whether the selected note was read and may be changed and saved.
+    fn can_edit(&self) -> bool {
+        self.count > 0 && self.problem.is_none()
     }
 
     /// Insert a character into the selected note + persist.
     pub fn type_char(&mut self, c: char) {
-        if self.count == 0 {
+        if !self.can_edit() {
             return;
         }
         match c {
@@ -100,21 +115,34 @@ impl Notes {
             }
             _ => self.content.push(c),
         }
-        let path = Self::note_path(self.selected);
-        match crate::fs::vfs::write_file(&path, self.content.as_bytes()) {
-            Ok(n) => crate::println!("[notes] saved {} bytes to {}", n, path),
-            Err(e) => crate::println!("[notes] save {} failed: {:?}", path, e),
+        self.save_selected();
+    }
+
+    /// Persist `content` as the selected note and refresh its tab title.
+    fn save_selected(&mut self) {
+        if !self.can_edit() {
+            return;
         }
-        // Update the title line
-        let first: alloc::string::String = self
-            .content
-            .lines()
-            .next()
-            .unwrap_or("untitled")
-            .chars()
-            .take(TITLE_MAX)
-            .collect();
-        self.titles[self.selected] = first;
+        let path = Self::note_path(self.ids[self.selected]);
+        let content = core::mem::take(&mut self.content);
+        if self.write_note(&path, content.as_bytes()) {
+            crate::println!("[notes] saved {} bytes to {}", content.len(), path);
+        }
+        self.content = content;
+        self.titles[self.selected] = title_of(&self.content);
+    }
+
+    /// Write a note file. Saving happens per keystroke, so a failure is
+    /// reported once until a write succeeds again.
+    fn write_note(&mut self, path: &str, data: &[u8]) -> bool {
+        let result = crate::fs::vfs::write_file(path, data);
+        if let Err(err) = &result {
+            if !self.save_failed {
+                crate::apps::save::report_failure("Notes", path, err);
+            }
+        }
+        self.save_failed = result.is_err();
+        !self.save_failed
     }
 
     pub fn new_note(&mut self) {
@@ -122,12 +150,14 @@ impl Notes {
             return;
         }
         // Find a free filename
-        for i in 0..64 {
-            let path = alloc::format!("{}/note{}.txt", NOTES_DIR, i);
-            if crate::fs::vfs::read_file(&path).is_err() {
-                let _ = crate::fs::vfs::write_file(&path, b"New note\n");
+        for id in 0..MAX_NOTE_FILES {
+            if matches!(load_note(id), Ok(None)) {
+                let path = Self::note_path(id);
+                self.write_note(&path, b"New note\n");
                 self.refresh();
-                self.select(self.count.saturating_sub(1));
+                if let Some(idx) = self.ids[..self.count].iter().position(|&n| n == id) {
+                    self.select(idx);
+                }
                 return;
             }
         }
@@ -139,20 +169,17 @@ impl Notes {
             Some(fb) => fb,
             None => return,
         };
-        let theme = theme::current();
+        self.render_sidebar(&fb, cx, cy, ch);
+        self.render_body(&fb, cx + SIDEBAR_W, cy, cw.saturating_sub(SIDEBAR_W), ch);
+    }
 
-        // Sidebar: note list
-        let side_w = 180u32;
-        g::draw_rect(&fb, cx, cy, side_w, ch, theme.menu_bg);
-        g::draw_text(
-            &fb,
-            cx + 8,
-            cy + 6,
-            "Notes",
-            theme.label_text,
-            theme.menu_bg,
-        );
-        g::draw_rect(&fb, cx + 4, cy + 22, side_w - 8, 1, theme.menu_border);
+    /// Note list and the "+ New note" button.
+    fn render_sidebar(&self, fb: &crate::display::fb::FramebufferInfo, cx: u32, cy: u32, ch: u32) {
+        let theme = theme::current();
+        let side_w = SIDEBAR_W;
+        g::draw_rect(fb, cx, cy, side_w, ch, theme.menu_bg);
+        g::draw_text(fb, cx + 8, cy + 6, "Notes", theme.label_text, theme.menu_bg);
+        g::draw_rect(fb, cx + 4, cy + 22, side_w - 8, 1, theme.menu_border);
 
         let mut ny = cy + 30;
         for i in 0..self.count {
@@ -162,9 +189,9 @@ impl Notes {
             } else {
                 theme.menu_bg
             };
-            g::fill_rounded_rect(&fb, cx + 4, ny, side_w - 8, 22, 4, bg);
+            g::fill_rounded_rect(fb, cx + 4, ny, side_w - 8, 22, 4, bg);
             g::draw_text(
-                &fb,
+                fb,
                 cx + 10,
                 ny + 4,
                 &self.titles[i],
@@ -178,32 +205,31 @@ impl Notes {
             ny += 26;
         }
 
-        // "+ New" button at sidebar bottom
-        let new_y = cy + ch.saturating_sub(30);
-        g::fill_rounded_rect(&fb, cx + 8, new_y, side_w - 16, 22, 6, theme.btn_bg);
-        g::draw_text(
-            &fb,
-            cx + 14,
-            new_y + 4,
-            "+ New note",
-            theme.btn_text,
-            theme.btn_bg,
-        );
+        render_new_button(fb, cx, cy + ch.saturating_sub(30));
+    }
 
-        // Content area
-        let main_x = cx + side_w;
-        let main_w = cw.saturating_sub(side_w);
-        g::draw_rect(&fb, main_x, cy, main_w, ch, 0xFFFFF8E7);
-        g::draw_rect(&fb, main_x, cy, 1, ch, theme.menu_border);
+    /// The selected note, or why it cannot be shown.
+    fn render_body(
+        &self,
+        fb: &crate::display::fb::FramebufferInfo,
+        main_x: u32,
+        cy: u32,
+        main_w: u32,
+        ch: u32,
+    ) {
+        let theme = theme::current();
+        g::draw_rect(fb, main_x, cy, main_w, ch, 0xFFFFF8E7);
+        g::draw_rect(fb, main_x, cy, 1, ch, theme.menu_border);
 
         // Wrap-free simple line render
         let char_h = 16u32;
         let rows = (ch / char_h) as usize;
         let cols = (main_w / 8 - 2) as usize;
-        for (i, line) in self.content.lines().take(rows).enumerate() {
+        let body = self.problem.as_deref().unwrap_or(&self.content);
+        for (i, line) in body.lines().take(rows).enumerate() {
             let text: alloc::string::String = line.chars().take(cols).collect();
             g::draw_text(
-                &fb,
+                fb,
                 main_x + 10,
                 cy + 4 + i as u32 * char_h,
                 &text,
@@ -212,6 +238,40 @@ impl Notes {
             );
         }
     }
+}
+
+/// The "+ New note" button at the bottom of the sidebar.
+fn render_new_button(fb: &crate::display::fb::FramebufferInfo, cx: u32, new_y: u32) {
+    let theme = theme::current();
+    let side_w = SIDEBAR_W;
+    g::fill_rounded_rect(fb, cx + 8, new_y, side_w - 16, 22, 6, theme.btn_bg);
+    g::draw_text(
+        fb,
+        cx + 14,
+        new_y + 4,
+        "+ New note",
+        theme.btn_text,
+        theme.btn_bg,
+    );
+}
+
+/// A note's text; `Ok(None)` when the file does not exist.
+fn load_note(id: usize) -> Result<Option<alloc::string::String>, alloc::string::String> {
+    let data = crate::apps::load::read_for_edit(&Notes::note_path(id))
+        .map_err(|err| alloc::format!("cannot read file: {err}"))?;
+    data.map(alloc::string::String::from_utf8)
+        .transpose()
+        .map_err(|_| alloc::string::String::from("not a UTF-8 text file"))
+}
+
+/// First line of a note, shortened for the sidebar.
+fn title_of(text: &str) -> alloc::string::String {
+    text.lines()
+        .next()
+        .unwrap_or("untitled")
+        .chars()
+        .take(TITLE_MAX)
+        .collect()
 }
 
 fn get_info_nonzero() -> Option<crate::display::fb::FramebufferInfo> {
@@ -280,4 +340,125 @@ pub fn new_note() {
 
 pub fn note_count() -> usize {
     unsafe { INSTANCE.as_ref().map(|n| n.count).unwrap_or(0) }
+}
+
+/// Return the focused Notes instance, if any.
+pub fn instance() -> Option<&'static mut Notes> {
+    unsafe { INSTANCE.as_mut() }
+}
+
+/// Handle a keypress in the focused Notes window. Returns true when consumed.
+pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
+    let Some(note) = instance() else {
+        return false;
+    };
+    if !note.can_edit() {
+        return false;
+    }
+    if crate::usb::hid::ctrl_held() {
+        let shift = crate::usb::hid::shift_held();
+        if let Some(action) = crate::wm::clipboard::edit_shortcut(scancode, true, shift) {
+            note.apply_clipboard(action);
+            return true;
+        }
+    }
+    note.text_key(scancode, ch)
+}
+
+impl Notes {
+    /// Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A on the note content, shared with
+    /// every other text field through `wm::clipboard`. Notes has no caret or
+    /// selection model, so the whole content is the implicit selection and
+    /// the cursor is implicitly at the end of the text.
+    fn apply_clipboard(&mut self, action: crate::wm::clipboard::ClipAction) {
+        use crate::wm::clipboard::{self, ClipAction};
+        match action {
+            ClipAction::Copy => clipboard::set_text(&self.content),
+            ClipAction::Cut => {
+                clipboard::set_text(&self.content);
+                self.content.clear();
+            }
+            ClipAction::Paste => {
+                if let Some(clip) = clipboard::text() {
+                    self.content.push_str(&clip);
+                }
+            }
+            // Copy and Cut already cover the whole content.
+            ClipAction::SelectAll => {}
+        }
+        self.save_selected();
+    }
+
+    /// Backspace or a typed character; other keys are not consumed.
+    fn text_key(&mut self, scancode: u8, ch: Option<char>) -> bool {
+        const SC_BACKSPACE: u8 = 0x0E;
+        match (scancode, ch) {
+            (SC_BACKSPACE, _) => {
+                if self.content.pop().is_some() {
+                    self.save_selected();
+                }
+                true
+            }
+            (_, Some(c)) if c == '\n' || c.is_ascii_graphic() || c == ' ' => {
+                self.content.push(c);
+                self.save_selected();
+                true
+            }
+            _ => false,
+        }
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn typing_never_overwrites_a_note_that_is_not_text() {
+        let _guard = crate::test_support::serial_guard();
+        crate::fs::vfs::init();
+        for dir in ["/sd", "/sd/home", "/sd/home/user", NOTES_DIR] {
+            crate::fs::vfs::create_dir(dir).unwrap();
+        }
+        let path = Notes::note_path(3);
+        crate::fs::vfs::write_file(&path, &[0xff, 0xfe, 0x80]).unwrap();
+        let mut notes = Notes::new();
+        notes.refresh();
+        notes.select(0);
+        notes.type_char('x');
+        notes.new_note();
+        assert_eq!(
+            crate::fs::vfs::read_file(&path).unwrap(),
+            [0xff, 0xfe, 0x80]
+        );
+        assert!(notes.problem.is_none(), "the new note is editable");
+        notes.select(1);
+        assert!(notes.problem.is_some());
+    }
+
+    #[test]
+    fn a_failed_save_is_shown_to_the_user() {
+        let _guard = crate::test_support::serial_guard();
+        crate::fs::vfs::init();
+        for dir in ["/sd", "/sd/home", "/sd/home/user", NOTES_DIR] {
+            crate::fs::vfs::create_dir(dir).unwrap();
+        }
+        let path = Notes::note_path(0);
+        crate::fs::vfs::write_file(&path, b"kept").unwrap();
+        let mut notes = Notes::new();
+        notes.refresh();
+        notes.select(0);
+        crate::fs::vfs::remove(&path).unwrap();
+        crate::fs::vfs::remove(NOTES_DIR).unwrap();
+        let before = crate::wm::notifications::total_posted();
+        notes.type_char('x');
+        notes.type_char('y');
+        assert_eq!(crate::wm::notifications::total_posted(), before + 1);
+        crate::fs::vfs::create_dir(NOTES_DIR).unwrap();
+        notes.type_char('z');
+        crate::fs::vfs::remove(&path).unwrap();
+        crate::fs::vfs::remove(NOTES_DIR).unwrap();
+        notes.type_char('w');
+        assert_eq!(crate::wm::notifications::total_posted(), before + 2);
+    }
 }

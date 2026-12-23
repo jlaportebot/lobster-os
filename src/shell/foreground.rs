@@ -26,12 +26,14 @@ static INTERRUPT_REQUESTED: AtomicBool = AtomicBool::new(false);
 /// prompt is deferred until the job ends.
 static PROMPT_DEFERRED: AtomicBool = AtomicBool::new(false);
 
-/// Prompt shown inside the Terminal window.
-const GUI_PROMPT: &str = "lobster:/# ";
-
 /// Mark whether the command being executed came from the Terminal window.
 pub(super) fn set_gui_executing(on: bool) {
     GUI_EXECUTING.store(on, Ordering::Relaxed);
+}
+
+/// Whether the command being executed came from the Terminal window.
+pub(super) fn is_gui_executing() -> bool {
+    GUI_EXECUTING.load(Ordering::Relaxed)
 }
 
 /// True while a foreground `run` job is executing.
@@ -76,7 +78,7 @@ fn announce_exit(gui: bool, pid: crate::sched::Pid, status: i64) {
     if gui {
         crate::console::with_terminal_mirror(|| {
             crate::println!("run: PID {} exited with code {}", pid, status);
-            Uart10::puts(GUI_PROMPT);
+            crate::wm::gui_shell::show_prompt();
         });
         return;
     }

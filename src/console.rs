@@ -62,15 +62,23 @@ pub fn init() {
     crate::arch::x86_64::console::init();
 }
 
+/// Run `write` with IRQs masked, then put the mask back as it was: a print
+/// inside a syscall, a handler or a lock must not unmask interrupts.
+fn with_irqs_masked(write: impl FnOnce()) {
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    let daif = crate::arch::cpu::irq_save();
+    write();
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    crate::arch::cpu::irq_restore(daif);
+}
+
 /// Core print implementation — writes to UART with mirroring OFF (kernel log path).
 #[doc(hidden)]
 pub fn _print(args: fmt::Arguments) {
     use core::fmt::Write;
-    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
-    crate::arch::cpu::disable_irqs();
-    let _ = LogWriter.write_fmt(args);
-    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
-    crate::arch::cpu::enable_irqs();
+    with_irqs_masked(|| {
+        let _ = LogWriter.write_fmt(args);
+    });
 }
 
 /// Core print implementation with terminal mirroring ON — writes to UART with mirroring enabled.
@@ -78,14 +86,13 @@ pub fn _print(args: fmt::Arguments) {
 #[doc(hidden)]
 pub fn _print_terminal(args: fmt::Arguments) {
     use core::fmt::Write;
-    let prev = mirror_to_terminal_enabled();
-    set_mirror_to_terminal(true);
-    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
-    crate::arch::cpu::disable_irqs();
-    let _ = ConsoleWriter.write_fmt(args);
-    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
-    crate::arch::cpu::enable_irqs();
-    set_mirror_to_terminal(prev);
+    // The gate is saved and restored under the mask, so an interrupt that
+    // prints never sees it half-switched.
+    with_irqs_masked(|| {
+        with_terminal_mirror(|| {
+            let _ = ConsoleWriter.write_fmt(args);
+        });
+    });
 }
 
 /// Print to serial console (no newline) — kernel log path, no terminal mirror.

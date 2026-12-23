@@ -2,6 +2,7 @@
 
 use crate::display::console::{BLACK, BLUE, CYAN, GREEN, MAGENTA, RED, WHITE, YELLOW};
 use alloc::string::String;
+use alloc::vec::Vec;
 
 /// Character cell in the terminal screen
 #[derive(Clone, Copy, Debug)]
@@ -537,32 +538,25 @@ impl Default for Scrollback {
     }
 }
 
-// ─── Copy/Paste Buffer ─────────────────────────────────────────────────
+// ─── System-wide clipboard wrappers ───────────────────────────────────
 
-/// Global clipboard for terminal copy/paste
-static mut CLIPBOARD: [u8; 4096] = [0; 4096];
-static mut CLIPBOARD_LEN: usize = 0;
-
-/// Copy text to clipboard
+/// Copy text to the system-wide clipboard.
 pub fn copy_to_clipboard(text: &[u8]) {
-    unsafe {
-        let len = text.len().min(CLIPBOARD.len());
-        CLIPBOARD[..len].copy_from_slice(&text[..len]);
-        CLIPBOARD_LEN = len;
-    }
+    let s = core::str::from_utf8(text).unwrap_or("");
+    crate::clipboard::set_text(s);
 }
 
-/// Paste from clipboard
-pub fn paste_from_clipboard() -> &'static [u8] {
-    unsafe { &CLIPBOARD[..CLIPBOARD_LEN] }
+/// Paste from the system-wide clipboard.
+pub fn paste_from_clipboard() -> Vec<u8> {
+    clipboard_str().into_bytes()
 }
 
-/// Check if clipboard has content
+/// Check if the system clipboard has content.
 pub fn clipboard_has_content() -> bool {
-    unsafe { CLIPBOARD_LEN > 0 }
+    crate::clipboard::has_text()
 }
 
-/// Get clipboard content as a string slice
-pub fn clipboard_str() -> &'static str {
-    unsafe { core::str::from_utf8_unchecked(&CLIPBOARD[..CLIPBOARD_LEN]) }
+/// The clipboard content, empty when there is none.
+pub fn clipboard_str() -> String {
+    crate::clipboard::text().unwrap_or_default()
 }

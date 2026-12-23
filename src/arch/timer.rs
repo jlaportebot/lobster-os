@@ -78,10 +78,9 @@ impl Timer {
         let tick_interval = current_tick_interval();
         mmio_write32(TIMER_C1, current.wrapping_add(tick_interval));
 
-        // NOTE: GIC SPI 65 is NOT enabled here. Enabling it at boot made the
-        // first timer tick fire during MMU page-table setup (IRQs get unmasked
-        // by the console writer after every print), faulting the vector fetch.
-        // sched::enable() calls Timer::enable_irq_source() once boot is done.
+        // NOTE: GIC SPI 65 is NOT enabled here: a tick taken during MMU
+        // page-table setup faults the vector fetch. sched::enable() calls
+        // Timer::enable_irq_source() once boot is done.
         crate::println!("[timer] Using BCM2835 System Timer (1 MHz, SPI 65)");
     }
 
@@ -191,6 +190,12 @@ impl Timer {
         Self::generic_timer_ms()
     }
 
+    /// [`Self::uptime_ms`] without the tick count, which stands still while
+    /// IRQs are masked.
+    pub fn counter_ms() -> u64 {
+        Self::generic_timer_ms()
+    }
+
     /// Milliseconds from the ARMv8 generic virtual counter.
     fn generic_timer_ms() -> u64 {
         let freq: u64;
@@ -207,11 +212,11 @@ impl Timer {
 
     /// Get high-resolution timestamp from BCM2835 system timer (microseconds)
     pub fn system_time_us() -> u64 {
-        unsafe {
-            let lo = mmio_read32(TIMER_CLO);
-            let hi = mmio_read32(TIMER_CHI);
-            ((hi as u64) << 32) | (lo as u64)
-        }
+        // SAFETY (both reads): the system timer's counter registers are
+        // always mapped and reading them has no side effects.
+        read_stable_us(&mut || unsafe { mmio_read32(TIMER_CHI) }, &mut || unsafe {
+            mmio_read32(TIMER_CLO)
+        })
     }
 
     /// Disable the EL1 Physical Timer
@@ -296,4 +301,40 @@ unsafe fn mmio_read32(addr: u64) -> u32 {
 #[inline]
 unsafe fn mmio_write32(addr: u64, val: u32) {
     core::ptr::write_volatile(addr as *mut u32, val);
+}
+
+/// Join the halves of the 64-bit system timer. The low word wraps every 71.6
+/// minutes, so it is only trusted if the high word did not move around it.
+fn read_stable_us(read_hi: &mut impl FnMut() -> u32, read_lo: &mut impl FnMut() -> u32) -> u64 {
+    let mut hi = read_hi();
+    loop {
+        let lo = read_lo();
+        let again = read_hi();
+        if again == hi {
+            return (u64::from(hi) << u32::BITS) | u64::from(lo);
+        }
+        hi = again;
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+    use core::cell::Cell;
+
+    /// Read a counter that advances one microsecond per register access.
+    fn read_from(start: u64) -> u64 {
+        let now = Cell::new(start);
+        let tick = || now.replace(now.get() + 1);
+        read_stable_us(&mut || (tick() >> 32) as u32, &mut || tick() as u32)
+    }
+
+    #[test]
+    fn a_read_across_the_low_word_wrap_stays_near_the_real_time() {
+        for before_wrap in 0..4 {
+            let start = (7 << 32) - before_wrap;
+            let got = read_from(start);
+            assert!((start..start + 8).contains(&got), "{start:#x} -> {got:#x}");
+        }
+    }
 }

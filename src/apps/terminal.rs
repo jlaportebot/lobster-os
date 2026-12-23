@@ -87,6 +87,8 @@ pub struct Terminal {
     /// tab's (screen, parser) is parked in `saved[idx]` and swapped in on switch.
     tab_count: usize,
     active_tab: usize,
+    /// What each inactive tab last showed as typed input.
+    shown_input: [String; MAX_TABS],
     saved: [Option<Box<(ScreenBuffer, Parser)>>; MAX_TABS],
     /// Font scale: 1 = 8x16 glyphs, 2 = 16x32
     font_scale: u32,
@@ -116,6 +118,7 @@ impl Terminal {
             tab_count: 1,
             active_tab: 0,
             saved: [None, None, None, None],
+            shown_input: Default::default(),
             font_scale: 1,
             nl_filter: NlFilter::new(),
         }
@@ -127,7 +130,8 @@ impl Terminal {
     fn print_banner(&mut self) {
         self.screen = ScreenBuffer::new();
         self.parser = Parser::new();
-        let banner = alloc::format!("{}{}", TERMINAL_BANNER, crate::shell::gui_prompt());
+        let prompt = crate::wm::gui_shell::prompt_with_line();
+        let banner = alloc::format!("{TERMINAL_BANNER}{prompt}");
         for byte in banner.bytes() {
             self.parser.feed(byte, &mut self.screen);
         }
@@ -143,12 +147,13 @@ impl Terminal {
         let banner = alloc::format!(
             "LobsterOS Terminal - tab {}\r\n{}",
             idx + 1,
-            crate::shell::gui_prompt()
+            crate::wm::gui_shell::prompt_with_line()
         );
         for b in banner.bytes() {
             tab.1.feed(b, &mut tab.0);
         }
         self.saved[idx] = Some(tab);
+        self.shown_input[idx] = crate::wm::gui_shell::current_line();
         self.tab_count += 1;
         self.switch_tab(idx);
         true
@@ -163,8 +168,22 @@ impl Terminal {
             core::mem::swap(&mut self.screen, &mut other.0);
             core::mem::swap(&mut self.parser, &mut other.1);
             self.saved[self.active_tab] = Some(other);
+            self.shown_input[self.active_tab] = crate::wm::gui_shell::current_line();
             self.active_tab = idx;
             self.scrollback_offset = 0;
+            self.redraw_stale_input();
+        }
+    }
+
+    /// The typed line is shared by all tabs: if it changed since this tab was
+    /// last shown, draw a new prompt with it.
+    fn redraw_stale_input(&mut self) {
+        if self.shown_input[self.active_tab] == crate::wm::gui_shell::current_line() {
+            return;
+        }
+        let prompt = alloc::format!("\r\n{}", crate::wm::gui_shell::prompt_with_line());
+        for byte in prompt.bytes() {
+            self.parser.feed(byte, &mut self.screen);
         }
     }
 
@@ -289,9 +308,18 @@ impl Terminal {
             // Set 1 scancodes: Z=0x2C X=0x2D C=0x2E V=0x2F A=0x1E D=0x20 E=0x12 L=0x26.
             // (Audit Q6: the old table fired Ctrl+C on Ctrl+Z, Ctrl+D on Ctrl+X,
             //  and Ctrl+E on Ctrl+D.)
+            // Ctrl+Shift+C copies the typed line; Ctrl+V (with or without Shift) pastes.
+            if shift && scancode == 0x2E {
+                crate::clipboard::set_text(&crate::wm::gui_shell::current_line());
+                return;
+            }
+            if scancode == 0x2F {
+                crate::wm::gui_shell::paste_into_line();
+                return;
+            }
             match scancode {
                 0x2E => self.send_input(b"\x03"), // Ctrl+C = SIGINT
-                0x2F => self.send_input(b"\x04"), // Ctrl+D = EOF
+                0x20 => self.send_input(b"\x04"), // Ctrl+D = EOF (scancode 0x20 = 'D')
                 0x1E => self.send_input(b"\x01"), // Ctrl+A = start of line
                 0x12 => self.send_input(b"\x05"), // Ctrl+E = end of line
                 0x26 => self.send_input(b"\x0C"), // Ctrl+L = clear screen
@@ -427,6 +455,24 @@ impl Terminal {
     pub fn paste_from_clipboard(&mut self) -> Option<String> {
         self.clipboard.clone()
     }
+
+    /// Last non-empty visible line on the terminal screen, excluding the
+    /// current shell prompt. Used by the `term last` diagnostic.
+    pub fn last_output_line(&self) -> Option<alloc::string::String> {
+        let prompt = crate::shell::gui_prompt();
+        (0..self.screen.rows)
+            .rev()
+            .map(|row| self.screen.get_row_string(row))
+            .find_map(|line| output_text(&line, &prompt).map(ToString::to_string))
+    }
+}
+
+/// The text of a screen row, unless the row is blank or a prompt line. The
+/// cursor block and the padding after it are not part of the text.
+fn output_text<'a>(row: &'a str, prompt: &str) -> Option<&'a str> {
+    let text = row.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{2588}');
+    let is_prompt = text.starts_with(prompt.trim_end());
+    (!text.is_empty() && !is_prompt).then_some(text)
 }
 
 impl Default for Terminal {
@@ -486,6 +532,9 @@ pub fn create_terminal_window(
     // Create the window
     let win_id = crate::wm::window::create(x, y, w, h, "Terminal")?;
 
+    // Focus the new window so it receives keyboard input
+    crate::wm::window::focus(win_id);
+
     // Initialize the terminal widget inside the window
     term.init_widget(registry, x, y, w, h);
 
@@ -522,12 +571,18 @@ pub fn mirror_serial_byte(byte: u8) {
     // Feed through the VT100 parser into the screen buffer
     term.nl_filter
         .feed(byte, &mut term.parser, &mut term.screen);
+    crate::wm::dirty::mark();
 }
 
 /// x offset (from the client area's left edge) of tab-bar button `i`
 /// (`i == tab_count` is the '+' button).
 fn tab_btn_offset(i: usize) -> u32 {
     4 + i as u32 * (TAB_BTN_W + TAB_BTN_GAP)
+}
+
+/// Width of the VT screen in characters, where its lines wrap.
+pub fn columns() -> usize {
+    get_terminal().screen.cols
 }
 
 /// Set the terminal font scale (1 = 8x16, 2 = 16x32). Out-of-range values clamp.
@@ -783,6 +838,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn output_text_skips_blank_and_prompt_rows() {
+        let prompt = "lobster:/# ";
+        assert_eq!(output_text("lobster-7   ", prompt), Some("lobster-7"));
+        assert_eq!(output_text("lobster:/# \u{2588}  ", prompt), None);
+        assert_eq!(output_text("lobster:/# echo hi", prompt), None);
+        assert_eq!(output_text("     ", prompt), None);
+    }
+
+    #[test]
     fn terminal_wheel_scrolls_scrollback() {
         let _guard = crate::test_support::serial_guard();
         let term = get_terminal();
@@ -813,5 +877,17 @@ mod tests {
             on_wheel(0, 1);
         }
         assert_eq!(term.scrollback_offset, term.scrollback.len());
+    }
+
+    #[test]
+    fn switching_tabs_shows_the_line_that_enter_will_run() {
+        let _guard = crate::test_support::serial_guard();
+        let mut term = Terminal::new();
+        assert!(term.add_tab());
+        crate::wm::gui_shell::set_line_for_test("uptime");
+        term.switch_tab(0);
+        let row = term.screen.get_row_string(term.screen.cursor_row);
+        crate::wm::gui_shell::set_line_for_test("");
+        assert!(row.contains("# uptime"), "{row:?}");
     }
 }

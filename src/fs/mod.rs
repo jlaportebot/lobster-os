@@ -7,6 +7,7 @@ pub mod devfs;
 pub mod ext2;
 pub mod ext2_fsck;
 pub mod fat32;
+pub mod fatfs;
 pub mod initrd;
 pub mod prefix_map;
 pub mod procfs;
