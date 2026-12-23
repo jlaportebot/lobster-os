@@ -8,7 +8,9 @@
 //! - 48-bit VA (4 levels), optional 52-bit with FEAT_LVA
 //! - We use 4KB pages, 48-bit VA, 4-level page tables
 
-use crate::memory::{PhysAddr, DEVICE_MAP_START, KERNEL_IMAGE_START, PAGE_SIZE, PHYS_MAP_OFFSET};
+use crate::memory::{
+    PhysAddr, VirtAddr, DEVICE_MAP_START, KERNEL_IMAGE_START, PAGE_SIZE, PHYS_MAP_OFFSET,
+};
 use crate::println;
 
 /// Page table entry flags (lower attributes)
@@ -95,15 +97,9 @@ unsafe fn alloc_page_table() -> *mut [u64; PT_ENTRIES] {
 
 /// Physical address of a page table
 unsafe fn pt_phys(table: *mut [u64; PT_ENTRIES]) -> u64 {
-    // After MMU is enabled, static data lives at a high VA in the
-    // phys-map region (VA = PA + PHYS_MAP_OFFSET). Convert back to PA.
-    let va = table as u64;
-    if va >= crate::memory::PHYS_MAP_OFFSET {
-        va - crate::memory::PHYS_MAP_OFFSET
-    } else {
-        // Early boot (pre-MMU): phys == virt
-        va
-    }
+    crate::memory::virt_to_phys(VirtAddr::new(table as u64))
+        .expect("[mmu] page table outside the linear map")
+        .0
 }
 
 /// Extract the page table index at a given level

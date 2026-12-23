@@ -14,7 +14,7 @@ use crate::arch::gic::Gic;
 use crate::memory::cache;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::devmap::{mmio, GENET_PHYS};
-use crate::memory::{phys_to_virt, virt_to_phys, VirtAddr};
+use crate::memory::{phys_to_virt, virt_to_phys, PhysAddr, VirtAddr};
 use crate::println;
 
 /// System Parameter Configuration
@@ -202,6 +202,11 @@ const VLAN_TAG_BASE: u64 = 0x0844;
 
 /// Statistics register base
 const STATS_BASE: u64 = 0x0C00;
+
+/// Address the DMA engine uses for a ring or packet buffer.
+fn dma_phys(va: VirtAddr) -> Result<PhysAddr, &'static str> {
+    virt_to_phys(va).ok_or("GENET buffer is outside the linear map")
+}
 
 /// DMA descriptor format (4 × u32 = 16 bytes)
 #[repr(C)]
@@ -434,10 +439,10 @@ impl Genet {
         self.alloc_dma_rings()?;
 
         // 5. Configure TX DMA ring
-        self.setup_tx_ring();
+        self.setup_tx_ring()?;
 
         // 6. Configure RX DMA ring and post buffers
-        self.setup_rx_ring();
+        self.setup_rx_ring()?;
 
         // 7. Enable interrupts
         self.reg32_write(INTRL0_DEV_MASK, 0); // Unmask all
@@ -531,8 +536,8 @@ impl Genet {
     }
 
     /// Configure the TX DMA ring
-    unsafe fn setup_tx_ring(&mut self) {
-        let tx_desc_phys = virt_to_phys(self.tx_descs);
+    unsafe fn setup_tx_ring(&mut self) -> Result<(), &'static str> {
+        let tx_desc_phys = dma_phys(self.tx_descs)?;
 
         // Write descriptor base address
         self.reg32_write(TX_RING_DESC_BASE_LO, tx_desc_phys.0 as u32);
@@ -548,7 +553,7 @@ impl Genet {
         // Fill in buffer addresses for each TX descriptor
         let desc_ptr = self.tx_descs.0 as *mut DmaDesc;
         for i in 0..NUM_TX_DESC {
-            let buf_phys = virt_to_phys(self.tx_bufs[i]);
+            let buf_phys = dma_phys(self.tx_bufs[i])?;
             (*desc_ptr.add(i)).addr_lo = buf_phys.0 as u32;
             (*desc_ptr.add(i)).addr_hi = (buf_phys.0 >> 32) as u32;
         }
@@ -556,13 +561,14 @@ impl Genet {
             self.tx_descs.0 as usize,
             NUM_TX_DESC * core::mem::size_of::<DmaDesc>(),
         );
+        Ok(())
     }
 
     /// Configure the RX DMA rings and post receive buffers (multi-queue for RSS)
-    unsafe fn setup_rx_ring(&mut self) {
+    unsafe fn setup_rx_ring(&mut self) -> Result<(), &'static str> {
         // Configure each RX queue
         for q in 0..NUM_RX_QUEUES {
-            let rx_desc_phys = virt_to_phys(self.rx_descs[q]);
+            let rx_desc_phys = dma_phys(self.rx_descs[q])?;
 
             // Write descriptor base address for this queue
             match q {
@@ -604,7 +610,7 @@ impl Genet {
             // Fill in buffer addresses for each RX descriptor in this queue
             let desc_ptr = self.rx_descs[q].0 as *mut DmaDesc;
             for i in 0..NUM_RX_DESC {
-                let buf_phys = virt_to_phys(self.rx_bufs[q][i]);
+                let buf_phys = dma_phys(self.rx_bufs[q][i])?;
                 (*desc_ptr.add(i)).addr_lo = buf_phys.0 as u32;
                 (*desc_ptr.add(i)).addr_hi = (buf_phys.0 >> 32) as u32;
                 (*desc_ptr.add(i)).ctrl = MAX_FRAME_SIZE as u32; // Buffer length
@@ -626,6 +632,7 @@ impl Genet {
                 _ => {}
             }
         }
+        Ok(())
     }
 
     /// Transmit a packet

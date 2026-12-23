@@ -357,7 +357,11 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // 6. Memory Management (Phase 2) — enable MMU
     let kernel_phys_start = 0x80000u64; // kernel8.img load address
-    let kernel_end = unsafe { &__kernel_end as *const u64 as u64 };
+    let kernel_end_virt =
+        crate::memory::VirtAddr::new(unsafe { &__kernel_end as *const u64 as u64 });
+    let kernel_end = crate::memory::virt_to_phys(kernel_end_virt)
+        .expect("[boot] kernel image outside the linear map")
+        .0;
     let kernel_size = kernel_end - kernel_phys_start;
     // RAM size detection: DTB first, then feature-based defaults
     // Pi 5 16GB variant reports full memory via DTB /memory/reg
