@@ -1227,6 +1227,7 @@ fn read_uart_to_user(buf_ptr: u64, len: usize) -> u64 {
     let mut line = alloc::vec::Vec::new();
     while line.len() < len {
         match crate::drivers::uart::Uart10::read_byte_nb() {
+            Some(byte) if crate::drivers::serial_input::is_crlf_tail(byte) => {}
             Some(byte) => {
                 line.push(byte);
                 if byte == b'\r' || byte == b'\n' {

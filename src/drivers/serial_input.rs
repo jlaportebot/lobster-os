@@ -6,26 +6,19 @@
 //! - Non-blocking read interface for the shell
 //! - Line editing: backspace, echo, line buffering
 
-use crate::cmdline::{LineError, SerialLine, MAX_CMD_LEN};
+use crate::cmdline::{LineError, LineQueue, SerialLine};
 use crate::drivers::uart::Uart10;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// UART10 GIC SPI number
 pub const UART10_SPI: u32 = 121;
 
-/// Ring buffer size (must be power of 2)
-const RX_BUF_SIZE: usize = 512;
+/// Completed lines waiting for the shell.
+static mut LINES: LineQueue = LineQueue::new();
 
-/// RX ring buffer — stores raw bytes from UART
-static mut RX_RING: [u8; RX_BUF_SIZE] = [0; RX_BUF_SIZE];
-static mut RX_HEAD: usize = 0; // Where to write next (ISR side)
-static mut RX_TAIL: usize = 0; // Where to read next (consumer side)
-
-/// Line buffer — completed lines ready for shell
-static mut LINE_BUF: [u8; MAX_CMD_LEN] = [0; MAX_CMD_LEN];
-static mut LINE_LEN: usize = 0;
-
-/// Number of complete lines available
-static mut LINE_COUNT: usize = 0;
+/// Whether the last byte was a carriage return, so that the line feed of a
+/// CR LF pair is not taken as a second, empty line.
+static AFTER_CR: AtomicBool = AtomicBool::new(false);
 
 /// Current input line being assembled
 static mut INPUT: SerialLine = SerialLine::new();
@@ -37,10 +30,7 @@ static mut ECHO_ENABLED: bool = true;
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn init() {
     // Clear ring buffer state
-    RX_HEAD = 0;
-    RX_TAIL = 0;
-    LINE_COUNT = 0;
-    LINE_LEN = 0;
+    *lines() = LineQueue::new();
     input().clear();
     ECHO_ENABLED = true;
 
@@ -100,31 +90,44 @@ pub unsafe fn handle_irq() {
         return;
     }
 
-    // Drain all available bytes from RX FIFO
-    while (core::ptr::read_volatile(UART_FR as *const u32) & (1 << 4)) == 0 {
-        let byte = core::ptr::read_volatile(UART_DR as *const u32) as u8;
-
-        // A dropped byte would shorten a command, so a full ring is emptied
-        // into the line editor first.
-        if (RX_HEAD + 1) & (RX_BUF_SIZE - 1) == RX_TAIL {
-            process_rx_bytes();
-        }
-        let next_head = (RX_HEAD + 1) & (RX_BUF_SIZE - 1);
-        RX_RING[RX_HEAD] = byte;
-        RX_HEAD = next_head;
-    }
-
     // Clear UART interrupts
     core::ptr::write_volatile(UART_ICR as *mut u32, (1 << 4) | (1 << 6));
 
-    // Move IRQ-captured bytes through the line editor so the shell sees
-    // them. Without this, bytes received while user code runs at EL0
-    // (IRQs unmasked) sat in the ring forever and commands went missing.
-    process_rx_bytes();
+    // Take bytes while lines have somewhere to go; the rest stay in the FIFO
+    // for the main loop's poll.
+    take_input_while_room(|| {
+        let empty = (core::ptr::read_volatile(UART_FR as *const u32) & (1 << 4)) != 0;
+        (!empty).then(|| core::ptr::read_volatile(UART_DR as *const u32) as u8)
+    });
 }
 
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn handle_irq() {}
+
+/// Feed console bytes to the line editor until a line is complete. The rest
+/// stay unread until that line has run.
+#[cfg(target_arch = "aarch64")]
+pub fn take_input(next: impl FnMut() -> Option<u8>) {
+    feed_until(next, has_line);
+}
+
+/// Feed console bytes while a completed line still has somewhere to go.
+#[cfg(target_arch = "aarch64")]
+fn take_input_while_room(next: impl FnMut() -> Option<u8>) {
+    // SAFETY: reading the queue's fill level from the only producer.
+    feed_until(next, || unsafe { lines().is_full() });
+}
+
+#[cfg(target_arch = "aarch64")]
+fn feed_until(mut next: impl FnMut() -> Option<u8>, stop: impl Fn() -> bool) {
+    while !stop() {
+        let Some(byte) = next() else {
+            break;
+        };
+        // SAFETY: each caller is the only user of the line editor at the time.
+        unsafe { feed_byte(byte) };
+    }
+}
 
 /// Process a single byte directly (no ring buffer). Used for cooperative polling.
 #[cfg(target_arch = "aarch64")]
@@ -135,14 +138,18 @@ pub unsafe fn feed_byte(byte: u8) {
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn feed_byte(_byte: u8) {}
 
-/// Process bytes from the ring buffer into line buffer
-unsafe fn process_rx_bytes() {
-    while RX_TAIL != RX_HEAD {
-        let byte = RX_RING[RX_TAIL];
-        RX_TAIL = (RX_TAIL + 1) & (RX_BUF_SIZE - 1);
+/// The queue of completed lines.
+///
+/// # Safety
+/// As for [`input`]; [`read_line`] also masks IRQs around its use.
+unsafe fn lines() -> &'static mut LineQueue {
+    // SAFETY: exclusive by this function's contract.
+    unsafe { &mut *core::ptr::addr_of_mut!(LINES) }
+}
 
-        process_byte(byte);
-    }
+/// Whether `byte` is the line feed of a CR LF pair, to be ignored.
+pub fn is_crlf_tail(byte: u8) -> bool {
+    AFTER_CR.swap(byte == b'\r', Ordering::Relaxed) && byte == b'\n'
 }
 
 /// The line being typed on the console.
@@ -185,11 +192,10 @@ unsafe fn submit_line() {
         }
     };
     // An empty line is still a line: the shell must reprint its prompt so the
-    // user (and the test harness) sees that the command finished.
-    if LINE_COUNT == 0 {
-        LINE_BUF[..line.len()].copy_from_slice(line);
-        LINE_LEN = line.len();
-        LINE_COUNT = 1;
+    // user (and the test harness) sees that the command finished. Every
+    // feeder stops before the queue fills, so the push cannot fail.
+    if !lines().push(line) {
+        Uart10::puts("input queue full; line not run\r\n");
     }
 }
 
@@ -200,6 +206,9 @@ fn refuse(err: LineError) {
 
 /// Process a single byte through the line editor
 unsafe fn process_byte(byte: u8) {
+    if is_crlf_tail(byte) {
+        return;
+    }
     match byte {
         // Backspace / Delete
         0x7F | 0x08 => {
@@ -230,51 +239,17 @@ unsafe fn process_byte(byte: u8) {
 
 /// Check if a complete line is available (non-blocking)
 pub fn has_line() -> bool {
-    unsafe { LINE_COUNT > 0 }
+    // SAFETY: reads the fill level only.
+    unsafe { !lines().is_empty() }
 }
 
-/// Read a complete line into the provided buffer.
-/// Returns the number of bytes copied, or 0 if no line available.
-/// This is non-blocking.
+/// Copy the oldest completed line into `buf`; 0 if there is none.
 pub fn read_line(buf: &mut [u8]) -> usize {
-    unsafe {
-        if LINE_COUNT == 0 {
-            return 0;
-        }
-
-        let len = LINE_LEN.min(buf.len());
-        buf[..len].copy_from_slice(&LINE_BUF[..len]);
-
-        // Reset line buffer
-        LINE_LEN = 0;
-        LINE_COUNT = 0;
-
-        len
-    }
-}
-
-/// Poll for a single byte (non-blocking, no line editing).
-/// Returns Some(byte) if available, None otherwise.
-pub fn poll_byte() -> Option<u8> {
-    unsafe {
-        if RX_HEAD != RX_TAIL {
-            let byte = RX_RING[RX_TAIL];
-            RX_TAIL = (RX_TAIL + 1) & (RX_BUF_SIZE - 1);
-            Some(byte)
-        } else {
-            None
-        }
-    }
-}
-
-/// Blocking read of a single byte (spins until available)
-pub fn read_byte() -> u8 {
-    loop {
-        if let Some(b) = poll_byte() {
-            return b;
-        }
-        crate::arch::cpu::wfe();
-    }
+    let daif = crate::arch::cpu::irq_save();
+    // SAFETY: IRQs are masked, so the UART handler cannot run meanwhile.
+    let len = unsafe { lines().pop(buf) };
+    crate::arch::cpu::irq_restore(daif);
+    len.unwrap_or(0)
 }
 
 /// Blocking read of a full line (waits for Enter key).
@@ -285,10 +260,12 @@ pub fn read_line_blocking(buf: &mut [u8]) -> usize {
     let mut excess = 0;
     loop {
         // Poll UART directly (same path as shell::poll uses)
-        // This is necessary because poll() consumes bytes via feed_byte()
-        // which fills LINE_BUF, not RX_RING.
+        // The line editor is bypassed: this line answers a prompt.
         if crate::drivers::uart::Uart10::has_data() {
             while let Some(b) = crate::drivers::uart::Uart10::read_byte_nb() {
+                if is_crlf_tail(b) {
+                    continue;
+                }
                 match b {
                     b'\r' | b'\n' => {
                         Uart10::puts("\r\n");
@@ -343,18 +320,6 @@ pub fn echo_enabled() -> bool {
     unsafe { ECHO_ENABLED }
 }
 
-/// Get the number of bytes in the RX ring buffer
-pub fn rx_available() -> usize {
-    unsafe {
-        if RX_HEAD >= RX_TAIL {
-            RX_HEAD - RX_TAIL
-        } else {
-            RX_BUF_SIZE - RX_TAIL + RX_HEAD
-        }
-    }
-}
-
-// x86_64 stub implementations
 #[cfg(target_arch = "x86_64")]
 mod x86_64_stubs {
     use super::*;
@@ -365,15 +330,9 @@ mod x86_64_stubs {
         false
     }
 
+    pub fn take_input(_next: impl FnMut() -> Option<u8>) {}
+
     pub fn read_line(_buf: &mut [u8]) -> usize {
-        0
-    }
-
-    pub fn poll_byte() -> Option<u8> {
-        None
-    }
-
-    pub fn read_byte() -> u8 {
         0
     }
 
@@ -386,11 +345,46 @@ mod x86_64_stubs {
     pub fn echo_enabled() -> bool {
         false
     }
-
-    pub fn rx_available() -> usize {
-        0
-    }
 }
 
 #[cfg(target_arch = "x86_64")]
 pub use x86_64_stubs::*;
+
+#[cfg(all(test, feature = "std", target_arch = "aarch64"))]
+mod tests {
+    use super::*;
+    use crate::cmdline::MAX_CMD_LEN;
+    use alloc::string::String;
+    use alloc::vec::Vec;
+
+    /// Every line the shell gets from `wire`, taking input with `take`.
+    fn run_all(wire: &[u8], take: impl Fn(&mut dyn FnMut() -> Option<u8>)) -> Vec<String> {
+        let _guard = crate::test_support::serial_guard();
+        set_echo(false);
+        let mut wire = wire.iter().copied();
+        let mut ran = Vec::new();
+        let mut buf = [0; MAX_CMD_LEN];
+        loop {
+            take(&mut || wire.next());
+            if !has_line() {
+                break;
+            }
+            let len = read_line(&mut buf);
+            ran.push(String::from_utf8_lossy(&buf[..len]).into_owned());
+        }
+        set_echo(true);
+        ran
+    }
+
+    #[test]
+    fn lines_arriving_together_all_run_in_order() {
+        let ran = run_all(b"\nuptime\nfree\r\nps\n", |next| take_input(next));
+        assert_eq!(ran, ["", "uptime", "free", "ps"]);
+    }
+
+    #[test]
+    fn the_interrupt_path_queues_lines_and_drops_none() {
+        let ran = run_all(b"a\nb\nc\nd\ne\nf\ng\n", |next| take_input_while_room(next));
+        assert_eq!(ran, ["a", "b", "c", "d", "e", "f", "g"]);
+    }
+}

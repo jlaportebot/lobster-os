@@ -359,13 +359,8 @@ pub fn poll() -> bool {
     foreground::poll();
     // On QEMU, the UART RX interrupt (SPI 121) doesn't fire reliably.
     // Poll the UART directly for input bytes instead.
-    let byte_avail = crate::drivers::uart::Uart10::has_data();
-
-    if byte_avail {
-        while let Some(b) = crate::drivers::uart::Uart10::read_byte_nb() {
-            unsafe { crate::drivers::serial_input::feed_byte(b) };
-        }
-    }
+    // One line at a time: what follows it stays in the FIFO until the next call.
+    serial_input::take_input(crate::drivers::uart::Uart10::read_byte_nb);
 
     let mut line_buf = [0u8; MAX_CMD_LEN];
     // has_line() distinguishes "no complete line yet" from "an empty line
