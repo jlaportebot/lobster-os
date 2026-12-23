@@ -70,12 +70,19 @@ pub fn enabled() -> bool {
     stat("").is_none() || list_dir("", |_| {}).is_err()
 }
 
-fn set_path(path: &str) {
+/// Hand `path` to the device; false if it does not fit, because a shortened
+/// path would name another file.
+#[must_use]
+fn set_path(path: &str) -> bool {
     let bytes = path.as_bytes();
-    let n = bytes.len().min(NAME_SIZE - 1);
+    if bytes.len() >= NAME_SIZE {
+        return false;
+    }
     let mut namebuf = [0u8; NAME_SIZE];
-    namebuf[..n].copy_from_slice(&bytes[..n]);
+    namebuf[..bytes.len()].copy_from_slice(bytes);
+    // SAFETY: `namebuf` is exactly the device's name window.
     unsafe { mmio_write_bytes(REG_NAMEBUF, &namebuf) };
+    true
 }
 
 /// File size in bytes, or None if missing.
@@ -83,7 +90,9 @@ pub fn stat(path: &str) -> Option<u64> {
     if !detect() {
         return None;
     }
-    set_path(path);
+    if !set_path(path) {
+        return None;
+    }
     unsafe {
         mmio_write32(REG_OP, OP_STAT);
         if mmio_read32(REG_STATUS) == STATUS_DONE {
@@ -101,7 +110,9 @@ pub fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
     let mut offset: u64 = 0;
     let mut window = [0u8; DATA_SIZE];
     loop {
-        set_path(path);
+        if !set_path(path) {
+            return None;
+        }
         unsafe {
             mmio_write32(REG_OFFSET, offset as u32);
             mmio_write32(REG_COUNT, DATA_SIZE as u32);
@@ -133,7 +144,9 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<usize, &'static str> {
     if !detect() {
         return Err("share device absent");
     }
-    set_path(path);
+    if !set_path(path) {
+        return Err("path too long");
+    }
     unsafe {
         mmio_write32(REG_OP, OP_CREATE);
         if mmio_read32(REG_STATUS) == STATUS_ERROR {
@@ -143,7 +156,9 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<usize, &'static str> {
     let mut offset: usize = 0;
     while offset < data.len() {
         let chunk = (data.len() - offset).min(DATA_SIZE);
-        set_path(path);
+        if !set_path(path) {
+            return Err("path too long");
+        }
         unsafe {
             mmio_write_bytes(REG_DATA, &data[offset..offset + chunk]);
             mmio_write32(REG_OFFSET, offset as u32);
@@ -165,12 +180,16 @@ pub fn list_dir<F: FnMut(&str)>(path: &str, mut f: F) -> Result<(), &'static str
         return Err("share device absent");
     }
     // Reset any prior iteration, then list.
-    set_path(path);
+    if !set_path(path) {
+        return Err("path too long");
+    }
     unsafe {
         mmio_write32(REG_OFFSET, 0);
     }
     loop {
-        set_path(path);
+        if !set_path(path) {
+            return Err("path too long");
+        }
         unsafe {
             mmio_write32(REG_OP, OP_LIST);
             let status = mmio_read32(REG_STATUS);
@@ -192,5 +211,71 @@ pub fn list_dir<F: FnMut(&str)>(path: &str, mut f: F) -> Result<(), &'static str
                 f(name);
             }
         }
+    }
+}
+
+/// Why [`stat_checked`] has no size to give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatError {
+    /// Nothing exists at the path.
+    NotFound,
+    /// Something may exist there, but it cannot be inspected.
+    Failed,
+}
+
+/// [`stat`] that tells a missing file from one it cannot inspect. The device
+/// reports every failure alike, so absence is proven from folder listings.
+///
+/// # Errors
+/// See [`StatError`].
+pub fn stat_checked(path: &str) -> Result<u64, StatError> {
+    match stat(path) {
+        Some(size) => Ok(size),
+        None if detect() && path.len() < NAME_SIZE && is_absent(path, &holds) => {
+            Err(StatError::NotFound)
+        }
+        None => Err(StatError::Failed),
+    }
+}
+
+/// Whether the folder `dir` lists `name`; `None` if it cannot be listed.
+fn holds(dir: &str, name: &str) -> Option<bool> {
+    let mut found = false;
+    list_dir(dir, |entry| found |= entry == name).ok()?;
+    Some(found)
+}
+
+/// Whether `path` is certainly absent, judged by the listings `holds` gives
+/// of the folders above it.
+fn is_absent(path: &str, holds: &impl Fn(&str, &str) -> Option<bool>) -> bool {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    match holds(dir, name) {
+        Some(found) => !found,
+        None => !dir.is_empty() && is_absent(dir, holds),
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    /// A share holding `dir/file` and `locked/`, which cannot be listed.
+    fn holds(dir: &str, name: &str) -> Option<bool> {
+        match dir {
+            "" => Some(["dir", "locked", "file"].contains(&name)),
+            "dir" => Some(name == "file"),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn only_a_name_missing_from_a_listing_is_absent() {
+        for path in ["new", "dir/new", "gone/new", "gone/deeper/new"] {
+            assert!(is_absent(path, &holds), "{path}");
+        }
+        for path in ["file", "dir/file", "locked/x", "locked/a/x", "file/x"] {
+            assert!(!is_absent(path, &holds), "{path}");
+        }
+        assert!(!is_absent("new", &|_, _| None), "nothing can be listed");
     }
 }

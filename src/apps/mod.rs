@@ -13,6 +13,7 @@ pub mod load;
 pub mod network_manager;
 pub mod notes;
 pub mod process_manager;
+pub mod save;
 pub mod settings;
 pub mod setup_wizard;
 pub mod sysmon;

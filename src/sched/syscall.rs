@@ -52,6 +52,18 @@ use crate::sched::uaccess::{
 };
 use crate::sched::{self, TrapFrame};
 
+/// `-ENAMETOOLONG`: the path cannot be kept whole.
+const ENAMETOOLONG: u64 = -36i64 as u64;
+
+/// Make the resolved directory `path` the working directory.
+fn change_cwd(path: &str) -> u64 {
+    if crate::shell::set_cwd(path) {
+        0
+    } else {
+        ENAMETOOLONG
+    }
+}
+
 /// Syscall numbers
 pub const SYS_EXIT: u64 = 0;
 pub const SYS_WRITE: u64 = 1;
@@ -561,10 +573,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
             };
             let path_str = path_string.as_str();
             match crate::fs::vfs::resolve_path(path_str) {
-                Ok(_) => {
-                    crate::shell::set_cwd(path_str);
-                    0
-                }
+                Ok(_) => change_cwd(path_str),
                 Err(_) => u64::MAX,
             }
         }
@@ -1222,6 +1231,7 @@ fn read_uart_to_user(buf_ptr: u64, len: usize) -> u64 {
     let mut line = alloc::vec::Vec::new();
     while line.len() < len {
         match crate::drivers::uart::Uart10::read_byte_nb() {
+            Some(byte) if crate::drivers::serial_input::is_crlf_tail(byte) => {}
             Some(byte) => {
                 line.push(byte);
                 if byte == b'\r' || byte == b'\n' {
