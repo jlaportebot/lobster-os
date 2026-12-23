@@ -116,6 +116,18 @@ fn rewrite_cases() -> Vec<Case> {
             false,
         ),
         case("truncate", |v| v.truncate_file("/save.txt", 100), false),
+        case("truncate to zero", |v| v.truncate_file("/save.txt", 0), false),
+        case("extend", |v| v.truncate_file("/save.txt", 3000), false),
+        case(
+            "append within the last cluster",
+            |v| v.append_file("/d/keep.bin", &content(b'A', 30)),
+            false,
+        ),
+        case(
+            "append past the last cluster",
+            |v| v.append_file("/d/keep.bin", &content(b'A', 900)),
+            false,
+        ),
         case(
             "case-only rename",
             |v| v.rename("/save.txt", "/SAVE.txt"),
@@ -236,9 +248,19 @@ fn check_fsck(image: &[u8], case: &Case, what: &str, seen: &mut Seen) {
     let (_, report) = fsck(image, "cut");
     let shared = case.may_duplicate && report.contains("share clusters.");
     let orphan = |l: &str| case.may_orphan && ORPHAN.iter().any(|p| l.contains(p));
+    // A cut append or truncate leaves the size with a longer chain.
+    let longer = ["append", "truncate", "extend"]
+        .iter()
+        .any(|p| case.name.starts_with(p));
+    let overlong = |l: &str| {
+        longer
+            && (l.starts_with('/')
+                || l.contains("ile size is ")
+                || l.contains("Truncating file to"))
+    };
     let bad: Vec<&str> = report
         .lines()
-        .filter(|l| !line_allowed(l, shared) && !orphan(l))
+        .filter(|l| !line_allowed(l, shared) && !orphan(l) && !overlong(l))
         // The two paths of a shared chain are printed on their own lines.
         .filter(|l| !(shared && l.starts_with('/')))
         .collect();
@@ -452,5 +474,32 @@ fn a_failed_read_stages_nothing() {
             run.name
         );
         (run.run)(&mut vol).unwrap_or_else(|e| panic!("{} after the error: {e:?}", run.name));
+    }
+}
+
+/// The append must not overwrite bytes the file on disk still shows.
+#[test]
+fn an_append_after_an_unflushed_truncate_survives_a_cut() {
+    let base = base_image(&cases()[0]);
+    let old = content(b'O', 2048);
+    let short = old[..100].to_vec();
+    let mut new = short.clone();
+    new.extend(content(b'A', 900));
+    for cut in 0.. {
+        let disk = TestDisk::new(base.clone());
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        vol.truncate_file("/save.txt", 100).unwrap();
+        disk.cut_after.set(cut);
+        let done = vol
+            .append_file("/save.txt", &content(b'A', 900))
+            .and_then(|()| vol.flush());
+        disk.heal();
+        let tree = snapshot(&disk).unwrap();
+        let got = tree["/save.txt"].clone().unwrap();
+        assert!(got == old || got == short || got == new, "cut {cut}: {} bytes", got.len());
+        if done.is_ok() {
+            assert!(got == new);
+            break;
+        }
     }
 }

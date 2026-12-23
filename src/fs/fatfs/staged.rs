@@ -18,6 +18,10 @@ pub(super) enum Step {
 /// The staged change set. Cloning is cheap: buffers are shared.
 #[derive(Clone, Default)]
 pub(super) struct Staged {
+    /// Blocks of existing clusters that get bytes past a file's old end.
+    pub(super) blocks: BTreeMap<u64, Arc<Block>>,
+    /// A truncate is staged.
+    pub(super) shrunk: bool,
     /// Whole content of newly allocated clusters.
     pub(super) data: BTreeMap<u32, Arc<Vec<u8>>>,
     /// FAT entries of newly allocated clusters.
@@ -38,6 +42,7 @@ impl Staged {
     /// True when `flush` has nothing to write.
     pub(super) fn is_empty(&self) -> bool {
         self.data.is_empty()
+            && self.blocks.is_empty()
             && self.fat_alloc.is_empty()
             && self.steps.is_empty()
             && self.fat_free.is_empty()

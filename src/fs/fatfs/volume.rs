@@ -197,10 +197,20 @@ impl<'d> FatVolume<'d> {
             } else {
                 let block = self.geo.cluster_block(cluster);
                 self.disk.read_run(block, &mut buffer)?;
+                self.overlay(block, &mut buffer);
                 out.extend_from_slice(&buffer[..take]);
             }
         }
         Ok(out)
+    }
+
+    /// Put the staged appends over the cluster read from block `first`.
+    fn overlay(&self, first: u64, buffer: &mut [u8]) {
+        let end = first + (buffer.len() / BLOCK) as u64;
+        for (&lba, block) in self.staged.blocks.range(first..end) {
+            let at = (lba - first) as usize * BLOCK;
+            buffer[at..at + BLOCK].copy_from_slice(&block[..]);
+        }
     }
 
     /// A zero-padded cluster holding `bytes`.

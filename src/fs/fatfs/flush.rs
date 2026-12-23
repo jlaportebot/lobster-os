@@ -1,7 +1,7 @@
 //! `flush`: write the staged changes in phases, with a device barrier after
 //! each, so that a cut at any point leaves every file old or new.
 //!
-//! 1. content of new clusters
+//! 1. content of new clusters, and appended bytes past a file's old end
 //! 2. FAT entries of new clusters, in every copy
 //! 3. directory blocks and directory chain links, one barrier each
 //! 4. FAT entries of replaced or deleted chains set free
@@ -51,19 +51,25 @@ impl FatVolume<'_> {
         self.flush_steps()?;
         self.flush_frees()?;
         self.flush_fsinfo()?;
-        self.disk.barrier()
+        self.disk.barrier()?;
+        self.staged.shrunk = false;
+        Ok(())
     }
 
     fn flush_data(&mut self) -> Result<(), FatError> {
-        if self.staged.data.is_empty() {
+        if self.staged.data.is_empty() && self.staged.blocks.is_empty() {
             return Ok(());
         }
         for (&cluster, bytes) in &self.staged.data {
             self.disk
                 .write_run(self.geo.cluster_block(cluster), bytes)?;
         }
+        for (&lba, block) in &self.staged.blocks {
+            self.disk.write(lba, block)?;
+        }
         self.disk.barrier()?;
         self.staged.data.clear();
+        self.staged.blocks.clear();
         Ok(())
     }
 
@@ -89,10 +95,9 @@ impl FatVolume<'_> {
             }
             self.disk.barrier()?;
             self.staged.steps.pop_front();
-            if let Step::Link(prev, _) = &step {
-                self.staged.links.remove(prev);
-            }
         }
+        // Kept until here: a later step may change the same link again.
+        self.staged.links.clear();
         self.staged.dir.clear();
         Ok(())
     }

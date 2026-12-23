@@ -32,7 +32,7 @@ fn set_chain(raw: &mut [u8], cluster: u32, size: u32) {
 
 impl FatVolume<'_> {
     /// Run `op`; on error drop what it staged and the FAT cache.
-    fn atomically<T>(
+    pub(super) fn atomically<T>(
         &mut self,
         op: impl FnOnce(&mut Self) -> Result<T, FatError>,
     ) -> Result<T, FatError> {
@@ -51,36 +51,6 @@ impl FatVolume<'_> {
     /// Create the file at `path`, or replace its content.
     pub fn write_file(&mut self, path: &str, data: &[u8]) -> Result<(), FatError> {
         self.atomically(|v| v.write_inner(path, data))
-    }
-
-    /// Add `data` to the end of an existing file. The file is copied to a new
-    /// chain, so its old content is never touched.
-    pub fn append_file(&mut self, path: &str, data: &[u8]) -> Result<(), FatError> {
-        self.atomically(|v| {
-            let mut content = v.read_file(path)?;
-            let total = content.len().checked_add(data.len());
-            if total.is_none_or(|t| u32::try_from(t).is_err()) {
-                return Err(FatError::FileTooLarge);
-            }
-            content
-                .try_reserve_exact(data.len())
-                .map_err(|_| FatError::OutOfMemory)?;
-            content.extend_from_slice(data);
-            v.write_inner(path, &content)
-        })
-    }
-
-    /// Cut an existing file to `len` bytes, or extend it with zeros.
-    pub fn truncate_file(&mut self, path: &str, len: u32) -> Result<(), FatError> {
-        self.atomically(|v| {
-            let mut content = v.read_file(path)?;
-            let len = len as usize;
-            content
-                .try_reserve_exact(len.saturating_sub(content.len()))
-                .map_err(|_| FatError::OutOfMemory)?;
-            content.resize(len, 0);
-            v.write_inner(path, &content)
-        })
     }
 
     /// Stage `data` as a new chain; returns its first cluster (0 if empty).
@@ -122,7 +92,7 @@ impl FatVolume<'_> {
     }
 
     /// Swap the chain of an existing entry with one block write.
-    fn repoint(&mut self, old: &Found, first: u32, size: u32) -> Result<(), FatError> {
+    pub(super) fn repoint(&mut self, old: &Found, first: u32, size: u32) -> Result<(), FatError> {
         let now = build_short_entry(&old.entry.name, ATTR_ARCHIVE, 0, first, size, &self.now);
         self.patch_slot(old.slot(), |raw| {
             set_chain(raw, first, size);

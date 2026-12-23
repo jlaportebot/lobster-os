@@ -7,6 +7,7 @@
 //! The implementation is written for `#![no_std]` + `alloc` and is fully
 //! host-testable via an in-memory `BlockDevice`.
 
+mod append;
 mod bpb;
 mod chain;
 mod dir;

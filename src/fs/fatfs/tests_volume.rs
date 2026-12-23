@@ -448,3 +448,58 @@ fn fsinfo_without_its_signatures_is_left_alone() {
     vol.flush().unwrap();
     assert_eq!(&disk.image()[512..1024], &before[..]);
 }
+
+/// Writes a flushed append may cost: data, two FAT blocks in two copies, the
+/// link in two copies, the directory and FSInfo blocks.
+const APPEND_WRITES: usize = 12;
+
+#[test]
+fn a_short_append_to_a_large_file_writes_a_few_blocks() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    let mut want: Vec<u8> = (0..10 * 1024 * 1024).map(|i| (i / 511) as u8).collect();
+    vol.write_file("/big", &want).unwrap();
+    vol.flush().unwrap();
+    for len in [1024, 100, 1] {
+        let before = disk.writes.get();
+        vol.append_file("/big", &vec![0xAB; len]).unwrap();
+        vol.flush().unwrap();
+        let writes = disk.writes.get() - before;
+        assert!(writes <= APPEND_WRITES, "append of {len}: {writes} writes");
+        want.resize(want.len() + len, 0xAB);
+    }
+    assert!(vol.read_file("/big") == Ok(want.clone()));
+    let before = disk.writes.get();
+    vol.truncate_file("/big", 4000).unwrap();
+    vol.flush().unwrap();
+    let freed_blocks = 2 * want.len() / 512 / 128;
+    assert!(disk.writes.get() - before <= APPEND_WRITES + freed_blocks);
+    want.truncate(4000);
+    vol.unmount().unwrap();
+    assert!(vol.read_file("/big") == Ok(want));
+    assert_clean(&disk, "append-in-place");
+}
+
+#[test]
+fn unflushed_appends_and_truncates_read_back_and_survive_a_flush() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/f", b"").unwrap();
+    let mut want = Vec::new();
+    for (step, len) in [10usize, 500, 3, 1200, 512, 1].into_iter().enumerate() {
+        vol.append_file("/f", &vec![step as u8 + 1; len]).unwrap();
+        want.resize(want.len() + len, step as u8 + 1);
+        assert_eq!(vol.read_file("/f"), Ok(want.clone()), "append {step}");
+        if step % 2 == 1 {
+            vol.flush().unwrap();
+        }
+    }
+    for len in [2000u32, 3000, 512, 0, 700, 100, 1500] {
+        vol.truncate_file("/f", len).unwrap();
+        want.resize(len as usize, 0);
+        assert_eq!(vol.read_file("/f"), Ok(want.clone()), "truncate to {len}");
+    }
+    vol.unmount().unwrap();
+    assert_eq!(vol.read_file("/f"), Ok(want));
+    assert_clean(&disk, "append-sequence");
+}
