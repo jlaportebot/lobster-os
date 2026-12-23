@@ -13,15 +13,17 @@
 
 pub mod foreground;
 pub mod history;
+mod redirect;
+mod text_cmds;
 
-use crate::cmdline::{expand_vars, parse_pipeline, LineError, Redirect, Stage};
+use crate::cmdline::{expand_vars, parse_pipeline, LineError, Stage};
 use crate::cmdline::{MAX_ARGS, MAX_CMD_LEN};
 use crate::drivers::serial_input;
 use crate::drivers::serial_input::read_line_blocking;
 use crate::drivers::uart::Uart10;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use core::cell::RefCell;
+use redirect::ShellOut;
 
 /// Set by the line parser when a command ends with `&` (background).
 /// The command handler consumes it (run spawns sliced; others ignore).
@@ -484,9 +486,16 @@ fn var_value(name: &str) -> Option<String> {
     }
 }
 
-/// Run the commands of a pipeline in order. Each one's output is collected
-/// and handed to the next; only `tee` reads it so far.
+/// Run the commands of a pipeline in order. Each one's output is collected and
+/// handed to the next; only `tee` reads it so far. A failure ends the line, so
+/// that nothing is written from the output of a failed command.
 fn run_stages(stages: &[Stage<'_>]) {
+    if let Some(why) = redirect::refusal(stages) {
+        Uart10::puts(&alloc::format!("{why}; nothing was run\r\n"));
+        set_last_exit_code(1);
+        refuse_line();
+        return;
+    }
     let mut piped: Option<Vec<u8>> = None;
     for (index, stage) in stages.iter().enumerate() {
         if stage.argc == 0 {
@@ -495,92 +504,26 @@ fn run_stages(stages: &[Stage<'_>]) {
         let pipes_on = index + 1 != stages.len();
         let (code, output) = run_builtin(stage, piped.as_deref(), pipes_on);
         set_last_exit_code(code);
-        piped = output;
+        if code != 0 && pipes_on {
+            break;
+        }
+        piped = pipes_on.then_some(output);
     }
 }
 
-/// Output sink for builtin commands: honors `> file`, `>> file` and pipe
-/// stages; falls back to the serial console. Builtins print through this
-/// instead of touching Uart10 directly.
-enum ShellOut {
-    /// Write to serial console (no redirect/pipe)
-    Console,
-    /// Redirect to a file (fd, append flag already handled at open)
-    File(usize),
-    /// Collected for the next command of a pipeline
-    Pipe(RefCell<Vec<u8>>),
-}
-
-impl ShellOut {
-    /// Create the sink for the current pipeline stage.
-    fn open(redir: &Redirect<'_>, pipes_on: bool) -> ShellOut {
-        match redir {
-            Redirect::Write(path) | Redirect::Append(path) => {
-                use crate::fs::vfs;
-                let flags = if matches!(redir, Redirect::Append(_)) {
-                    vfs::O_WRONLY | vfs::O_CREAT | vfs::O_APPEND
-                } else {
-                    vfs::O_WRONLY | vfs::O_CREAT | vfs::O_TRUNC
-                };
-                match vfs::open(path, flags) {
-                    Ok(fd) => ShellOut::File(fd as usize),
-                    Err(_) => ShellOut::Console,
-                }
-            }
-            Redirect::None if pipes_on => ShellOut::Pipe(RefCell::new(Vec::new())),
-            Redirect::None => ShellOut::Console,
-            // stdin redirection doesn't affect the output sink
-            Redirect::Read(_) => ShellOut::Console,
-        }
-    }
-
-    fn puts(&self, s: &str) {
-        self.write_bytes(s.as_bytes());
-    }
-
-    fn write_bytes(&self, b: &[u8]) {
-        match self {
-            ShellOut::Console => {
-                // Use terminal mirroring so output appears in the GUI Terminal window
-                crate::console::with_terminal_mirror(|| {
-                    Uart10::puts_bytes(b);
-                });
-            }
-            ShellOut::File(fd) => {
-                let _ = crate::fs::vfs::write(*fd, b);
-            }
-            ShellOut::Pipe(data) => data.borrow_mut().extend_from_slice(b),
-        }
-    }
-
-    fn close(&self) {
-        if let ShellOut::File(fd) = self {
-            let _ = crate::fs::vfs::close(*fd);
-        }
-    }
-}
-
-/// Run one command of a line, returning its exit code (0 = success) and, when
-/// `pipes_on`, the output for the next command.
-fn run_builtin(stage: &Stage<'_>, piped: Option<&[u8]>, pipes_on: bool) -> (i32, Option<Vec<u8>>) {
-    // Sink honoring > file / >> file / pipe stages for output-producing builtins.
-    let out = ShellOut::open(&stage.stdout, pipes_on);
+/// Run one command of a line, returning its exit code (0 = success) and the
+/// output for the next command.
+fn run_builtin(stage: &Stage<'_>, piped: Option<&[u8]>, pipes_on: bool) -> (i32, Vec<u8>) {
     let (args, argc) = (stage.args, stage.argc);
-    let code = if refused_in_terminal(&args[..argc], piped.is_some()) {
-        1
-    } else {
-        match piped {
-            Some(data) if args[0] == "tee" => tee_piped(args, argc, data, &out),
-            _ => run_builtin_out(args[0], args, argc, &out),
-        }
+    if refused_in_terminal(&args[..argc], piped.is_some()) {
+        return (1, Vec::new());
+    }
+    let out = ShellOut::new(&stage.stdout, pipes_on);
+    let code = match piped {
+        Some(data) if args[0] == "tee" => tee_piped(args, argc, data, &out),
+        _ => run_builtin_out(args[0], args, argc, &out),
     };
-    out.close();
-    let output = match out {
-        ShellOut::Pipe(data) => Some(data.into_inner()),
-        // Redirected away: the next command gets an empty input.
-        _ => pipes_on.then(Vec::new),
-    };
-    (code, output)
+    out.finish(&stage.stdout, code)
 }
 
 /// `clock [tab <name>|start|stop|reset|timer <secs>|status]`: drive the Clock app from serial.
@@ -1427,11 +1370,11 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         // Environment variable commands
         "set" | "export" => cmd_env_set(args, argc),
         "unset" => cmd_env_unset(args, argc),
-        "env" | "printenv" => cmd_env_list(),
+        "env" | "printenv" => cmd_env_list(out),
         "history" | "hist" => cmd_history(out),
         // File system commands
-        "cat" => cmd_cat(args, argc),
-        "ls" => cmd_ls(args, argc),
+        "cat" => text_cmds::cat(args, argc, out),
+        "ls" => text_cmds::ls(args, argc, out),
         "cd" => cmd_cd(args, argc),
         "home" => cmd_home(),
         "pwd" => cmd_pwd(),
@@ -1443,16 +1386,16 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         // Additional file commands
         "touch" => cmd_touch(args, argc),
         "cp" => cmd_cp(args, argc),
-        "head" => cmd_head(args, argc),
-        "tail" => cmd_tail(args, argc),
-        "wc" => cmd_wc(args, argc),
+        "head" => text_cmds::head(args, argc, out),
+        "tail" => text_cmds::tail(args, argc, out),
+        "wc" => text_cmds::wc(args, argc, out),
         "du" => cmd_du(args, argc),
-        "df" => cmd_df(),
+        "df" => text_cmds::df(out),
         "free" => cmd_free(out),
         "which" => cmd_which(args, argc),
-        "uname" => cmd_uname(),
-        "date" => cmd_date(),
-        "find" => cmd_find(args, argc),
+        "uname" => text_cmds::uname(out),
+        "date" => text_cmds::date(out),
+        "find" => text_cmds::find(args, argc, out),
         // Network commands
         "curl" => cmd_curl(args, argc),
         "wget" => cmd_wget(args, argc),
@@ -1475,11 +1418,11 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         // Text editor
         "vi" | "ed" | "nano" | "code" => cmd_editor(args, argc),
         // Text processing
-        "grep" => cmd_grep(args, argc),
-        "sort" => cmd_sort(args, argc),
-        "cut" => cmd_cut(args, argc),
+        "grep" => text_cmds::grep(args, argc, out),
+        "sort" => text_cmds::sort(args, argc, out),
+        "cut" => text_cmds::cut(args, argc, out),
         "tr" => cmd_tr(args, argc),
-        "uniq" => cmd_uniq(args, argc),
+        "uniq" => text_cmds::uniq(args, argc, out),
         "seq" => cmd_seq(args, argc),
         "yes" => cmd_yes(args, argc),
         "tee" => cmd_tee(args, argc, out),
@@ -1887,20 +1830,6 @@ fn cmd_halt(out: &ShellOut) {
     out.puts("System halting...\r\n");
     #[cfg(target_arch = "aarch64")]
     crate::drivers::power::shutdown();
-}
-
-/// `date` output: local wall time when a platform clock exists.
-fn print_wall_time(now: crate::clock::DateTime) {
-    crate::println!(
-        "{} {} {:2} {:02}:{:02}:{:02} {}",
-        now.weekday_name(),
-        now.month_name(),
-        now.day,
-        now.hour,
-        now.minute,
-        now.second,
-        now.year
-    );
 }
 
 fn cmd_panic(out: &ShellOut) {
@@ -3884,12 +3813,16 @@ fn cmd_dialog(args: &[&str], argc: usize) {
     }
 }
 
-fn cmd_env_list() -> i32 {
+fn cmd_env_list(out: &ShellOut) -> i32 {
     unsafe {
         for i in 0..ENV_COUNT {
             let e = &ENV_TABLE[i];
             let export_mark = if e.exported { " (exported)" } else { "" };
-            crate::println!("{}={}{}", e.name_str(), e.value_str(), export_mark);
+            out.puts(&alloc::format!(
+                "{}={}{export_mark}\n",
+                e.name_str(),
+                e.value_str()
+            ));
         }
     }
     0
@@ -3982,116 +3915,6 @@ fn normalize_path(path: &str) -> alloc::string::String {
         result.push_str(part);
     }
     result
-}
-
-fn cmd_cat(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: cat <path>\r\n");
-        return 1;
-    }
-    let full_path = resolve_path(args[1]);
-    match crate::fs::vfs::read_file(&full_path) {
-        Ok(data) => {
-            for &b in &data {
-                Uart10::putc(b);
-            }
-            if !data.is_empty() && data[data.len() - 1] != b'\n' {
-                Uart10::puts("\r\n");
-            }
-            0
-        }
-        Err(e) => {
-            crate::println!("cat: {}: error {}", full_path, e);
-            1
-        }
-    }
-}
-
-fn cmd_ls(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    let mut long_format = false;
-    let mut show_all = false;
-    let mut path_args: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
-
-    let mut i = 1;
-    while i < argc {
-        if args[i].starts_with('-') && args[i].len() > 1 {
-            for c in args[i][1..].chars() {
-                match c {
-                    'l' => long_format = true,
-                    'a' => show_all = true,
-                    _ => {}
-                }
-            }
-        } else {
-            path_args.push(args[i]);
-        }
-        i += 1;
-    }
-
-    let paths: alloc::vec::Vec<alloc::string::String> = if path_args.is_empty() {
-        alloc::vec![alloc::string::String::from(cwd())]
-    } else {
-        path_args.iter().map(|p| resolve_path(p)).collect()
-    };
-
-    let mut total_entries = 0;
-    for path in &paths {
-        match crate::fs::vfs::list_dir(path) {
-            Ok(entries) => {
-                let filtered: alloc::vec::Vec<_> = entries
-                    .iter()
-                    .filter(|e| show_all || !e.name_str().starts_with('.'))
-                    .collect();
-
-                if paths.len() > 1 {
-                    crate::println!("\n{}:", path);
-                }
-
-                if long_format {
-                    crate::println!("total {}", filtered.len());
-                    for entry in &filtered {
-                        let type_char = if entry.is_dir { 'd' } else { '-' };
-                        let dir_marker = if entry.is_dir { "/" } else { "" };
-                        crate::println!(
-                            "{}rw-r--r--  {:4} {}:{} {}{}",
-                            type_char,
-                            entry.size,
-                            entry.uid,
-                            entry.gid,
-                            entry.name_str(),
-                            dir_marker
-                        );
-                    }
-                } else {
-                    // Simple listing — just names, columns
-                    let mut line = alloc::string::String::new();
-                    for entry in &filtered {
-                        let name = if entry.is_dir {
-                            alloc::format!("{}/  ", entry.name_str())
-                        } else {
-                            alloc::format!("{}   ", entry.name_str())
-                        };
-                        line.push_str(&name);
-                        if line.len() > 60 {
-                            crate::println!("{}", line.trim_end());
-                            line.clear();
-                        }
-                    }
-                    if !line.is_empty() {
-                        crate::println!("{}", line.trim_end());
-                    }
-                }
-                total_entries += filtered.len();
-            }
-            Err(e) => {
-                crate::println!("ls: {}: error {:?}", path, e);
-            }
-        }
-    }
-    if total_entries == 0 && !long_format {
-        // Empty directory - print nothing (like real ls)
-    }
-    0
 }
 
 fn cmd_cd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
@@ -4609,124 +4432,6 @@ fn cmd_cp(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     0
 }
 
-/// head - display first N lines of a file
-fn cmd_head(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    let mut n: usize = 10;
-    let mut path_idx: Option<usize> = None;
-
-    let mut i = 1;
-    while i < argc {
-        if (args[i] == "-n" || args[i] == "--lines") && i + 1 < argc {
-            n = parse_usize(args[i + 1]).unwrap_or(10);
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = args[i].strip_prefix("-n") {
-            n = parse_usize(rest).unwrap_or(10);
-            i += 1;
-            continue;
-        }
-        path_idx = Some(i);
-        i += 1;
-    }
-
-    let idx = match path_idx {
-        Some(i) => i,
-        None => {
-            Uart10::puts("Usage: head [-n N] <file>\r\n");
-            return 1;
-        }
-    };
-
-    let path = resolve_path(args[idx]);
-    match crate::fs::vfs::read_file(&path) {
-        Ok(data) => {
-            let text = core::str::from_utf8(&data).unwrap_or("");
-            for (count, line) in text.lines().enumerate() {
-                if count >= n {
-                    break;
-                }
-                crate::println!("{}", line);
-            }
-            0
-        }
-        Err(e) => {
-            crate::println!("head: {}: error {:?}", path, e);
-            1
-        }
-    }
-}
-
-/// tail - display last N lines of a file
-fn cmd_tail(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    let mut n: usize = 10;
-    let mut path_idx: Option<usize> = None;
-
-    let mut i = 1;
-    while i < argc {
-        if (args[i] == "-n" || args[i] == "--lines") && i + 1 < argc {
-            n = parse_usize(args[i + 1]).unwrap_or(10);
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = args[i].strip_prefix("-n") {
-            n = parse_usize(rest).unwrap_or(10);
-            i += 1;
-            continue;
-        }
-        path_idx = Some(i);
-        i += 1;
-    }
-
-    let idx = match path_idx {
-        Some(i) => i,
-        None => {
-            Uart10::puts("Usage: tail [-n N] <file>\r\n");
-            return 1;
-        }
-    };
-
-    let path = resolve_path(args[idx]);
-    match crate::fs::vfs::read_file(&path) {
-        Ok(data) => {
-            let text = core::str::from_utf8(&data).unwrap_or("");
-            let lines: alloc::vec::Vec<&str> = text.lines().collect();
-            let start = lines.len().saturating_sub(n);
-            for line in &lines[start..] {
-                crate::println!("{}", line);
-            }
-            0
-        }
-        Err(e) => {
-            crate::println!("tail: {}: error {:?}", path, e);
-            1
-        }
-    }
-}
-
-/// wc - count lines, words, and bytes
-fn cmd_wc(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: wc <file>\r\n");
-        return 1;
-    }
-    let path = resolve_path(args[1]);
-    match crate::fs::vfs::read_file(&path) {
-        Ok(data) => {
-            let text = core::str::from_utf8(&data).unwrap_or("");
-            let lines = text.lines().count();
-            let words = text.split_whitespace().count();
-            let bytes = data.len();
-            crate::println!("{:4} {:4} {:4} {}", lines, words, bytes, args[1]);
-            0
-        }
-        Err(e) => {
-            crate::println!("wc: {}: error {:?}", path, e);
-            1
-        }
-    }
-}
-
 /// du - estimate file space usage (returns file sizes in this simple VFS)
 fn cmd_du(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let path = if argc >= 2 {
@@ -4749,14 +4454,6 @@ fn cmd_du(args: [&str; MAX_ARGS], argc: usize) -> i32 {
             1
         }
     }
-}
-
-/// df - report filesystem disk space usage
-fn cmd_df() -> i32 {
-    crate::println!("Filesystem     Size   Used   Free  Use%  Mount");
-    crate::println!("LobsterVFS     16M    ???    ???   ??%  /");
-    crate::println!("(In-memory VFS - physical space not tracked)");
-    0
 }
 
 /// free - display amount of free and used memory
@@ -4788,96 +4485,6 @@ fn cmd_which(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     } else {
         crate::println!("{}: not found", args[1]);
         1
-    }
-}
-
-/// uname - print system information
-fn cmd_uname() -> i32 {
-    crate::println!("LobsterOS aarch64 BCM2712 rpi5b");
-    crate::println!("Kernel: v0.2.0");
-    crate::println!("Architecture: aarch64");
-    crate::println!("Hardware: Raspberry Pi 5 (BCM2712)");
-    crate::println!("CPU: Cortex-A72 @ 2.0GHz x4");
-    0
-}
-
-/// date - display current time (from system timer)
-fn cmd_date() -> i32 {
-    let uptime_ms = crate::arch::timer::Timer::uptime_ms();
-    if let Some(now) = crate::clock::local_at(uptime_ms) {
-        print_wall_time(now);
-        return 0;
-    }
-    let seconds = uptime_ms / 1000;
-    let minutes = seconds / 60;
-    let hours = minutes / 60;
-    let days = hours / 24;
-    crate::println!(
-        "Uptime: {}d {}h {}m {}s (no RTC - timer-based)",
-        days,
-        hours % 24,
-        minutes % 60,
-        seconds % 60
-    );
-    0
-}
-
-/// find - find files by name in directory tree
-fn cmd_find(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    let mut start_path = alloc::string::String::from(cwd());
-    let mut name_pattern: Option<&str> = None;
-
-    let mut i = 1;
-    while i < argc {
-        if args[i] == "-name" && i + 1 < argc {
-            name_pattern = Some(args[i + 1]);
-            i += 2;
-            continue;
-        }
-        if !args[i].starts_with('-') {
-            start_path = resolve_path(args[i]);
-        }
-        i += 1;
-    }
-
-    find_recursive(&start_path, name_pattern, 0);
-    0
-}
-
-/// Recursive helper for find
-fn find_recursive(path: &str, pattern: Option<&str>, depth: usize) {
-    if depth > 8 {
-        return;
-    }
-    if let Ok(entries) = crate::fs::vfs::list_dir(path) {
-        for entry in &entries {
-            let full = if path == "/" {
-                alloc::format!("/{}", entry.name_str())
-            } else {
-                alloc::format!("{}/{}", path, entry.name_str())
-            };
-
-            let matches = match pattern {
-                Some(p) => {
-                    if let Some(suffix) = p.strip_prefix('*') {
-                        entry.name_str().ends_with(suffix)
-                    } else if let Some(prefix) = p.strip_suffix('*') {
-                        entry.name_str().starts_with(prefix)
-                    } else {
-                        entry.name_str() == p
-                    }
-                }
-                None => true,
-            };
-
-            if matches {
-                crate::println!("{}", full);
-            }
-
-            if entry.is_dir {
-                find_recursive(&full, pattern, depth + 1);
-            }
-        }
     }
 }
 
@@ -5985,122 +5592,6 @@ fn cmd_cc(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 }
 
-/// grep — search for pattern in file
-fn cmd_grep(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 3 {
-        Uart10::puts("Usage: grep <pattern> <file>\r\n");
-        return 1;
-    }
-    let pattern = args[1];
-    let path = resolve_path(args[2]);
-
-    let data = match crate::fs::vfs::read_file(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            crate::println!("grep: {}: {:?}", path, e);
-            return 1;
-        }
-    };
-
-    let content = core::str::from_utf8(&data).unwrap_or("");
-    let mut count = 0;
-    for (i, line) in content.lines().enumerate() {
-        if line.contains(pattern) {
-            crate::println!("{}: {}", i + 1, line);
-            count += 1;
-        }
-    }
-
-    if count == 0 {
-        crate::println!("grep: no matches");
-    }
-    0
-}
-
-/// sort — sort lines of a file
-fn cmd_sort(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: sort <file>\r\n");
-        return 1;
-    }
-    let path = resolve_path(args[1]);
-
-    let data = match crate::fs::vfs::read_file(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            crate::println!("sort: {}: {:?}", path, e);
-            return 1;
-        }
-    };
-
-    let content = core::str::from_utf8(&data).unwrap_or("");
-    let mut lines: alloc::vec::Vec<&str> = content.lines().collect();
-    lines.sort();
-    for line in &lines {
-        crate::println!("{}", line);
-    }
-    0
-}
-
-/// cut — extract fields from lines (delim default: space, field default: 1)
-fn cmd_cut(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: cut [-d <delim>] [-f <N>] <file>\r\n");
-        return 1;
-    }
-
-    let mut delim = ' ';
-    let mut field = 1usize;
-    let mut file_path: Option<&str> = None;
-
-    let mut i = 1;
-    while i < argc {
-        match args[i] {
-            "-d" if i + 1 < argc => {
-                let d = args[i + 1];
-                if !d.is_empty() {
-                    delim = d.chars().next().unwrap();
-                }
-                i += 1;
-            }
-            "-f" if i + 1 < argc => {
-                field = args[i + 1].parse().unwrap_or(1);
-                i += 1;
-            }
-            s if !s.starts_with('-') => {
-                file_path = Some(s);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
-    let path = match file_path {
-        Some(p) => resolve_path(p),
-        None => {
-            Uart10::puts("cut: no file specified\r\n");
-            return 1;
-        }
-    };
-
-    let data = match crate::fs::vfs::read_file(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            crate::println!("cut: {}: {:?}", path, e);
-            return 1;
-        }
-    };
-
-    let content = core::str::from_utf8(&data).unwrap_or("");
-    for line in content.lines() {
-        let parts: alloc::vec::Vec<&str> = line.split(delim).collect();
-        if field > 0 && field <= parts.len() {
-            crate::println!("{}", parts[field - 1]);
-        }
-    }
-    0
-}
-
 /// tr — translate characters (simplified: maps set1 to set2 char-by-char)
 fn cmd_tr(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     if argc < 3 {
@@ -6135,36 +5626,6 @@ fn cmd_tr(args: [&str; MAX_ARGS], argc: usize) -> i32 {
         })
         .collect();
     crate::println!("{}", result);
-    0
-}
-
-/// uniq — filter adjacent matching lines (keep only first of each run)
-fn cmd_uniq(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: uniq <file>\r\n");
-        return 1;
-    }
-    let path = resolve_path(args[1]);
-
-    let data = match crate::fs::vfs::read_file(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            crate::println!("uniq: {}: {:?}", path, e);
-            return 1;
-        }
-    };
-
-    let content = core::str::from_utf8(&data).unwrap_or("");
-    let mut prev: Option<&str> = None;
-    let mut count = 0;
-    for line in content.lines() {
-        if Some(line) != prev {
-            crate::println!("{}", line);
-            count += 1;
-        }
-        prev = Some(line);
-    }
-    crate::println!("({} unique lines)", count);
     0
 }
 
