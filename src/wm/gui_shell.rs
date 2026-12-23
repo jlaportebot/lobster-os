@@ -171,9 +171,16 @@ fn echo(text: &str) {
     crate::console::with_terminal_mirror(|| crate::drivers::uart::Uart10::puts(text));
 }
 
-/// Print a fresh prompt for the shell's current directory.
-fn prompt() {
-    echo(&crate::shell::gui_prompt());
+/// A fresh prompt followed by what is already typed, as VT input. Every
+/// prompt is drawn from this, so that what is on screen is what Enter runs.
+pub fn prompt_with_line() -> alloc::string::String {
+    let typed = current_line().replace('\n', "\r\n");
+    alloc::format!("{}{typed}", crate::shell::gui_prompt())
+}
+
+/// Print [`prompt_with_line`] in the active Terminal tab.
+pub fn show_prompt() {
+    echo(&prompt_with_line());
 }
 
 /// Echo input text; a line break in it needs a carriage return on the VT.
@@ -189,27 +196,26 @@ fn submit() {
         crate::console::with_terminal_mirror(|| crate::shell::execute_for_gui(line));
     }
     if !crate::shell::foreground::holds_prompt() {
-        prompt();
+        show_prompt();
     }
 }
 
-/// Ctrl+C: interrupt the foreground job (its exit brings the prompt back);
-/// with no job, abandon the typed line and reprompt.
+/// Ctrl+C: abandon the typed line, then interrupt the foreground job (its
+/// exit brings the prompt back) or, with no job, reprompt.
 fn cancel_line() {
     echo("^C\r\n");
+    LINE.lock().clear();
     if crate::shell::foreground::is_active() {
         crate::shell::foreground::request_interrupt();
         return;
     }
-    LINE.lock().clear();
-    prompt();
+    show_prompt();
 }
 
 /// Ctrl+L: clear the screen and redraw the prompt and the typed text.
 fn clear_screen() {
     echo(CLEAR_SCREEN);
-    prompt();
-    echo_input(&current_line());
+    show_prompt();
 }
 
 /// Insert the clipboard at the cursor, the end of the typed input. Nothing
@@ -351,6 +357,15 @@ fn refuse(err: PasteError) {
     crate::wm::notifications::error("Terminal", &alloc::format!("{err}"));
 }
 
+/// Replace the typed line, for tests of the code that redraws it.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn set_line_for_test(text: &str) {
+    LINE.lock().clear();
+    text.chars().for_each(|c| {
+        LINE.lock().push(c);
+    });
+}
+
 /// Current buffered line (for diagnostics).
 pub fn current_line() -> alloc::string::String {
     alloc::string::String::from(LINE.lock().as_str())
@@ -468,5 +483,27 @@ mod tests {
         line.push('q');
         line.clear();
         assert_eq!(line.as_str(), "");
+    }
+
+    #[test]
+    fn ctrl_c_during_a_job_discards_the_hidden_text() {
+        let _guard = crate::test_support::serial_guard();
+        assert!(crate::sched::preempt::foreground_start(4242));
+        set_line_for_test("rm /sd/x");
+        cancel_line();
+        let left = current_line();
+        crate::sched::preempt::foreground_reset();
+        assert_eq!(left, "");
+    }
+
+    #[test]
+    fn a_fresh_prompt_shows_what_enter_will_run() {
+        let _guard = crate::test_support::serial_guard();
+        set_line_for_test("ls /sd");
+        crate::drivers::uart::fake::take_output();
+        show_prompt();
+        let shown = crate::drivers::uart::fake::take_output();
+        LINE.lock().clear();
+        assert!(shown.ends_with("# ls /sd"), "{shown:?}");
     }
 }

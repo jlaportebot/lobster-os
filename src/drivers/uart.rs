@@ -31,6 +31,8 @@ impl Uart10 {
     /// Write a single byte
     #[inline]
     pub fn putc(c: u8) {
+        #[cfg(all(test, feature = "std"))]
+        return fake::write(&[c]);
         #[cfg(target_arch = "aarch64")]
         {
             aarch64_uart::putc_aarch64(c);
@@ -60,6 +62,8 @@ impl Uart10 {
     /// Check if a byte is available (non-blocking)
     #[inline]
     pub fn has_data() -> bool {
+        #[cfg(all(test, feature = "std"))]
+        return fake::has_input();
         #[cfg(target_arch = "aarch64")]
         {
             aarch64_uart::has_data_aarch64()
@@ -73,6 +77,8 @@ impl Uart10 {
     /// Non-blocking read of a single byte. Returns None if no data.
     #[inline]
     pub fn read_byte_nb() -> Option<u8> {
+        #[cfg(all(test, feature = "std"))]
+        return fake::read();
         if Self::has_data() {
             Some(Self::getc())
         } else {
@@ -88,6 +94,8 @@ impl Uart10 {
 
     /// Write a string
     pub fn puts(s: &str) {
+        #[cfg(all(test, feature = "std"))]
+        return fake::write(s.as_bytes());
         #[cfg(target_arch = "aarch64")]
         {
             aarch64_uart::puts_aarch64(s);
@@ -125,6 +133,45 @@ impl Uart10 {
                 crate::arch::x86_64::console::serial_putc(*byte);
             }
         }
+    }
+}
+
+/// The console of host tests, which have no UART: what was written is kept
+/// and what is to be read is queued by the test.
+#[cfg(all(test, feature = "std"))]
+pub mod fake {
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::vec::Vec;
+
+    static OUTPUT: Mutex<Vec<u8>> = Mutex::new(Vec::new());
+    static INPUT: Mutex<VecDeque<u8>> = Mutex::new(VecDeque::new());
+
+    pub(super) fn write(bytes: &[u8]) {
+        if let Ok(mut out) = OUTPUT.lock() {
+            out.extend_from_slice(bytes);
+        }
+    }
+
+    pub(super) fn read() -> Option<u8> {
+        INPUT.lock().ok()?.pop_front()
+    }
+
+    pub(super) fn has_input() -> bool {
+        INPUT.lock().is_ok_and(|input| !input.is_empty())
+    }
+
+    /// Queue bytes for the guest to read, replacing any left over.
+    pub fn set_input(bytes: &[u8]) {
+        if let Ok(mut input) = INPUT.lock() {
+            *input = bytes.iter().copied().collect();
+        }
+    }
+
+    /// Everything written since the last call.
+    pub fn take_output() -> alloc::string::String {
+        let bytes = OUTPUT.lock().map(|mut o| core::mem::take(&mut *o));
+        alloc::string::String::from_utf8_lossy(&bytes.unwrap_or_default()).into_owned()
     }
 }
 
