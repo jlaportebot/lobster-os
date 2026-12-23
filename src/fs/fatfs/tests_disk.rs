@@ -22,6 +22,7 @@ pub(super) struct TestDisk {
     /// Block contents before each write that no barrier has covered yet.
     unsynced: RefCell<Vec<(u64, [u8; BLOCK], [u8; BLOCK])>>,
     pub(super) writes: Cell<usize>,
+    pub(super) reads: Cell<usize>,
     pub(super) barriers: Cell<usize>,
     /// Every write and barrier after this many writes fails.
     pub(super) cut_after: Cell<usize>,
@@ -38,6 +39,7 @@ impl TestDisk {
             data: RefCell::new(image),
             unsynced: RefCell::new(Vec::new()),
             writes: Cell::new(0),
+            reads: Cell::new(0),
             barriers: Cell::new(0),
             cut_after: Cell::new(usize::MAX),
             fail_write: Cell::new(usize::MAX),
@@ -90,6 +92,7 @@ impl BlockDevice for TestDisk {
         if self.fail_reads.get() {
             return Err(BlockError::ReadError);
         }
+        self.reads.set(self.reads.get() + 1);
         let start = block as usize * BLOCK;
         let data = self.data.borrow();
         let slice = data

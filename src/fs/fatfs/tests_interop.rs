@@ -1,7 +1,7 @@
 //! Cross-checks against dosfstools and mtools.
 
-use super::tests_disk::{assert_clean, scratch_file, TestDisk};
-use super::FatVolume;
+use super::tests_disk::{assert_clean, fsck, scratch_file, TestDisk};
+use super::{FatError, FatVolume};
 use alloc::vec;
 use alloc::vec::Vec;
 use std::process::Command;
@@ -74,4 +74,75 @@ fn driver_reads_what_mkfs_and_mtools_wrote() {
     assert_clean(&disk, "interop-mkfs");
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_file(&source).unwrap();
+}
+
+/// Operations of every kind, a flush after each few.
+fn mixed_load(vol: &mut FatVolume<'_>) -> Result<(), FatError> {
+    for round in 0..6u8 {
+        let dir = format!("/Photos {round}");
+        vol.create_dir(&dir)?;
+        for i in 0..5 {
+            let name = format!("{dir}/holiday picture number {i}.jpg");
+            vol.write_file(&name, &vec![round + i; 700 * usize::from(i) + 1])?;
+        }
+        vol.append_file(&format!("{dir}/holiday picture number 1.jpg"), &[9; 5000])?;
+        vol.truncate_file(&format!("{dir}/holiday picture number 4.jpg"), 100)?;
+        vol.rename(&format!("{dir}/holiday picture number 0.jpg"), &format!("/kept {round}"))?;
+        vol.rename_replace(
+            &format!("{dir}/holiday picture number 2.jpg"),
+            &format!("{dir}/holiday picture number 3.jpg"),
+        )?;
+        vol.remove(&format!("{dir}/holiday picture number 1.jpg"))?;
+        vol.rename(&dir, &format!("/Sorted {round}"))?;
+        vol.flush()?;
+    }
+    Ok(())
+}
+
+/// Cut the mixed load at every `CUT_STRIDE`th write.
+const CUT_STRIDE: usize = 1;
+
+fn mkfs_image() -> Vec<u8> {
+    let path = scratch_file("load", &vec![0u8; 40 * 1024 * 1024]);
+    run("/usr/sbin/mkfs.vfat", &["-F", "32", "-s", "1", path.to_str().unwrap()]);
+    let image = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    image
+}
+
+#[test]
+fn a_mixed_load_on_a_mkfs_volume_is_clean_also_after_cuts() {
+    let base = mkfs_image();
+    let disk = TestDisk::new(base.clone());
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    mixed_load(&mut vol).unwrap();
+    vol.unmount().unwrap();
+    assert_clean(&disk, "mixed-load");
+    let writes = disk.writes.get();
+    let (mut cuts, mut unclean) = (0, 0);
+    for cut in (0..writes).step_by(CUT_STRIDE) {
+        let disk = TestDisk::new(base.clone());
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        disk.cut_after.set(cut);
+        let done = mixed_load(&mut vol).and_then(|()| vol.unmount());
+        assert!(done.is_err(), "cut {cut} was not reached");
+        disk.heal();
+        disk.lose_unsynced(cut as u64);
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        assert_eq!(vol.read_only_reason(), None, "cut {cut}");
+        vol.unmount().unwrap();
+        let (code, report) = fsck(&disk.image(), "mixed-cut");
+        let allowed = [
+            "Reclaimed ",
+            "Free cluster summary wrong",
+            "  Auto-correcting.",
+            "Leaving filesystem unchanged.",
+            "IMG: ",
+        ];
+        let fine = report.lines().all(|l| allowed.iter().any(|p| l.starts_with(p)));
+        assert!(fine, "cut {cut}: fsck.fat after repair:\n{report}");
+        cuts += 1;
+        unclean += usize::from(code != 0);
+    }
+    println!("MIXED | {writes} writes | {cuts} cuts repaired | {unclean} with lost clusters only");
 }

@@ -32,16 +32,26 @@ pub(super) fn is_eoc(value: u32) -> bool {
 /// Read-through cache of the active FAT. It only ever holds what is on disk.
 pub(super) struct FatCache {
     blocks: BTreeMap<u64, Block>,
+    /// Free entries on disk, once counted; every write keeps it up to date.
+    free: Option<u32>,
 }
 
 impl FatCache {
     pub(super) fn new() -> Self {
         FatCache {
             blocks: BTreeMap::new(),
+            free: None,
         }
     }
 
-    /// Forget everything, so the next access reads the device again.
+    /// Forget the free count too: after a failed write or barrier nobody
+    /// knows what is on disk.
+    pub(super) fn forget(&mut self) {
+        self.blocks.clear();
+        self.free = None;
+    }
+
+    /// Forget the cached blocks, so the next access reads the device again.
     pub(super) fn clear(&mut self) {
         self.blocks.clear();
     }
@@ -146,6 +156,9 @@ impl FatCache {
         disk: Disk<'_>,
         geo: &FatGeometry,
     ) -> Result<u32, FatError> {
+        if let Some(free) = self.free {
+            return Ok(free);
+        }
         let mut free = 0u32;
         let mut cluster = 0u32;
         while cluster <= geo.last_cluster() {
@@ -162,6 +175,7 @@ impl FatCache {
                 .count() as u32;
             cluster += ENTRIES_PER_BLOCK;
         }
+        self.free = Some(free);
         Ok(free)
     }
 
@@ -183,7 +197,10 @@ impl FatCache {
                 Some(p) => p,
                 None => pending.insert((lba, *self.block(disk, lba)?)),
             };
-            let kept = entry_at(block, offset) & !FAT_MASK;
+            let old = entry_at(block, offset);
+            let (was, is) = (old & FAT_MASK == FAT_FREE, value & FAT_MASK == FAT_FREE);
+            self.free = self.free.map(|n| n + u32::from(is) - u32::from(was));
+            let kept = old & !FAT_MASK;
             let new = kept | (value & FAT_MASK);
             block[offset..offset + ENTRY_BYTES].copy_from_slice(&new.to_le_bytes());
         }

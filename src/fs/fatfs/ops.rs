@@ -31,14 +31,29 @@ fn set_chain(raw: &mut [u8], cluster: u32, size: u32) {
 }
 
 impl FatVolume<'_> {
-    /// Run `op`; on error drop what it staged and the FAT cache.
+    /// Run `op`, staging all of it or nothing. Space that only a flush can
+    /// release is released, and `op` tried once more, before `NoSpace`.
     pub(super) fn atomically<T>(
         &mut self,
-        op: impl FnOnce(&mut Self) -> Result<T, FatError>,
+        op: impl Fn(&mut Self) -> Result<T, FatError>,
     ) -> Result<T, FatError> {
         if self.read_only.is_some() {
             return Err(FatError::ReadOnly);
         }
+        match self.attempt(&op) {
+            Err(FatError::NoSpace) if !self.staged.fat_free.is_empty() => {
+                self.flush()?;
+                self.attempt(&op)
+            }
+            result => result,
+        }
+    }
+
+    /// Run `op`; on error drop what it staged and the FAT cache.
+    fn attempt<T>(
+        &mut self,
+        op: &impl Fn(&mut Self) -> Result<T, FatError>,
+    ) -> Result<T, FatError> {
         let saved = (self.staged.clone(), self.free_hint);
         let result = op(self);
         if result.is_err() {

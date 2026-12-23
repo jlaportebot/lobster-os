@@ -162,14 +162,16 @@ fn m4_short_names_are_unique_in_all_branches() {
     let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     let names = [
-        "/Foo Bar.txt",
+        // A name that is taken as an alias would be the same file, so the
+        // explicit ones come first.
         "/FOOBAR~1.TXT",
+        "/Foo Bar.txt",
         "/a.txt",
         "/a .txt",
         "/B C",
         "/bc",
-        "/.hidden",
         "/HIDDEN~1",
+        "/.hidden",
     ];
     for name in names {
         vol.write_file(name, name.as_bytes()).unwrap();

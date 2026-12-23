@@ -51,10 +51,14 @@ impl Found {
     }
 }
 
-/// The entry called `name`, ignoring case.
+/// The entry called `name`, or else the one with that 8.3 alias, ignoring case.
 pub(super) fn find<'a>(entries: &'a [Found], name: &str) -> Option<&'a Found> {
     let folded = fold(name);
-    entries.iter().find(|e| fold(&e.name) == folded)
+    let alias = |e: &&Found| fold(&safe_short(&e.entry)) == folded;
+    entries
+        .iter()
+        .find(|e| fold(&e.name) == folded)
+        .or_else(|| entries.iter().find(alias))
 }
 
 /// Collects entries slot by slot.

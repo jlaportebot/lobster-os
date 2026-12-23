@@ -503,3 +503,51 @@ fn unflushed_appends_and_truncates_read_back_and_survive_a_flush() {
     assert_eq!(vol.read_file("/f"), Ok(want));
     assert_clean(&disk, "append-sequence");
 }
+
+#[test]
+fn space_of_an_unflushed_delete_is_reused_after_one_flush() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    let big = vec![7u8; 20 * 1024 * 1024];
+    vol.write_file("/one", &big).unwrap();
+    vol.flush().unwrap();
+    vol.remove("/one").unwrap();
+    assert_eq!(vol.write_file("/two", &big), Ok(()));
+    vol.unmount().unwrap();
+    assert!(vol.read_file("/two") == Ok(big));
+    assert_clean(&disk, "reuse");
+}
+
+#[test]
+fn a_flush_does_not_read_the_whole_fat_again() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/a", b"a").unwrap();
+    vol.flush().unwrap();
+    let before = disk.reads.get();
+    for name in ["/b", "/c", "/d"] {
+        vol.write_file(name, &[1; 2000]).unwrap();
+        vol.flush().unwrap();
+    }
+    vol.remove("/b").unwrap();
+    vol.flush().unwrap();
+    let reads = disk.reads.get() - before;
+    assert!(reads < 40, "{reads} blocks read by four small flushes");
+    vol.unmount().unwrap();
+    assert_clean(&disk, "counters");
+}
+
+#[test]
+fn a_short_name_alias_finds_its_long_name() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/Foo Bar.txt", b"long").unwrap();
+    assert_eq!(vol.read_file("/foobar~1.txt"), Ok(b"long".to_vec()));
+    assert_eq!(vol.create_dir("/FOOBAR~1.TXT"), Err(FatError::AlreadyExists));
+    vol.write_file("/FOOBAR~1.TXT", b"new").unwrap();
+    let names: Vec<_> = vol.read_dir("/").unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["Foo Bar.txt"]);
+    assert_eq!(vol.read_file("/Foo Bar.txt"), Ok(b"new".to_vec()));
+    vol.unmount().unwrap();
+    assert_clean(&disk, "alias");
+}

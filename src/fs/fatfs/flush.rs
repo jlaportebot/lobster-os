@@ -11,7 +11,7 @@
 //! `flush` again after an error finishes the job.
 
 use super::disk::Block;
-use super::fat::{FAT_FREE, FIRST_DATA_CLUSTER};
+use super::fat::FAT_FREE;
 use super::staged::Step;
 use super::{FatError, FatVolume};
 use alloc::collections::BTreeMap;
@@ -36,7 +36,7 @@ impl FatVolume<'_> {
     pub fn flush(&mut self) -> Result<(), FatError> {
         let result = self.flush_phases();
         if result.is_err() {
-            self.fat.clear();
+            self.fat.forget();
         }
         result
     }
@@ -126,7 +126,11 @@ impl FatVolume<'_> {
             let mut sector = self.disk.read(lba)?;
             if has_signatures(&sector) {
                 let free = self.fat.count_free(self.disk, &self.geo)?;
-                let next = self.find_free(FIRST_DATA_CLUSTER)?.unwrap_or(UNKNOWN);
+                // A hint only: where the next search starts.
+                let next = match self.geo.is_cluster(self.free_hint) {
+                    true => self.free_hint,
+                    false => UNKNOWN,
+                };
                 sector[OFF_FREE_COUNT..OFF_FREE_COUNT + 4].copy_from_slice(&free.to_le_bytes());
                 sector[OFF_NEXT_FREE..OFF_NEXT_FREE + 4].copy_from_slice(&next.to_le_bytes());
                 self.disk.write(lba, &sector)?;
