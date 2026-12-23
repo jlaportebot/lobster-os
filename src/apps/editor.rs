@@ -102,7 +102,9 @@ mod editor_impl {
                 Ok(fd) => fd,
                 Err(_) => return Err("Failed to open file for writing"),
             };
-            let _ = write(fd, content.as_bytes());
+            if write(fd, content.as_bytes()).is_err() {
+                return Err("write failed");
+            }
             self.modified = false;
             Ok(())
         }

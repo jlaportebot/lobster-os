@@ -121,9 +121,9 @@ impl Notes {
             return;
         }
         let path = Self::note_path(self.ids[self.selected]);
-        match crate::fs::vfs::write_file(&path, self.content.as_bytes()) {
-            Ok(n) => crate::println!("[notes] saved {} bytes to {}", n, path),
-            Err(e) => crate::println!("[notes] save {} failed: {:?}", path, e),
+        let data = self.content.as_bytes();
+        if crate::apps::save::write_or_notify("Notes", &path, data) {
+            crate::println!("[notes] saved {} bytes to {}", data.len(), path);
         }
         self.titles[self.selected] = title_of(&self.content);
     }
@@ -136,7 +136,7 @@ impl Notes {
         for id in 0..MAX_NOTE_FILES {
             if matches!(load_note(id), Ok(None)) {
                 let path = Self::note_path(id);
-                let _ = crate::fs::vfs::write_file(&path, b"New note\n");
+                crate::apps::save::write_or_notify("Notes", &path, b"New note\n");
                 self.refresh();
                 if let Some(idx) = self.ids[..self.count].iter().position(|&n| n == id) {
                     self.select(idx);
@@ -417,5 +417,24 @@ mod tests {
         assert!(notes.problem.is_none(), "the new note is editable");
         notes.select(1);
         assert!(notes.problem.is_some());
+    }
+
+    #[test]
+    fn a_failed_save_is_shown_to_the_user() {
+        let _guard = crate::test_support::serial_guard();
+        crate::fs::vfs::init();
+        for dir in ["/sd", "/sd/home", "/sd/home/user", NOTES_DIR] {
+            crate::fs::vfs::create_dir(dir).unwrap();
+        }
+        let path = Notes::note_path(0);
+        crate::fs::vfs::write_file(&path, b"kept").unwrap();
+        let mut notes = Notes::new();
+        notes.refresh();
+        notes.select(0);
+        crate::fs::vfs::remove(&path).unwrap();
+        crate::fs::vfs::remove(NOTES_DIR).unwrap();
+        let before = crate::wm::notifications::total_posted();
+        notes.type_char('x');
+        assert_eq!(crate::wm::notifications::total_posted(), before + 1);
     }
 }
