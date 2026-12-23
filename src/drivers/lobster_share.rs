@@ -213,3 +213,69 @@ pub fn list_dir<F: FnMut(&str)>(path: &str, mut f: F) -> Result<(), &'static str
         }
     }
 }
+
+/// Why [`stat_checked`] has no size to give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StatError {
+    /// Nothing exists at the path.
+    NotFound,
+    /// Something may exist there, but it cannot be inspected.
+    Failed,
+}
+
+/// [`stat`] that tells a missing file from one it cannot inspect. The device
+/// reports every failure alike, so absence is proven from folder listings.
+///
+/// # Errors
+/// See [`StatError`].
+pub fn stat_checked(path: &str) -> Result<u64, StatError> {
+    match stat(path) {
+        Some(size) => Ok(size),
+        None if detect() && path.len() < NAME_SIZE && is_absent(path, &holds) => {
+            Err(StatError::NotFound)
+        }
+        None => Err(StatError::Failed),
+    }
+}
+
+/// Whether the folder `dir` lists `name`; `None` if it cannot be listed.
+fn holds(dir: &str, name: &str) -> Option<bool> {
+    let mut found = false;
+    list_dir(dir, |entry| found |= entry == name).ok()?;
+    Some(found)
+}
+
+/// Whether `path` is certainly absent, judged by the listings `holds` gives
+/// of the folders above it.
+fn is_absent(path: &str, holds: &impl Fn(&str, &str) -> Option<bool>) -> bool {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    match holds(dir, name) {
+        Some(found) => !found,
+        None => !dir.is_empty() && is_absent(dir, holds),
+    }
+}
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::*;
+
+    /// A share holding `dir/file` and `locked/`, which cannot be listed.
+    fn holds(dir: &str, name: &str) -> Option<bool> {
+        match dir {
+            "" => Some(["dir", "locked", "file"].contains(&name)),
+            "dir" => Some(name == "file"),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn only_a_name_missing_from_a_listing_is_absent() {
+        for path in ["new", "dir/new", "gone/new", "gone/deeper/new"] {
+            assert!(is_absent(path, &holds), "{path}");
+        }
+        for path in ["file", "dir/file", "locked/x", "locked/a/x", "file/x"] {
+            assert!(!is_absent(path, &holds), "{path}");
+        }
+        assert!(!is_absent("new", &|_, _| None), "nothing can be listed");
+    }
+}

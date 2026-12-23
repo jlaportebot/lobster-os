@@ -11,8 +11,11 @@ use alloc::vec::Vec;
 /// Whatever stops an existing file from being read in full.
 pub fn read_for_edit(path: &str) -> Result<Option<Vec<u8>>, VfsError> {
     if let Some(rel) = path.strip_prefix("/share/") {
-        if crate::drivers::lobster_share::stat(rel).is_none() {
-            return Ok(None);
+        use crate::drivers::lobster_share::{stat_checked, StatError};
+        match stat_checked(rel) {
+            Err(StatError::NotFound) => return Ok(None),
+            Err(StatError::Failed) => return Err(VfsError::IOError),
+            Ok(_) => {}
         }
     } else {
         match vfs::resolve_path(path) {
