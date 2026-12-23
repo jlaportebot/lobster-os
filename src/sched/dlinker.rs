@@ -320,7 +320,7 @@ fn parse_dynamic(
         let dyn_entry = unsafe { &*(elf_data.as_ptr().add(off) as *const Elf64Dyn) };
 
         let val = if dyn_entry.d_val >= super::elf::USER_CODE_START
-            && dyn_entry.d_val < super::elf::USER_ADDR_LIMIT
+            && dyn_entry.d_val < crate::memory::USER_WINDOW_END
         {
             // Already an absolute VMA (for ET_EXEC)
             dyn_entry.d_val

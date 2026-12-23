@@ -70,6 +70,21 @@ impl VirtAddr {
 pub const PAGE_SIZE: u64 = 4096;
 pub const PAGE_SHIFT: u64 = 12;
 
+// The layout of a process's half of the address space (ADR 0003), in one place.
+
+/// Lowest address a process may use.
+pub const USER_WINDOW_START: u64 = 0x1_0000;
+/// One past the highest address a process may use.
+pub const USER_WINDOW_END: u64 = 0x7FFF_FFFF_F000;
+/// Load base of position-independent programs; the in-tree programs link here.
+pub const USER_CODE_START: u64 = 0x1000_0000;
+/// Start of a process's heap.
+pub const USER_HEAP_START: u64 = 0x2000_0000;
+/// Top of the initial user stack, which grows down.
+pub const USER_STACK_TOP: u64 = 0x7F00_0000;
+/// Bytes of user stack mapped at load.
+pub const USER_STACK_SIZE: u64 = 0x10_0000;
+
 /// Kernel address space layout
 /// BCM2712 has up to 8GB RAM mapped starting at physical 0x0.
 /// We use a direct physical map at a high virtual address.

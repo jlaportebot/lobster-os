@@ -118,7 +118,7 @@ pub fn fork() -> i64 {
     };
 
     // Allocate kernel stack for child
-    if let Some((kern_sp, kern_base)) = alloc_kernel_stack() {
+    if let Some((kern_sp, kern_base)) = crate::sched::alloc_kernel_stack() {
         child_task.kernel_sp = kern_sp;
         child_task.kernel_stack_base = kern_base;
     } else {
@@ -670,32 +670,4 @@ pub fn mmap_shm(ttbr0: u64, base_phys: u64, size_pages: usize, writable: bool) -
     }
 
     Some(map_addr)
-}
-
-/// Allocate a kernel stack
-fn alloc_kernel_stack() -> Option<(u64, u64)> {
-    use crate::memory::frame_alloc;
-    use crate::memory::{phys_to_virt, PAGE_SIZE};
-
-    const KERN_STACK_PAGES: usize = 8;
-    const KERN_STACK_SIZE: usize = KERN_STACK_PAGES * PAGE_SIZE as usize;
-
-    let base_phys = frame_alloc::allocate_contiguous(KERN_STACK_PAGES)?;
-    let base_virt = phys_to_virt(PhysAddr::new(base_phys.0)).0;
-
-    // Map all pages
-    for i in 0..KERN_STACK_PAGES {
-        let offset = (i as u64) * PAGE_SIZE;
-        unsafe {
-            crate::memory::vmem::map_kernel_page(
-                base_virt + offset,
-                base_phys.0 + offset,
-                crate::memory::vmem::PTE_KERNEL_DATA,
-            );
-        }
-    }
-
-    // Stack pointer is at the top (grows downward)
-    let sp = base_virt + KERN_STACK_SIZE as u64;
-    Some((sp, base_virt))
 }

@@ -12,20 +12,9 @@
 use crate::memory::frame_alloc;
 pub use crate::memory::process_vmem::map_user_page;
 use crate::memory::{phys_to_virt, PhysAddr, PAGE_SIZE};
+pub use crate::memory::{USER_CODE_START, USER_HEAP_START, USER_STACK_SIZE, USER_STACK_TOP};
 use crate::println;
-
-/// User code region start (in TTBR0 space)
-pub const USER_CODE_START: u64 = 0x0000_0000_1000_0000;
-
-/// User heap start
-pub const USER_HEAP_START: u64 = 0x0000_0000_2000_0000;
-
-/// User stack start (grows downward from here)
-pub const USER_STACK_TOP: u64 = 0x0000_0000_7F00_0000;
-pub const USER_STACK_SIZE: u64 = 0x0010_0000; // 1MB
-
-/// User address space limit
-pub const USER_ADDR_LIMIT: u64 = 0x0000_0000_8000_0000;
+use crate::sched::uaccess::range_in_user_window;
 
 /// ELF magic number
 pub const ELF_MAGIC: u32 = 0x464C457F; // "\x7fELF"
@@ -265,7 +254,9 @@ pub fn load_elf(elf_data: &[u8]) -> Result<LoadResult, &'static str> {
             i, phdr.p_vaddr, phdr.p_filesz, phdr.p_memsz, phdr.p_flags
         );
 
-        if phdr.p_vaddr < USER_CODE_START || phdr.p_vaddr >= USER_ADDR_LIMIT {
+        // The whole segment, wherever it was linked (0x400000 for stock
+        // static programs), must lie in the process window.
+        if !range_in_user_window(phdr.p_vaddr, phdr.p_memsz) {
             println!("[elf] Segment VA {:#018x} out of user range!", phdr.p_vaddr);
             return Err("Segment VA out of user address range");
         }

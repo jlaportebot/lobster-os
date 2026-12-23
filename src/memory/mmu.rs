@@ -122,6 +122,8 @@ impl TableMem for KernelPool {
         #[cfg(target_arch = "aarch64")]
         unsafe {
             core::arch::asm!(
+                "mrs {daif}, DAIF",
+                "msr DAIFSet, #0xF",
                 "str xzr, [{entry}]",
                 "dsb ishst",
                 "tlbi vmalle1is",
@@ -129,6 +131,8 @@ impl TableMem for KernelPool {
                 "str {value}, [{entry}]",
                 "dsb ishst",
                 "isb",
+                "msr DAIF, {daif}",
+                daif = out(reg) _,
                 entry = in(reg) entry_ptr(table, idx),
                 value = in(reg) value,
                 options(nostack),

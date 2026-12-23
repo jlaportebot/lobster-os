@@ -28,6 +28,7 @@ use super::aspace::KernelTables;
 /// Re-export PTE flags
 pub use super::mmu::{MT_NORMAL, PTE_ACCESS, PTE_ISH, PTE_NG, PTE_PAGE, PTE_TABLE, PTE_VALID};
 use super::paging;
+pub use super::{USER_CODE_START, USER_HEAP_START, USER_STACK_SIZE, USER_STACK_TOP};
 
 /// AP[2:1] = 01: EL0 and EL1 read/write.
 const AP_EL0_RW: u64 = 1 << 6;
@@ -68,13 +69,6 @@ const ADDR_MASK: u64 = 0x0000_FFFF_FFFF_F000;
 
 /// Maximum VMA regions per process
 pub const MAX_VMAS: usize = 32;
-
-/// User address space limits (matching elf.rs)
-pub const USER_CODE_START: u64 = 0x0000_0000_1000_0000;
-pub const USER_HEAP_START: u64 = 0x0000_0000_2000_0000;
-pub const USER_STACK_TOP: u64 = 0x0000_0000_7F00_0000;
-pub const USER_ADDR_LIMIT: u64 = 0x0000_0000_8000_0000;
-pub const USER_STACK_SIZE: u64 = 0x0010_0000; // 1MB default
 
 /// Virtual Memory Area — describes a contiguous region of a process's address space
 #[derive(Clone, Copy, Debug)]
