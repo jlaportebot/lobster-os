@@ -561,4 +561,16 @@ mod tests {
         assert!(handle_ctrl(SC_V), "or the Terminal pastes it again");
         assert_eq!(crate::wm::notifications::total_posted(), before + 1);
     }
+
+    #[test]
+    fn a_password_command_is_refused_in_the_terminal() {
+        let _guard = crate::test_support::serial_guard();
+        for command in ["su", "login root", "passwd"] {
+            crate::drivers::uart::fake::set_input(b"pw\npw\n");
+            let out = submit_pasted(&alloc::format!("{command}\necho MARK"));
+            assert!(out.contains("serial console"), "{command}: {out:?}");
+            assert!(!out.contains("MARK"), "{command}: {out:?}");
+        }
+        crate::drivers::uart::fake::set_input(b"");
+    }
 }

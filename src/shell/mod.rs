@@ -54,6 +54,20 @@ fn take_refused() -> bool {
     LINE_REFUSED.swap(false, core::sync::atomic::Ordering::Relaxed)
 }
 
+/// Passwords and tokens are read from the serial console only. From the
+/// Terminal window, refuse `command`: what is typed or pasted next would run
+/// as a command and be printed.
+fn refused_in_terminal(command: &str) -> bool {
+    if !foreground::is_gui_executing() {
+        return false;
+    }
+    Uart10::puts(&alloc::format!(
+        "{command}: a secret can only be typed on the serial console; run it there\r\n"
+    ));
+    refuse_line();
+    true
+}
+
 /// Command handler result
 enum CmdResult {
     Ok,
@@ -3367,6 +3381,9 @@ fn cmd_login(args: [&str; MAX_ARGS], argc: usize) -> i32 {
         return 1;
     }
     let username = args[1];
+    if refused_in_terminal(args[0]) {
+        return 1;
+    }
 
     // Prompt for password with echo disabled using blocking read
     Uart10::puts("Password: ");
@@ -3410,6 +3427,9 @@ fn cmd_login(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 /// Switch user command (su)
 fn cmd_su(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let target_user = if argc >= 2 { args[1] } else { "root" };
+    if refused_in_terminal(args[0]) {
+        return 1;
+    }
 
     // Prompt for target user's password with echo disabled using blocking read
     crate::println!("[su] Switching to user: {}", target_user);
@@ -3518,6 +3538,9 @@ fn cmd_sudo(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 
 /// Passwd command — set or change a user's password
 fn cmd_passwd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
+    if refused_in_terminal(args[0]) {
+        return 1;
+    }
     // Default to root if no user specified (initial setup scenario)
     let target_user = if argc >= 2 { args[1] } else { "root" };
 
@@ -5799,6 +5822,9 @@ fn cmd_gh(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
             }
             match args[2] {
                 "login" => {
+                    if refused_in_terminal("gh auth login") {
+                        return 1;
+                    }
                     out.puts("Paste your GitHub Personal Access Token (SCAN / repo scope): ");
                     let mut buf = [0u8; 256];
                     let saved_echo = crate::drivers::serial_input::echo_enabled();

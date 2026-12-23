@@ -31,6 +31,11 @@ pub(super) fn set_gui_executing(on: bool) {
     GUI_EXECUTING.store(on, Ordering::Relaxed);
 }
 
+/// Whether the command being executed came from the Terminal window.
+pub(super) fn is_gui_executing() -> bool {
+    GUI_EXECUTING.load(Ordering::Relaxed)
+}
+
 /// True while a foreground `run` job is executing.
 pub fn is_active() -> bool {
     preempt::foreground_pid().is_some()
