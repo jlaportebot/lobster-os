@@ -26,6 +26,8 @@ pub enum LineError {
     TooManyStages(usize),
     /// Text is glued to a closing quote, which the shell cannot join.
     TextAfterQuote,
+    /// The console sent a byte the line editor cannot hold.
+    NotAscii,
 }
 
 impl core::fmt::Display for LineError {
@@ -41,6 +43,7 @@ impl core::fmt::Display for LineError {
                 write!(f, "too many piped commands ({count}, limit {MAX_PIPELINE})")
             }
             Self::TextAfterQuote => f.write_str("unsupported text after a closing quote"),
+            Self::NotAscii => f.write_str("non-ASCII input is not supported; command not run"),
         }
     }
 }
@@ -222,6 +225,8 @@ pub struct SerialLine {
     bytes: [u8; MAX_CMD_LEN],
     len: usize,
     excess: usize,
+    /// A byte of the line was not ASCII.
+    not_ascii: bool,
 }
 
 impl SerialLine {
@@ -231,6 +236,7 @@ impl SerialLine {
             bytes: [0; MAX_CMD_LEN],
             len: 0,
             excess: 0,
+            not_ascii: false,
         }
     }
 
@@ -243,6 +249,12 @@ impl SerialLine {
         self.bytes[self.len] = byte;
         self.len += 1;
         true
+    }
+
+    /// Note a byte the line cannot hold: the line will be refused rather
+    /// than run without it.
+    pub fn reject(&mut self) {
+        self.not_ascii = true;
     }
 
     /// Remove the last byte; true if it was a kept one, so it is on screen.
@@ -259,16 +271,21 @@ impl SerialLine {
     /// Discard the line and return how many bytes were on screen.
     pub fn clear(&mut self) -> usize {
         self.excess = 0;
+        self.not_ascii = false;
         core::mem::take(&mut self.len)
     }
 
     /// The finished line; the buffer is empty afterwards.
     ///
     /// # Errors
-    /// [`LineError::TooLong`] when bytes had to be left out.
+    /// [`LineError::TooLong`] or [`LineError::NotAscii`] when bytes had to
+    /// be left out.
     pub fn finish(&mut self) -> Result<&[u8], LineError> {
-        let excess = self.excess;
+        let (excess, not_ascii) = (self.excess, self.not_ascii);
         let len = self.clear();
+        if not_ascii {
+            return Err(LineError::NotAscii);
+        }
         if excess > 0 {
             return Err(LineError::TooLong(len + excess));
         }
@@ -360,6 +377,18 @@ mod tests {
     fn text_glued_to_a_closing_quote_is_refused_not_dropped() {
         let err = parse_pipeline("rm \"/sd/a\"bc").unwrap_err();
         assert_eq!(err, LineError::TextAfterQuote);
+    }
+
+    #[test]
+    fn a_serial_line_with_non_ascii_bytes_is_refused_not_shortened() {
+        let mut line = SerialLine::new();
+        "rm caf".bytes().for_each(|b| {
+            line.push(b);
+        });
+        line.reject();
+        assert_eq!(line.finish(), Err(LineError::NotAscii));
+        assert!(line.push(b'l'));
+        assert_eq!(line.finish(), Ok(&b"l"[..]));
     }
 
     #[test]

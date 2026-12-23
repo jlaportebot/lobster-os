@@ -223,6 +223,7 @@ unsafe fn process_byte(byte: u8) {
         0x20..=0x7E => type_byte(byte),
         // A tab separates words, so it must not vanish from the line.
         b'\t' => type_byte(b' '),
+        0x80..=0xFF => input().reject(),
         _ => {}
     }
 }

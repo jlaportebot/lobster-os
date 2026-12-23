@@ -32,6 +32,34 @@ const ERASE_LAST: &str = "\u{8} \u{8}";
 /// Clear screen and home the cursor.
 const CLEAR_SCREEN: &str = "\x1B[2J\x1B[H";
 
+/// Whether a command line can hold `c`: printable ASCII only, which is what
+/// the line editor, the VT and its font carry.
+fn is_typable(c: char) -> bool {
+    (' '..='~').contains(&c)
+}
+
+/// Why pasted or typed text was not added to the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteError {
+    /// It does not all fit.
+    TooLong,
+    /// It holds this character, which a command line cannot.
+    Unsupported(char),
+}
+
+impl core::fmt::Display for PasteError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooLong => write!(f, "Line is full ({MAX_LINE} characters); nothing added"),
+            Self::Unsupported(c) => write!(
+                f,
+                "Only ASCII works here: U+{:04X} refused, nothing added",
+                u32::from(*c)
+            ),
+        }
+    }
+}
+
 /// The input being typed: one command line, or several after a paste.
 pub struct LineBuffer {
     bytes: [u8; MAX_LINE],
@@ -50,7 +78,7 @@ impl LineBuffer {
     /// Append a printable ASCII character; false if the line is full or the
     /// character is not printable.
     pub fn push(&mut self, c: char) -> bool {
-        if !(' '..='~').contains(&c) || self.len == MAX_LINE {
+        if !is_typable(c) || self.len == MAX_LINE {
             return false;
         }
         self.bytes[self.len] = c as u8;
@@ -59,10 +87,12 @@ impl LineBuffer {
     }
 
     /// Append pasted text, line breaks included, and return what was added.
-    /// Characters a command line cannot hold are dropped and tabs become
-    /// spaces. `None`, leaving the input untouched, when it does not all fit:
-    /// a truncated command must never be run.
-    pub fn paste(&mut self, text: &str) -> Option<alloc::string::String> {
+    /// Tabs become spaces.
+    ///
+    /// # Errors
+    /// [`PasteError`], leaving the input untouched, when not all of the text
+    /// can be held: a changed command must never be run.
+    pub fn paste(&mut self, text: &str) -> Result<alloc::string::String, PasteError> {
         let added: alloc::string::String = text
             .replace("\r\n", "\n")
             .chars()
@@ -71,15 +101,18 @@ impl LineBuffer {
                 '\t' => ' ',
                 _ => c,
             })
-            .filter(|c| *c == '\n' || (' '..='~').contains(c))
             .collect();
+        if let Some(bad) = added.chars().find(|&c| c != '\n' && !is_typable(c)) {
+            return Err(PasteError::Unsupported(bad));
+        }
         let end = self
             .len
             .checked_add(added.len())
-            .filter(|&end| end <= MAX_LINE)?;
+            .filter(|&end| end <= MAX_LINE)
+            .ok_or(PasteError::TooLong)?;
         self.bytes[self.len..end].copy_from_slice(added.as_bytes());
         self.len = end;
-        Some(added)
+        Ok(added)
     }
 
     /// Remove and return the last character, if any.
@@ -188,14 +221,12 @@ pub fn paste_into_line() -> bool {
     };
     let added = LINE.lock().paste(&clip);
     match added {
-        Some(text) if !text.is_empty() => {
+        Ok(text) => {
             echo_input(&text);
-            true
+            !text.is_empty()
         }
-        Some(_) => false,
-        None => {
-            let message = alloc::format!("Paste exceeds {MAX_LINE} characters");
-            crate::wm::notifications::error("Terminal", &message);
+        Err(err) => {
+            refuse(err);
             false
         }
     }
@@ -307,11 +338,17 @@ fn type_char(ch: Option<char>) -> bool {
     if added {
         let mut buf = [0u8; 4];
         echo(c.encode_utf8(&mut buf));
+    } else if is_typable(c) {
+        refuse(PasteError::TooLong);
     } else {
-        let message = alloc::format!("Line is full ({MAX_LINE} characters)");
-        crate::wm::notifications::error("Terminal", &message);
+        refuse(PasteError::Unsupported(c));
     }
     true
+}
+
+/// Tell the user why their text is not on the line.
+fn refuse(err: PasteError) {
+    crate::wm::notifications::error("Terminal", &alloc::format!("{err}"));
 }
 
 /// Current buffered line (for diagnostics).
@@ -402,7 +439,7 @@ mod tests {
     fn paste_keeps_typed_text_and_holds_line_breaks() {
         let mut line = LineBuffer::new();
         line.push('a');
-        assert_eq!(line.paste("b\r\nc\td\n\x1b").as_deref(), Some("b\nc d\n"));
+        assert_eq!(line.paste("b\r\nc\td\n").as_deref(), Ok("b\nc d\n"));
         assert_eq!(line.as_str(), "ab\nc d\n");
     }
 
@@ -410,8 +447,19 @@ mod tests {
     fn a_paste_that_does_not_fit_changes_nothing() {
         let mut line = LineBuffer::new();
         line.push('a');
-        assert_eq!(line.paste(&"x".repeat(MAX_LINE)), None);
+        let long = "x".repeat(MAX_LINE);
+        assert_eq!(line.paste(&long), Err(PasteError::TooLong));
         assert_eq!(line.as_str(), "a");
+    }
+
+    #[test]
+    fn a_paste_with_unsupported_characters_is_refused_whole() {
+        let mut line = LineBuffer::new();
+        for (text, bad) in [("rm /sd/caf\u{e9}", '\u{e9}'), ("ls \x1b[A", '\x1b')] {
+            assert_eq!(line.paste(text), Err(PasteError::Unsupported(bad)));
+            assert_eq!(line.as_str(), "");
+        }
+        assert!(!line.push('\u{e9}'));
     }
 
     #[test]
