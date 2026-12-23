@@ -54,6 +54,14 @@ fn take_refused() -> bool {
     LINE_REFUSED.swap(false, core::sync::atomic::Ordering::Relaxed)
 }
 
+/// Whether the command asks for a password or token.
+fn reads_secret(args: &[&str]) -> bool {
+    matches!(
+        args,
+        ["login" | "su" | "passwd", ..] | ["gh", "auth", "login", ..]
+    )
+}
+
 /// Passwords and tokens are read from the serial console only. From the
 /// Terminal window, refuse `command`: what is typed or pasted next would run
 /// as a command and be printed.
@@ -646,7 +654,11 @@ fn run_builtin(stage: &Stage<'_>, pipe_out: Option<i32>) -> i32 {
     let out = ShellOut::open(&stage.stdout, pipe_out);
     let (args, argc) = (stage.args, stage.argc);
     let cmd = args[0];
-    let code = run_builtin_out(cmd, args, argc, &out);
+    let code = if reads_secret(&args[..argc]) && refused_in_terminal(cmd) {
+        1
+    } else {
+        run_builtin_out(cmd, args, argc, &out)
+    };
     out.close();
     code
 }
@@ -3381,9 +3393,6 @@ fn cmd_login(args: [&str; MAX_ARGS], argc: usize) -> i32 {
         return 1;
     }
     let username = args[1];
-    if refused_in_terminal(args[0]) {
-        return 1;
-    }
 
     // Prompt for password with echo disabled using blocking read
     Uart10::puts("Password: ");
@@ -3427,9 +3436,6 @@ fn cmd_login(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 /// Switch user command (su)
 fn cmd_su(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let target_user = if argc >= 2 { args[1] } else { "root" };
-    if refused_in_terminal(args[0]) {
-        return 1;
-    }
 
     // Prompt for target user's password with echo disabled using blocking read
     crate::println!("[su] Switching to user: {}", target_user);
@@ -3538,9 +3544,6 @@ fn cmd_sudo(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 
 /// Passwd command — set or change a user's password
 fn cmd_passwd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if refused_in_terminal(args[0]) {
-        return 1;
-    }
     // Default to root if no user specified (initial setup scenario)
     let target_user = if argc >= 2 { args[1] } else { "root" };
 
@@ -5822,9 +5825,6 @@ fn cmd_gh(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
             }
             match args[2] {
                 "login" => {
-                    if refused_in_terminal("gh auth login") {
-                        return 1;
-                    }
                     out.puts("Paste your GitHub Personal Access Token (SCAN / repo scope): ");
                     let mut buf = [0u8; 256];
                     let saved_echo = crate::drivers::serial_input::echo_enabled();
