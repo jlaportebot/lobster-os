@@ -334,7 +334,7 @@ impl FatVolume<'_> {
         Ok(lost)
     }
 
-    fn repair(&mut self, mut survey: Survey) -> Result<(), FatError> {
+    fn repair(&mut self, survey: Survey) -> Result<(), FatError> {
         self.set_marks(true)?;
         self.marked = true;
         self.fat.mirror(self.disk, &self.geo)?;
