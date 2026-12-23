@@ -12,6 +12,7 @@ pub mod oom;
 pub mod paging;
 pub mod process_vmem;
 pub mod vmem;
+pub mod vmmap;
 
 /// Physical address
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

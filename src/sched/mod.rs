@@ -1353,12 +1353,21 @@ pub unsafe fn run_and_wait(pid: u64) -> i64 {
     code
 }
 
+/// Registers the trampoline saves: x19-x30, then SP.
+const CALLEE_SAVE_WORDS: usize = 13;
+
+/// Written by the trampoline on entry and read back on cooperative exit. A
+/// static of its own because kernel text is not writable.
+#[cfg(target_arch = "aarch64")]
+static mut KERNEL_CALLEE_SAVE: [u64; CALLEE_SAVE_WORDS] = [0; CALLEE_SAVE_WORDS];
+
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
 unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
     core::arch::naked_asm!(
         // Stash callee-saved regs + lr into statics.
-        "ldr x18, =KERNEL_CALLEE_SAVE",
+        "adrp x18, {save}",
+        "add x18, x18, :lo12:{save}",
         "stp x19, x20, [x18, #0]",
         "stp x21, x22, [x18, #16]",
         "stp x23, x24, [x18, #32]",
@@ -1369,7 +1378,8 @@ unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
         "str x1, [x18, #96]", // save SP
         "bl run_and_wait_body",
         // Normal return path (body found no task etc.): restore and return.
-        "ldr x18, =KERNEL_CALLEE_SAVE",
+        "adrp x18, {save}",
+        "add x18, x18, :lo12:{save}",
         "ldp x19, x20, [x18, #0]",
         "ldp x21, x22, [x18, #16]",
         "ldp x23, x24, [x18, #32]",
@@ -1381,7 +1391,8 @@ unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
         // exit code in x0. Restore regs/SP and return to the caller.
         ".global COOP_RESUME_ADDR",
         "COOP_RESUME_ADDR:",
-        "ldr x18, =KERNEL_CALLEE_SAVE",
+        "adrp x18, {save}",
+        "add x18, x18, :lo12:{save}",
         "ldp x19, x20, [x18, #0]",
         "ldp x21, x22, [x18, #16]",
         "ldp x23, x24, [x18, #32]",
@@ -1391,9 +1402,7 @@ unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
         "ldr x1, [x18, #96]",
         "mov sp, x1",
         "ret",
-        ".align 3",
-        "KERNEL_CALLEE_SAVE:",
-        ".zero 104",
+        save = sym KERNEL_CALLEE_SAVE,
     )
 }
 

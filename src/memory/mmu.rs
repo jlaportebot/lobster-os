@@ -45,9 +45,10 @@ pub const PTE_DEVICE: u64 = kmap::KERNEL_DEVICE;
 const PTE_KERNEL_NONCACHEABLE: u64 =
     PTE_VALID | PTE_PAGE | PTE_ACCESS | PTE_OSH | MT_NORMAL_NC | PTE_PXN | PTE_UXN;
 
-/// Kernel tables available: the linear map of 16 GiB, the image pages, the
-/// device window and a full 256 MiB heap take under 200.
-const MAX_KERNEL_TABLES: usize = 256;
+/// Kernel tables available. The linear map of 16 GiB, the image pages, the
+/// device window and a full 256 MiB heap take under 200; the rest are for
+/// 2 MiB blocks split by stack guard pages.
+const MAX_KERNEL_TABLES: usize = 512;
 
 /// Storage for page tables — must be page-aligned (4KB) for TTBR registers.
 #[repr(C, align(4096))]
@@ -73,7 +74,7 @@ pub(crate) use devmap::{VC_RAM_PHYS, VC_RAM_SIZE};
 pub(crate) const VC_RAM_VA: u64 = devmap::mmio(VC_RAM_PHYS);
 
 /// The kernel's static table storage as [`TableMem`].
-struct KernelPool;
+pub(crate) struct KernelPool;
 
 /// Linear-map pointer to entry `idx` of the table at physical address `table`.
 fn entry_ptr(table: u64, idx: usize) -> *mut u64 {

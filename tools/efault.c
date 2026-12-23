@@ -14,6 +14,7 @@
 #define LINE_BUF_SIZE 96
 #define UNMAPPED_POINTER 0x50000000UL
 #define KERNEL_TEXT_POINTER 0x80000UL
+#define KERNEL_LINKED_POINTER 0xFFFF800000080000UL
 #define PERIPHERAL_POINTER 0x7C000000UL
 #define READ_ONLY_CODE_POINTER 0x10000000UL
 #define STACK_TOP 0x7F000000UL
@@ -53,6 +54,7 @@ void _start(void) {
     unsigned char good[SAMPLE_LEN];
     report("unmapped 0x50000000", refuses(UNMAPPED_POINTER, SAMPLE_LEN));
     report("kernel text 0x80000", refuses(KERNEL_TEXT_POINTER, SAMPLE_LEN));
+    report("kernel linear map", refuses(KERNEL_LINKED_POINTER, SAMPLE_LEN));
     report("null", refuses(0, SAMPLE_LEN));
     report("peripheral 0x7c000000", refuses(PERIPHERAL_POINTER, SAMPLE_LEN));
     report("page crossing into unmapped", refuses(STACK_TOP - CROSS_PAGE_BACKOFF, CROSS_PAGE_LEN));
