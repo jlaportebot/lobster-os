@@ -678,8 +678,8 @@ fn execute_command(line: &str) -> CmdResult {
     // 2. Check for trailing & (background)
     let (cmd_line, background) = {
         let trimmed = expanded_str.trim_end();
-        if trimmed.ends_with('&') {
-            (trimmed[..trimmed.len() - 1].trim_end(), true)
+        if let Some(rest) = trimmed.strip_suffix('&') {
+            (rest.trim_end(), true)
         } else {
             (trimmed, false)
         }
@@ -1384,7 +1384,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
                             }
                         };
                         let _ = vfs::write(fd, &data);
-                        vfs::close(fd);
+                        let _ = vfs::close(fd);
                         out.puts(&alloc::format!(
                             "share: {} -> {} ({} bytes)\r\n",
                             from,
@@ -2308,7 +2308,7 @@ fn cmd_hexdump(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
             if col == 7 {
                 out.puts(" ");
             }
-            if byte >= 0x20 && byte <= 0x7E {
+            if (0x20..=0x7E).contains(&byte) {
                 ascii[col] = byte;
             }
         }
@@ -2513,7 +2513,7 @@ fn parse_ip_addr(s: &str) -> Option<[u8; 4]> {
         for c in part.chars() {
             match c {
                 '0'..='9' => {
-                    val = val.checked_mul(10)?.checked_add(c as u8 - '0' as u8)?;
+                    val = val.checked_mul(10)?.checked_add(c as u8 - b'0')?;
                     any = true;
                 }
                 _ => return None,
@@ -4235,7 +4235,7 @@ fn parse_u32(s: &str) -> Option<u32> {
     let mut val: u32 = 0;
     let mut any = false;
     for c in s.chars() {
-        if c >= '0' && c <= '9' {
+        if c.is_ascii_digit() {
             if val > (u32::MAX - (c as u32 - '0' as u32)) / 10 {
                 return None;
             }
@@ -4865,20 +4865,17 @@ fn glob_expand(pattern: &str) -> alloc::vec::Vec<alloc::string::String> {
     } else {
         (alloc::string::String::from(cwd()), pattern)
     };
-    match crate::fs::vfs::list_dir(&dir) {
-        Ok(entries) => {
-            for entry in &entries {
-                if glob_match(file_pattern, entry.name_str()) {
-                    let mut full = dir.clone();
-                    if !full.ends_with('/') {
-                        full.push('/');
-                    }
-                    full.push_str(entry.name_str());
-                    results.push(full);
+    if let Ok(entries) = crate::fs::vfs::list_dir(&dir) {
+        for entry in &entries {
+            if glob_match(file_pattern, entry.name_str()) {
+                let mut full = dir.clone();
+                if !full.ends_with('/') {
+                    full.push('/');
                 }
+                full.push_str(entry.name_str());
+                results.push(full);
             }
         }
-        Err(_) => {}
     }
     results
 }
@@ -5350,11 +5347,9 @@ fn find_recursive(path: &str, pattern: Option<&str>, depth: usize) {
 
             let matches = match pattern {
                 Some(p) => {
-                    if p.starts_with('*') {
-                        let suffix = &p[1..];
+                    if let Some(suffix) = p.strip_prefix('*') {
                         entry.name_str().ends_with(suffix)
-                    } else if p.ends_with('*') {
-                        let prefix = &p[..p.len() - 1];
+                    } else if let Some(prefix) = p.strip_suffix('*') {
                         entry.name_str().starts_with(prefix)
                     } else {
                         entry.name_str() == p
@@ -5508,7 +5503,7 @@ fn cmd_curl(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                     }
                 };
                 let _ = vfs::write(fd, &body);
-                vfs::close(fd);
+                let _ = vfs::close(fd);
                 if !silent {
                     crate::println!("curl: saved {} bytes to {}", body.len(), filename);
                 }
@@ -5620,7 +5615,7 @@ fn cmd_wget(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                 }
             };
             let _ = vfs::write(fd, &body);
-            vfs::close(fd);
+            let _ = vfs::close(fd);
 
             if !quiet {
                 crate::println!("wget: saved {} bytes to {}", body.len(), filename);
@@ -6354,10 +6349,8 @@ fn cmd_cc(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                 i += 1;
             }
             "-run" => run_after = true,
-            s if !s.starts_with('-') => {
-                if source_path.is_none() {
-                    source_path = Some(s);
-                }
+            s if !s.starts_with('-') && source_path.is_none() => {
+                source_path = Some(s);
             }
             _ => {}
         }

@@ -8,6 +8,7 @@
 use crate::ipc::{O_CLOEXEC, O_NONBLOCK};
 use crate::println;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// Maximum filename length in bytes (the ext2 limit).
@@ -1023,8 +1024,7 @@ pub fn read_file(path: &str) -> Result<alloc::vec::Vec<u8>, VfsError> {
         return Err(VfsError::NotAFile);
     }
     let len = node.data_len as usize;
-    let mut buf = alloc::vec::Vec::with_capacity(len);
-    buf.resize(len, 0);
+    let mut buf = vec![0; len];
     node.read(0, &mut buf)?;
     Ok(buf)
 }
@@ -1204,10 +1204,11 @@ pub fn chmod(path: &str, mode: u32) -> Result<(), VfsError> {
                     .map(|t| t.euid)
                     .unwrap_or(0)
             };
-            if euid != 0 && euid != node.metadata.uid {
-                if !crate::security::has_capability(crate::security::CAP_FOWNER) {
-                    return Err(VfsError::PermissionDenied);
-                }
+            if euid != 0
+                && euid != node.metadata.uid
+                && !crate::security::has_capability(crate::security::CAP_FOWNER)
+            {
+                return Err(VfsError::PermissionDenied);
             }
         }
     }
@@ -1232,10 +1233,8 @@ pub fn chown(path: &str, uid: u32, gid: u32) -> Result<(), VfsError> {
                     .map(|t| t.euid)
                     .unwrap_or(0)
             };
-            if euid != 0 {
-                if !crate::security::has_capability(crate::security::CAP_CHOWN) {
-                    return Err(VfsError::PermissionDenied);
-                }
+            if euid != 0 && !crate::security::has_capability(crate::security::CAP_CHOWN) {
+                return Err(VfsError::PermissionDenied);
             }
         }
     }
@@ -1453,26 +1452,23 @@ pub fn check_permission(node: &VfsNode, access: u32) -> bool {
     if (access
         & (security::PERM_OWNER_READ | security::PERM_GROUP_READ | security::PERM_OTHERS_READ))
         != 0
+        && !security::check_access(file_uid, file_gid, perm, AccessMode::Read)
     {
-        if !security::check_access(file_uid, file_gid, perm, AccessMode::Read) {
-            return false;
-        }
+        return false;
     }
     if (access
         & (security::PERM_OWNER_WRITE | security::PERM_GROUP_WRITE | security::PERM_OTHERS_WRITE))
         != 0
+        && !security::check_access(file_uid, file_gid, perm, AccessMode::Write)
     {
-        if !security::check_access(file_uid, file_gid, perm, AccessMode::Write) {
-            return false;
-        }
+        return false;
     }
     if (access
         & (security::PERM_OWNER_EXEC | security::PERM_GROUP_EXEC | security::PERM_OTHERS_EXEC))
         != 0
+        && !security::check_access(file_uid, file_gid, perm, AccessMode::Execute)
     {
-        if !security::check_access(file_uid, file_gid, perm, AccessMode::Execute) {
-            return false;
-        }
+        return false;
     }
 
     true
@@ -1526,8 +1522,7 @@ pub fn readlink(path: &str) -> Result<alloc::string::String, VfsError> {
     // Since we don't have a dedicated field yet, we'll use a simple approach
     // The target is stored in the node's backing data
     // We'll read from the node's data
-    let mut buf = alloc::vec::Vec::with_capacity(node.data_len as usize);
-    buf.resize(node.data_len as usize, 0);
+    let mut buf = vec![0; node.data_len as usize];
     node.read(0, &mut buf)?;
 
     core::str::from_utf8(&buf)

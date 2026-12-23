@@ -199,22 +199,7 @@ pub struct ServiceConfig {
 
 impl Clone for ServiceConfig {
     fn clone(&self) -> Self {
-        Self {
-            name: self.name,
-            name_len: self.name_len,
-            exec: self.exec,
-            exec_len: self.exec_len,
-            runlevels: self.runlevels,
-            priority: self.priority,
-            restart: self.restart,
-            after: self.after,
-            after_len: self.after_len,
-            after_count: self.after_count,
-            requires: self.requires,
-            requires_len: self.requires_len,
-            requires_count: self.requires_count,
-            critical: self.critical,
-        }
+        *self
     }
 }
 
@@ -915,6 +900,7 @@ fn reset_service(idx: usize) -> bool {
 /// Transition to a new runlevel. This will:
 /// 1. Stop services not needed in the new level
 /// 2. Start services needed in the new level
+///
 /// Returns true if the transition completed successfully.
 pub fn switch_runlevel(target: Runlevel) -> bool {
     let old;
@@ -1067,7 +1053,6 @@ pub fn tick() {
                             }
                             // Cascade: fail all services that require this one
                             let failed_name = cfg.name_str();
-                            drop(inst);
                             cascade_failure(failed_name);
                             continue;
                         }
@@ -1088,8 +1073,6 @@ pub fn tick() {
                         if now_ms >= inst.next_restart_ms {
                             inst.next_restart_ms = 0;
                             inst.restart_count += 1;
-                            // Drop the mutable borrow on inst before calling start_service
-                            drop(inst);
                             start_service(i);
                             break; // restart loop in next tick
                         }

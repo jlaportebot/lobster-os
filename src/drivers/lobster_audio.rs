@@ -4,7 +4,7 @@
 //! writes LEN to play them on the HOST's speakers through QEMU's audio
 //! backend. RATE sets the sample rate; VOL scales 0..100.
 
-const AUDIO_BASE: u64 = 0x7D_4000_00;
+const AUDIO_BASE: u64 = 0x7D40_0000;
 
 const REG_MAGIC: u64 = 0x00; // "LAUD"
 const REG_RATE: u64 = 0x08;
@@ -86,7 +86,7 @@ pub fn beep(freq_mhz: u64, duration_ms: u64) -> usize {
         let t = phase as u32; // 0..65535 = full cycle
         let quadrant = t >> 14; // 0..3
         let frac = (t & 0x3FFF) as u32; // position within quadrant
-        let half = 4 * (frac * (16384 - frac)) >> 14; // 0..~16384 triangle-ish parabola
+        let half = (4 * (frac * (16384 - frac))) >> 14; // 0..~16384 triangle-ish parabola
         let value: i32 = match quadrant {
             0 => half as i32,
             1 => 16384 - half as i32,

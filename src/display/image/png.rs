@@ -543,6 +543,7 @@ fn decode_adam7(
 
 /// Returns `(pass_width, pass_height, pass_row_bytes)` for an Adam7 pass, or `None` if the
 /// pass is empty (e.g. an image smaller than the pass's starting offset).
+#[allow(clippy::too_many_arguments)]
 fn adam7_pass_dims(
     w: usize,
     h: usize,
@@ -586,6 +587,7 @@ fn read_adam7_row(
 }
 
 /// Decodes a single Adam7 pass into `pixels`.
+#[allow(clippy::too_many_arguments)]
 fn decode_adam7_pass(
     data: &[u8],
     pos: &mut usize,
@@ -691,10 +693,11 @@ impl ChunkState {
     }
 }
 
+/// IHDR, palette, transparency and the concatenated IDAT data.
+type Chunks = (Ihdr, Option<Vec<u8>>, Option<Vec<u8>>, Vec<u8>);
+
 /// Parses and validates the PNG chunk stream (IHDR/PLTE/tRNS/IDAT/IEND).
-fn parse_chunks(
-    data: &[u8],
-) -> Result<(Ihdr, Option<Vec<u8>>, Option<Vec<u8>>, Vec<u8>), ImageError> {
+fn parse_chunks(data: &[u8]) -> Result<Chunks, ImageError> {
     let mut state = ChunkState::new();
 
     for chunk in ChunkIter::new(data) {
@@ -740,10 +743,10 @@ fn handle_ihdr(state: &mut ChunkState, chunk: Chunk) -> Result<(), ImageError> {
 }
 
 fn handle_plte(state: &mut ChunkState, chunk: Chunk) -> Result<(), ImageError> {
-    if state.ihdr.as_ref().map_or(false, |i| i.colour_type == 3) {
-        if chunk.data.len() % 3 != 0 || chunk.data.len() > 256 * 3 {
-            return Err(ImageError::Corrupt("invalid PLTE length"));
-        }
+    if state.ihdr.as_ref().is_some_and(|i| i.colour_type == 3)
+        && (!chunk.data.len().is_multiple_of(3) || chunk.data.len() > 256 * 3)
+    {
+        return Err(ImageError::Corrupt("invalid PLTE length"));
     }
     state.plte = Some(chunk.data);
     Ok(())
@@ -820,7 +823,7 @@ fn convert_pixels(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{string::String, vec::Vec};
+    use std::vec::Vec;
 
     // --- CRC-32 (PNG polynomial, bitwise, no table) ---
     fn crc32(data: &[u8]) -> u32 {
@@ -971,6 +974,7 @@ mod tests {
     }
 
     /// Builds the raw (uncompressed) scanline bytes for an entire image (or pass).
+    #[allow(clippy::too_many_arguments)]
     fn build_raw(
         w: usize,
         h: usize,
@@ -981,7 +985,7 @@ mod tests {
     ) -> Vec<u8> {
         let ch = channels(ctype);
         let bpp = (ch * depth as usize / 8).max(1);
-        let row_bytes = |pw: usize| (pw * ch * depth as usize + 7) / 8;
+        let _row_bytes = |pw: usize| (pw * ch * depth as usize + 7) / 8;
         let mut raw = Vec::new();
 
         const ADAM7: [(usize, usize, usize, usize); 7] = [
@@ -1023,6 +1027,7 @@ mod tests {
     }
 
     /// Assembles a complete PNG from an already-compressed IDAT payload.
+    #[allow(clippy::too_many_arguments)]
     fn assemble_png(
         w: u32,
         h: u32,
@@ -1058,6 +1063,7 @@ mod tests {
     }
 
     /// High-level builder from sample data.
+    #[allow(clippy::too_many_arguments)]
     fn make_png(
         w: usize,
         h: usize,
@@ -1178,7 +1184,7 @@ mod tests {
         assert_eq!(img.width, 3);
         assert_eq!(img.height, 2);
         for (i, px) in samples.iter().enumerate() {
-            assert_eq!(img.pixels[i], expected_argb(0, 8, &px, &[], &[]));
+            assert_eq!(img.pixels[i], expected_argb(0, 8, px, &[], &[]));
         }
     }
 
@@ -1195,7 +1201,7 @@ mod tests {
         let png = make_png(w, h, 8, 2, false, &samples, None, None, 0);
         let img = decode(&png).unwrap();
         for (i, px) in samples.iter().enumerate() {
-            assert_eq!(img.pixels[i], expected_argb(2, 8, &px, &[], &[]));
+            assert_eq!(img.pixels[i], expected_argb(2, 8, px, &[], &[]));
         }
     }
 
@@ -1207,7 +1213,7 @@ mod tests {
         let png = make_png(w, h, 8, 6, false, &samples, None, None, 0);
         let img = decode(&png).unwrap();
         for (i, px) in samples.iter().enumerate() {
-            assert_eq!(img.pixels[i], expected_argb(6, 8, &px, &[], &[]));
+            assert_eq!(img.pixels[i], expected_argb(6, 8, px, &[], &[]));
         }
     }
 
@@ -1219,7 +1225,7 @@ mod tests {
         let png = make_png(w, h, 8, 4, false, &samples, None, None, 0);
         let img = decode(&png).unwrap();
         for (i, px) in samples.iter().enumerate() {
-            assert_eq!(img.pixels[i], expected_argb(4, 8, &px, &[], &[]));
+            assert_eq!(img.pixels[i], expected_argb(4, 8, px, &[], &[]));
         }
     }
 
@@ -1337,7 +1343,7 @@ mod tests {
         for (i, px) in samples.iter().enumerate() {
             assert_eq!(
                 img.pixels[i],
-                expected_argb(2, 8, &px, &[], &[]),
+                expected_argb(2, 8, px, &[], &[]),
                 "pixel {}",
                 i
             );
@@ -1356,7 +1362,7 @@ mod tests {
         for (i, px) in samples.iter().enumerate() {
             assert_eq!(
                 img.pixels[i],
-                expected_argb(0, 8, &px, &[], &[]),
+                expected_argb(0, 8, px, &[], &[]),
                 "pixel {}",
                 i
             );
@@ -1375,7 +1381,7 @@ mod tests {
         for (i, px) in samples.iter().enumerate() {
             assert_eq!(
                 img.pixels[i],
-                expected_argb(4, 16, &px, &[], &[]),
+                expected_argb(4, 16, px, &[], &[]),
                 "pixel {}",
                 i
             );
@@ -1393,7 +1399,7 @@ mod tests {
         for (i, px) in samples.iter().enumerate() {
             assert_eq!(
                 img.pixels[i],
-                expected_argb(0, 8, &px, &[], &[]),
+                expected_argb(0, 8, px, &[], &[]),
                 "pixel {}",
                 i
             );
@@ -1480,7 +1486,7 @@ mod tests {
 
     #[test]
     fn rejects_zero_dimensions() {
-        let samples = vec![vec![0]];
+        let _samples = [vec![0]];
         let mut data = SIGNATURE.to_vec();
         let mut ihdr = Vec::new();
         ihdr.extend_from_slice(&0u32.to_be_bytes()); // width 0

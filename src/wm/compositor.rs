@@ -231,36 +231,8 @@ fn create_default_cursor() -> alloc::vec::Vec<u32> {
         for x in 0..CURSOR_WIDTH {
             let color = if x == 0 && y <= 31 {
                 0xFF000000 // Black outline left edge
-            } else if x == 1 && y <= 30 {
+            } else if (1..=15).contains(&x) && y <= 31 - x {
                 0xFFFFFFFF // White fill
-            } else if x == 2 && y <= 29 {
-                0xFFFFFFFF
-            } else if x == 3 && y <= 28 {
-                0xFFFFFFFF
-            } else if x == 4 && y <= 27 {
-                0xFFFFFFFF
-            } else if x == 5 && y <= 26 {
-                0xFFFFFFFF
-            } else if x == 6 && y <= 25 {
-                0xFFFFFFFF
-            } else if x == 7 && y <= 24 {
-                0xFFFFFFFF
-            } else if x == 8 && y <= 23 {
-                0xFFFFFFFF
-            } else if x == 9 && y <= 22 {
-                0xFFFFFFFF
-            } else if x == 10 && y <= 21 {
-                0xFFFFFFFF
-            } else if x == 11 && y <= 20 {
-                0xFFFFFFFF
-            } else if x == 12 && y <= 19 {
-                0xFFFFFFFF
-            } else if x == 13 && y <= 18 {
-                0xFFFFFFFF
-            } else if x == 14 && y <= 17 {
-                0xFFFFFFFF
-            } else if x == 15 && y <= 16 {
-                0xFFFFFFFF
             } else {
                 0x00000000 // Transparent
             };
@@ -714,15 +686,14 @@ fn draw_cursor_glyph(fb: &FramebufferInfo, cx: u32, cy: u32) {
             // Fill
             crate::display::graphics::draw_pixel(fb, x, y, 0xFFFFFFFF);
             // Outline: right + below neighbors of set bits
-            if col + 1 < GLYPH_W && (bits << (col + 1)) & 0x8000 == 0 {
-                if x + 1 < fb.width {
-                    crate::display::graphics::draw_pixel(fb, x + 1, y, 0xFF000000);
-                }
+            if col + 1 < GLYPH_W && (bits << (col + 1)) & 0x8000 == 0 && x + 1 < fb.width {
+                crate::display::graphics::draw_pixel(fb, x + 1, y, 0xFF000000);
             }
-            if row + 1 < GLYPH_H && (glyph[(row + 1) as usize] << col) & 0x8000 == 0 {
-                if y + 1 < fb.height {
-                    crate::display::graphics::draw_pixel(fb, x, y + 1, 0xFF000000);
-                }
+            if row + 1 < GLYPH_H
+                && (glyph[(row + 1) as usize] << col) & 0x8000 == 0
+                && y + 1 < fb.height
+            {
+                crate::display::graphics::draw_pixel(fb, x, y + 1, 0xFF000000);
             }
         }
     }
@@ -1041,6 +1012,7 @@ pub fn init(fb: FramebufferInfo) {
 }
 
 /// Add a new layer (window) to the compositor
+#[allow(clippy::too_many_arguments)]
 pub fn add_layer(
     id: u32,
     x: u32,
@@ -1876,6 +1848,7 @@ fn render_layer_alpha(
 }
 
 /// Fill a rectangle in the back buffer with alpha blending
+#[allow(clippy::too_many_arguments)]
 fn fill_back_buffer_rect_alpha<F>(
     fb: FramebufferInfo,
     back_buf: *mut u32,
@@ -1916,6 +1889,7 @@ fn fill_back_buffer_rect_alpha<F>(
 }
 
 /// Draw a rectangle outline in the back buffer with alpha blending
+#[allow(clippy::too_many_arguments)]
 fn draw_back_buffer_rect_outline_alpha<F>(
     fb: FramebufferInfo,
     back_buf: *mut u32,
@@ -1978,6 +1952,7 @@ fn set_back_pixel_alpha<F>(
 }
 
 /// Draw text with alpha blending
+#[allow(clippy::too_many_arguments)]
 fn draw_text_alpha<F>(
     fb: &FramebufferInfo,
     back_buf: *mut u32,
@@ -2568,7 +2543,7 @@ mod tests {
         let g = (src_g * opacity + dst_g * inv_opacity) / 255;
         let b = (src_b * opacity + dst_b * inv_opacity) / 255;
 
-        let blended = 0xFF000000 | (r << 16) | (g << 8) | b;
+        let _blended = 0xFF000000 | (r << 16) | (g << 8) | b;
 
         // 50% of 255 = ~127, so we expect ~127 for each channel
         assert!((r as i32 - 127).abs() <= 2);

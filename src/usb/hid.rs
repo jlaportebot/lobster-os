@@ -243,7 +243,7 @@ fn process_keyboard(dev: &mut HidDevice, prev: &[u8; 8]) -> Option<HidEvent> {
             continue;
         }
         // Check if this keycode was NOT in the previous report
-        let was_pressed = prev[2..8].iter().any(|&k| k == keycode);
+        let was_pressed = prev[2..8].contains(&keycode);
         if !was_pressed && keycode < 128 {
             return Some(HidEvent::KeyPress {
                 scancode: keycode,
@@ -258,7 +258,7 @@ fn process_keyboard(dev: &mut HidDevice, prev: &[u8; 8]) -> Option<HidEvent> {
         if prev_keycode == 0 {
             continue;
         }
-        let still_pressed = report[2..8].iter().any(|&k| k == prev_keycode);
+        let still_pressed = report[2..8].contains(&prev_keycode);
         if !still_pressed && prev_keycode < 128 {
             return Some(HidEvent::KeyRelease {
                 scancode: prev_keycode,
@@ -343,7 +343,7 @@ pub fn has_keyboard() -> bool {
     let devices = HID_DEVICES.lock();
     devices.iter().any(|d| {
         d.as_ref()
-            .map_or(false, |dev| dev.active && dev.dev_type == HidType::Keyboard)
+            .is_some_and(|dev| dev.active && dev.dev_type == HidType::Keyboard)
     })
 }
 
@@ -352,7 +352,7 @@ pub fn has_mouse() -> bool {
     let devices = HID_DEVICES.lock();
     devices.iter().any(|d| {
         d.as_ref()
-            .map_or(false, |dev| dev.active && dev.dev_type == HidType::Mouse)
+            .is_some_and(|dev| dev.active && dev.dev_type == HidType::Mouse)
     })
 }
 

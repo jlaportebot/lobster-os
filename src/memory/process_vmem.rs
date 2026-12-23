@@ -432,6 +432,7 @@ unsafe fn cow_mark_leaves(table: *mut [u64; 512]) {
 /// 1. Allocate a new frame
 /// 2. Copy the original page data
 /// 3. Map the new frame as writable (clear COW bit)
+///
 /// Returns true if the fault was handled, false if it was a genuine fault
 pub fn handle_cow_fault(ttbr0_phys: u64, va: u64) -> bool {
     // Get the current PTE
@@ -604,7 +605,7 @@ pub fn handle_page_fault(
     // (We'd need the AddressSpace pointer — for now use heuristic checks)
 
     // 1. Stack guard page check — if va is below stack but above heap
-    if va < USER_STACK_TOP && va >= USER_STACK_TOP - 0x1000_0000 {
+    if (USER_STACK_TOP - 0x1000_0000..USER_STACK_TOP).contains(&va) {
         // Stack growth region — automatically extend stack
         // Map a new page as writable
         let frame = match frame_alloc::allocate_frame() {
@@ -624,10 +625,8 @@ pub fn handle_page_fault(
     }
 
     // 2. COW fault — if the page is marked COW and this is a write
-    if is_write {
-        if handle_cow_fault(ttbr0_phys, va) {
-            return PageFaultResult::Handled;
-        }
+    if is_write && handle_cow_fault(ttbr0_phys, va) {
+        return PageFaultResult::Handled;
     }
 
     // 3. Demand paging — if the VMA exists but no page is mapped yet
@@ -636,7 +635,7 @@ pub fn handle_page_fault(
     let pte = unsafe { get_user_pte(ttbr0_phys, va) };
     if pte.is_none() {
         // No page mapped — check if it's in a valid region
-        if va >= USER_HEAP_START && va < USER_STACK_TOP {
+        if (USER_HEAP_START..USER_STACK_TOP).contains(&va) {
             // Anonymous page — allocate and map
             let frame = match frame_alloc::allocate_frame() {
                 Some(f) => f,

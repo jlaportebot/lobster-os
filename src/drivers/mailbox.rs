@@ -9,7 +9,7 @@ const MAILBOX_BASE: u64 = 0xFE_00_B880; // BCM2711 (QEMU raspi4b)
 const MAILBOX_BASE: u64 = 0x7C00_B880; // BCM2711-style at peri_base (0x7C000000) + 0xB880 (QEMU raspi5b)
 
 /// Mailbox registers
-const MAILBOX_READ: u64 = MAILBOX_BASE + 0x00;
+const MAILBOX_READ: u64 = MAILBOX_BASE;
 const MAILBOX_PEEK: u64 = MAILBOX_BASE + 0x10;
 const MAILBOX_SENDER: u64 = MAILBOX_BASE + 0x14;
 const MAILBOX_STATUS: u64 = MAILBOX_BASE + 0x18;

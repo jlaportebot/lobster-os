@@ -1470,7 +1470,7 @@ fn sys_kill(pid: u64, sig: u32) -> u64 {
             let target_uid = unsafe {
                 crate::sched::TASK_TABLE
                     .iter()
-                    .find(|t| t.as_ref().map_or(false, |t| t.pid as u64 == pid))
+                    .find(|t| t.as_ref().is_some_and(|t| t.pid as u64 == pid))
                     .and_then(|t| t.as_ref().map(|t| t.uid))
                     .unwrap_or(u32::MAX)
             };

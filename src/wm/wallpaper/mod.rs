@@ -346,6 +346,7 @@ fn build_cache(decoded: &image::Image, mode: FitMode, fb_w: u32, fb_h: u32) {
 
 /// Paint one source-sampled row segment into `row` (which already holds the
 /// gradient background) for destination row `y`.
+#[allow(clippy::too_many_arguments)]
 fn paint_cache_row(
     row: &mut [u32],
     geom: &ScaleGeom,

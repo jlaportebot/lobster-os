@@ -89,7 +89,7 @@ pub unsafe fn handle_irq() {
     const UART10_BASE: u64 = 0x7D00_1000;
     #[cfg(not(feature = "qemu_raspi5b"))]
     const UART10_BASE: u64 = 0x10_7D00_1000;
-    const UART_DR: u64 = UART10_BASE + 0x000;
+    const UART_DR: u64 = UART10_BASE;
     const UART_FR: u64 = UART10_BASE + 0x018;
     const UART_RIS: u64 = UART10_BASE + 0x03C;
     const UART_ICR: u64 = UART10_BASE + 0x044;
@@ -152,14 +152,12 @@ unsafe fn process_rx_bytes() {
 unsafe fn process_byte(byte: u8) {
     match byte {
         // Backspace / Delete
-        0x7F | 0x08 => {
-            if INPUT_LEN > 0 {
-                INPUT_LEN -= 1;
-                if ECHO_ENABLED {
-                    Uart10::putc(0x08);
-                    Uart10::putc(b' ');
-                    Uart10::putc(0x08);
-                }
+        0x7F | 0x08 if INPUT_LEN > 0 => {
+            INPUT_LEN -= 1;
+            if ECHO_ENABLED {
+                Uart10::putc(0x08);
+                Uart10::putc(b' ');
+                Uart10::putc(0x08);
             }
         }
         // Enter / Return
@@ -200,20 +198,16 @@ unsafe fn process_byte(byte: u8) {
         }
         0x1B => {}
         // Printable ASCII
-        0x20..=0x7E => {
-            if INPUT_LEN < INPUT_BUF.len() {
-                INPUT_BUF[INPUT_LEN] = byte;
-                INPUT_LEN += 1;
-                if ECHO_ENABLED {
-                    Uart10::putc(byte);
-                }
+        0x20..=0x7E if INPUT_LEN < INPUT_BUF.len() => {
+            INPUT_BUF[INPUT_LEN] = byte;
+            INPUT_LEN += 1;
+            if ECHO_ENABLED {
+                Uart10::putc(byte);
             }
         }
         // Tab — echo spaces
-        b'\t' => {
-            if ECHO_ENABLED {
-                Uart10::puts("    ");
-            }
+        b'\t' if ECHO_ENABLED => {
+            Uart10::puts("    ");
         }
         _ => {}
     }

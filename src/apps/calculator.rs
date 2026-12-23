@@ -73,7 +73,7 @@ impl Calculator {
     /// Keyboard input when the Calculator window is focused.
     /// Returns true if the key was consumed.
     pub fn handle_key(&mut self, scancode: u8, ch: Option<char>) -> bool {
-        let consumed = match ch {
+        match ch {
             Some(digit @ '0'..='9') => {
                 self.engine.input_digit(digit);
                 true
@@ -117,8 +117,7 @@ impl Calculator {
                 }
                 _ => false,
             },
-        };
-        consumed
+        }
     }
 
     /// Handle a button press

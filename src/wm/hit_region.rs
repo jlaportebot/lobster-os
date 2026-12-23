@@ -233,15 +233,14 @@ pub fn dispatch_wheel(win_id: u32, dx: i16, dy: i16) -> bool {
 /// its client area, the client-local position (None over the chrome).
 type Pick = (u32, Option<(u32, u32)>);
 
+/// A window id with its (x, y, w, h).
+type WindowBounds = (u32, (u32, u32, u32, u32));
+
 /// Pure geometry: pick the topmost window whose full rectangle contains the
 /// point. Only that window is consulted, so a covered window's regions can
 /// never be hit "through" the window above it.
 /// `windows_top_first` holds (id, (x, y, w, h)) in descending z-order.
-fn pick_window(
-    windows_top_first: &[(u32, (u32, u32, u32, u32))],
-    sx: u32,
-    sy: u32,
-) -> Option<Pick> {
+fn pick_window(windows_top_first: &[WindowBounds], sx: u32, sy: u32) -> Option<Pick> {
     let &(id, (x, y, _, _)) = windows_top_first
         .iter()
         .find(|(_, (x, y, w, h))| sx >= *x && sx < x + w && sy >= *y && sy < y + h)?;

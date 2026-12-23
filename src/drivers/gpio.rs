@@ -4,7 +4,7 @@
 const GPIO_BASE: u64 = 0x10_7D50_4000;
 
 /// GPIO function select registers
-const GPFSEL0: u64 = GPIO_BASE + 0x00;
+const GPFSEL0: u64 = GPIO_BASE;
 const GPFSEL1: u64 = GPIO_BASE + 0x04;
 const GPFSEL2: u64 = GPIO_BASE + 0x08;
 const GPFSEL3: u64 = GPIO_BASE + 0x0C;

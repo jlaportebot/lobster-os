@@ -615,7 +615,7 @@ pub fn download_package(_url: &str, _buffer: &mut [u8]) -> Result<usize, RepoErr
 mod tests {
     use super::*;
     use alloc::string::ToString;
-    use alloc::{format, vec};
+    use alloc::vec;
 
     #[test]
     fn test_repository_config_new() {

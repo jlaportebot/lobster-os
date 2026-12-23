@@ -1,5 +1,6 @@
 //! AArch64 spinlock implementation using atomic operations
 
+#[cfg(not(feature = "std"))]
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};

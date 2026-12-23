@@ -116,7 +116,7 @@ pub fn home_path() -> String {
 pub fn login_users() -> Vec<String> {
     let mut v = alloc::vec![String::from(DEFAULT_USER)];
     for e in passwd::get_all_users() {
-        if (1000..60000).contains(&e.uid) && !v.iter().any(|n| *n == e.username) {
+        if (1000..60000).contains(&e.uid) && !v.contains(&e.username) {
             v.push(e.username);
         }
     }

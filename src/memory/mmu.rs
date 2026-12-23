@@ -259,9 +259,9 @@ unsafe fn setup_mair() {
 /// Set up TCR_EL1 (Translation Control Register)
 unsafe fn setup_tcr() {
     let tcr: u64 = (16u64 << 16)   // T1SZ = 16 (48-bit TTBR1 VA space)
-            | (16u64 << 0)        // T0SZ = 16 (48-bit TTBR0 VA space)
+            | 16u64               // T0SZ = 16 (48-bit TTBR0 VA space)
             | (0b10u64 << 30)     // TG1 = 4KB granule for TTBR1 (0b10 = 4KB)
-            | (0b00u64 << 14)     // TG0 = 4KB granule for TTBR0
+            // TG0 (bits 15:14) = 0 → 4KB granule for TTBR0
             | (3u64 << 28)        // SH1 = Inner Shareable
             | (3u64 << 12)        // SH0 = Inner Shareable
             | (1u64 << 26)        // ORGN1 = WB WA cacheable (walks coherent with Attr0)
@@ -554,6 +554,7 @@ unsafe fn map_page_via_virt(root_virt: *mut [u64; PT_ENTRIES], va: u64, pa: u64,
             // Now link — the new table is fully populated, so a TLB walk
             // after this replacement will find valid mappings.
             (*table)[idx] = next_phys | PTE_VALID | PTE_TABLE;
+            #[cfg(target_arch = "aarch64")]
             let block_va = va & !((1u64 << current_shift) - 1);
             crate::arch::cpu::dsb();
             #[cfg(target_arch = "aarch64")]

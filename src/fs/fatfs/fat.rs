@@ -41,7 +41,7 @@ pub(super) struct FatCache {
 impl FatCache {
     /// An empty cache valid for a volume with `sector_bytes`-byte sectors.
     pub(super) fn new(sector_bytes: usize) -> Self {
-        debug_assert!(sector_bytes % FAT_ENTRY_BYTES == 0);
+        debug_assert!(sector_bytes.is_multiple_of(FAT_ENTRY_BYTES));
         Self {
             sectors: Vec::new(),
         }

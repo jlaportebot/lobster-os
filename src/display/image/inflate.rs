@@ -883,7 +883,7 @@ mod tests {
     #[test]
     fn rejects_stored_length_complement_mismatch() {
         let v: &[u8] = &[0x01, 0x04, 0x00, 0x00, 0x00, b'a', b'b', b'c', b'd'];
-        let stream = zlib_frame(&v, b"x");
+        let stream = zlib_frame(v, b"x");
         assert!(matches!(
             zlib_decompress(&stream, 0),
             Err(ImageError::Corrupt(_))

@@ -53,17 +53,12 @@ pub enum TaskState {
 }
 
 /// Task priority levels
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub enum Priority {
     Low = 0,
+    #[default]
     Normal = 1,
     High = 2,
-}
-
-impl Default for Priority {
-    fn default() -> Self {
-        Priority::Normal
-    }
 }
 
 /// Saved register context for context switching
@@ -550,13 +545,13 @@ pub fn create_kernel_task(entry: fn() -> !, priority: Priority) -> Option<Pid> {
 
     // Set up initial register state
     let mut regs = TrapFrame::new();
-    regs.elr = entry as u64;
+    regs.elr = entry as *const () as u64;
     regs.sp = kern_sp;
     // SPSR: EL1h, all interrupts masked, AArch64
     // M[3:0] = 0100 (EL1h), DAIF = 1111
     regs.spsr = 0x3C4;
     // x30 = entry point (so eret goes there)
-    regs.x30 = entry as u64;
+    regs.x30 = entry as *const () as u64;
 
     let task = Task {
         pid,
@@ -583,7 +578,7 @@ pub fn create_kernel_task(entry: fn() -> !, priority: Priority) -> Option<Pid> {
         user_sp: 0,
         user_stack_base: 0,
         ttbr0_phys: 0,
-        entry_point: entry as u64,
+        entry_point: entry as *const () as u64,
         is_user: false,
         ipc_ns: 0,  // global namespace
         pid_ns: 0,  // global namespace
@@ -609,7 +604,7 @@ pub fn create_kernel_task(entry: fn() -> !, priority: Priority) -> Option<Pid> {
                 TASK_TABLE[i] = Some(task);
                 println!(
                     "[sched] Kernel task PID {} created (entry={:#018x})",
-                    pid, entry as u64
+                    pid, entry as *const () as u64
                 );
                 return Some(pid);
             }

@@ -411,7 +411,7 @@ fn check_bitmaps_and_counts(img: &Img, claimed: &[u32]) -> Result<(), String> {
 /// Parse one directory: returns (name, ino, file_type) of all live entries.
 fn parse_dir(img: &Img, dir: u32) -> Result<Vec<(String, u32, u32)>, String> {
     let raw = img.inode(dir);
-    if raw.size as usize % img.bs != 0 {
+    if !(raw.size as usize).is_multiple_of(img.bs) {
         return Err(format!("dir {} size {} not block multiple", dir, raw.size));
     }
     if raw.flags & EXT2_INDEX_FL != 0 {
@@ -603,7 +603,7 @@ fn i_blocks(ino: u32) -> u32 {
 #[test]
 fn fixture_images_are_fsck_clean_before_any_write() {
     for fixture in [FIXTURE_1K, FIXTURE_4K] {
-        with_volume(fixture, |vol| assert_clean(vol));
+        with_volume(fixture, assert_clean);
     }
 }
 

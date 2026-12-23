@@ -46,7 +46,7 @@ impl ContentPtr {
 
 impl Clone for ContentPtr {
     fn clone(&self) -> Self {
-        ContentPtr(self.0)
+        *self
     }
 }
 impl Copy for ContentPtr {}
@@ -286,6 +286,7 @@ fn moves_bottom(z: ResizeZone) -> bool {
 /// Compute the new window geometry for a resize drag, keeping the opposite
 /// edge fixed and clamping to the minimum size and the screen.
 /// Returns `(x, y, w, h)`. Pure and host-testable.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn resize_zone_geometry(
     zone: ResizeZone,

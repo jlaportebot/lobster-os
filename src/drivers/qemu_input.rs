@@ -194,39 +194,6 @@ fn raw_to_event(raw: RawEvent) -> Option<HidEvent> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn raw(ev_type: u8, dx: i16, dy: i16) -> RawEvent {
-        RawEvent {
-            ev_type,
-            flags: 0,
-            x: 0,
-            y: 0,
-            dx,
-            dy,
-            btn: 0,
-            key: 0,
-            reserved: [0; 6],
-        }
-    }
-
-    #[test]
-    fn wheel_event_decodes_notches() {
-        assert_eq!(
-            raw_to_event(raw(EV_MOUSE_WHEEL, 0, -1)),
-            Some(HidEvent::MouseWheel { dx: 0, dy: -1 })
-        );
-        assert_eq!(
-            raw_to_event(raw(EV_MOUSE_WHEEL, 0, 1)),
-            Some(HidEvent::MouseWheel { dx: 0, dy: 1 })
-        );
-        // Unknown event types stay dropped
-        assert_eq!(raw_to_event(raw(0xFF, 0, 0)), None);
-    }
-}
-
 /// Get current modifier state from the QEMU input device
 pub fn modifiers() -> u8 {
     unsafe { MODIFIERS }
@@ -265,5 +232,38 @@ pub fn init() {
             INPUT_MMIO_BASE,
             unsafe { mmio_read32(INPUT_MMIO_BASE) }
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn raw(ev_type: u8, dx: i16, dy: i16) -> RawEvent {
+        RawEvent {
+            ev_type,
+            flags: 0,
+            x: 0,
+            y: 0,
+            dx,
+            dy,
+            btn: 0,
+            key: 0,
+            reserved: [0; 6],
+        }
+    }
+
+    #[test]
+    fn wheel_event_decodes_notches() {
+        assert_eq!(
+            raw_to_event(raw(EV_MOUSE_WHEEL, 0, -1)),
+            Some(HidEvent::MouseWheel { dx: 0, dy: -1 })
+        );
+        assert_eq!(
+            raw_to_event(raw(EV_MOUSE_WHEEL, 0, 1)),
+            Some(HidEvent::MouseWheel { dx: 0, dy: 1 })
+        );
+        // Unknown event types stay dropped
+        assert_eq!(raw_to_event(raw(0xFF, 0, 0)), None);
     }
 }

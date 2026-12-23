@@ -274,7 +274,7 @@ impl Terminal {
                 // ESC - start of escape sequence
                 self.send_input(b"\x1b");
             }
-            c if c >= 32 && c <= 126 => {
+            c if (32..=126).contains(&c) => {
                 self.send_input(&[c]);
             }
             _ => {}
@@ -307,11 +307,8 @@ impl Terminal {
                 _ => {}
             }
         } else if alt {
-            match scancode {
-                0x2B => {
-                    // Alt+Tab - cycle focus (handled by WM)
-                }
-                _ => {}
+            if scancode == 0x2B {
+                // Alt+Tab - cycle focus (handled by WM)
             }
         } else {
             // Regular key
@@ -336,59 +333,57 @@ impl Terminal {
     /// Render the terminal to the framebuffer using ScreenBuffer cells
     pub fn render(&self, fb: &crate::display::fb::FramebufferInfo, registry: &WidgetTable) {
         if let Some(id) = self.widget_id {
-            if let Some(widget) = registry.get(id) {
-                if let crate::wm::widget::WidgetKind::TextInput(input) = widget {
-                    let theme = crate::wm::theme::current();
-                    let px = input.x;
-                    let py = input.y;
+            if let Some(crate::wm::widget::WidgetKind::TextInput(input)) = registry.get(id) {
+                let theme = crate::wm::theme::current();
+                let px = input.x;
+                let py = input.y;
 
-                    // Draw background
-                    crate::wm::widget::fill_rect(fb, px, py, input.w, input.h, theme.input_bg);
+                // Draw background
+                crate::wm::widget::fill_rect(fb, px, py, input.w, input.h, theme.input_bg);
 
-                    // Draw visible screen lines from ScreenBuffer
-                    let line_height = 16;
-                    let char_width = 8;
-                    let visible_rows = (input.h / line_height) as usize;
+                // Draw visible screen lines from ScreenBuffer
+                let line_height = 16;
+                let char_width = 8;
+                let visible_rows = (input.h / line_height) as usize;
 
-                    for i in 0..visible_rows.min(self.screen.rows) {
-                        let row_idx = self.scrollback_offset + i;
-                        if row_idx < self.screen.rows {
-                            let y = py + 4 + (i as u32 * line_height);
-                            // Draw each cell in the row
-                            for col in 0..self.screen.cols.min((input.w / char_width) as usize) {
-                                let cell = &self.screen.cells[row_idx][col];
-                                let x = px + 4 + (col as u32 * char_width);
-                                if cell.ch != ' ' {
-                                    crate::display::graphics::draw_text(
-                                        fb,
-                                        x,
-                                        y,
-                                        &cell.ch.to_string(),
-                                        cell.fg,
-                                        cell.bg,
-                                    );
-                                }
+                for i in 0..visible_rows.min(self.screen.rows) {
+                    let row_idx = self.scrollback_offset + i;
+                    if row_idx < self.screen.rows {
+                        let y = py + 4 + (i as u32 * line_height);
+                        // Draw each cell in the row
+                        for col in 0..self.screen.cols.min((input.w / char_width) as usize) {
+                            let cell = &self.screen.cells[row_idx][col];
+                            let x = px + 4 + (col as u32 * char_width);
+                            if cell.ch != ' ' {
+                                crate::display::graphics::draw_text(
+                                    fb,
+                                    x,
+                                    y,
+                                    &cell.ch.to_string(),
+                                    cell.fg,
+                                    cell.bg,
+                                );
                             }
                         }
                     }
+                }
 
-                    // Draw cursor if not in scrollback and cursor is enabled
-                    if self.scrollback_offset == 0 && self.dec_tcem {
-                        let cursor_row = self.screen.cursor_row;
-                        let cursor_col = self.screen.cursor_col;
-                        if cursor_row < self.screen.rows && cursor_col < self.screen.cols {
-                            let cx = px + 4 + (cursor_col as u32 * char_width);
-                            let cy = py + 4 + (cursor_row as u32 * line_height);
-                            // Draw cursor block
-                            crate::wm::widget::fill_rect(
-                                fb,
-                                cx,
-                                cy,
-                                char_width,
-                                line_height,
-                                theme.input_text,
-                            );
-                        }
+                // Draw cursor if not in scrollback and cursor is enabled
+                if self.scrollback_offset == 0 && self.dec_tcem {
+                    let cursor_row = self.screen.cursor_row;
+                    let cursor_col = self.screen.cursor_col;
+                    if cursor_row < self.screen.rows && cursor_col < self.screen.cols {
+                        let cx = px + 4 + (cursor_col as u32 * char_width);
+                        let cy = py + 4 + (cursor_row as u32 * line_height);
+                        // Draw cursor block
+                        crate::wm::widget::fill_rect(
+                            fb,
+                            cx,
+                            cy,
+                            char_width,
+                            line_height,
+                            theme.input_text,
+                        );
                     }
                 }
             }
@@ -496,17 +491,15 @@ pub fn create_terminal_window(
 
     // Initialize terminal PTY if not already done
     // On QEMU, PTY may fail (no scheduler task context) — still create the window
-    if term.pty_master_fd.is_none() {
-        if term.init().is_err() {
-            #[cfg(feature = "qemu_raspi5b")]
-            {
-                println!("[terminal] PTY unavailable on QEMU — creating window without PTY");
-            }
-            #[cfg(not(feature = "qemu"))]
-            {
-                println!("[terminal] Failed to initialize PTY");
-                return None;
-            }
+    if term.pty_master_fd.is_none() && term.init().is_err() {
+        #[cfg(feature = "qemu_raspi5b")]
+        {
+            println!("[terminal] PTY unavailable on QEMU — creating window without PTY");
+        }
+        #[cfg(not(feature = "qemu"))]
+        {
+            println!("[terminal] Failed to initialize PTY");
+            return None;
         }
     }
 

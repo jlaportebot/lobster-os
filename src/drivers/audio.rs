@@ -16,7 +16,7 @@ use crate::println;
 // PWM controller base (mapped via device region)
 const PWM_BASE: u64 = 0x10_7C00_C000;
 
-const PWM_CTL: u64 = PWM_BASE + 0x00; // Control
+const PWM_CTL: u64 = PWM_BASE; // Control
 const PWM_STA: u64 = PWM_BASE + 0x04; // Status
 const PWM_DMAC: u64 = PWM_BASE + 0x08; // DMA Control
 const PWM_RNG1: u64 = PWM_BASE + 0x10; // Range1
@@ -342,7 +342,7 @@ pub fn beep(freq: u32, duration_ms: u32) {
         }
 
         // Periodically pump the FIFO
-        if sample_num % 64 == 0 {
+        if sample_num.is_multiple_of(64) {
             for _ in 0..64 {
                 if !pump_sample() {
                     break;
@@ -411,7 +411,7 @@ pub fn tone(freq: u32, duration_ms: u32, vol: u8) {
             pump_sample();
         }
 
-        if sample_num % 64 == 0 {
+        if sample_num.is_multiple_of(64) {
             for _ in 0..64 {
                 if !pump_sample() {
                     break;

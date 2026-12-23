@@ -25,7 +25,7 @@ const MAILBOX_BASE: u64 = 0xFE_00_B880; // BCM2711 (QEMU raspi4b)
 #[cfg(feature = "qemu_raspi5b")]
 const MAILBOX_BASE: u64 = 0x7C00_B880; // BCM2711-style at peri_base (0x7C000000) + 0xB880 (QEMU raspi5b)
 
-const MAILBOX_READ: u64 = MAILBOX_BASE + 0x00;
+const MAILBOX_READ: u64 = MAILBOX_BASE;
 const MAILBOX_STATUS: u64 = MAILBOX_BASE + 0x18;
 const MAILBOX_WRITE: u64 = MAILBOX_BASE + 0x20;
 
@@ -407,9 +407,7 @@ unsafe fn build_single_tag(tag_id: u32, data_words: &[u32]) -> usize {
     PROPERTY_BUFFER[3] = (data_len * 4) as u32; // Buffer size in bytes
     PROPERTY_BUFFER[4] = 0; // Request code = 0
 
-    for i in 0..data_len {
-        PROPERTY_BUFFER[5 + i] = data_words[i];
-    }
+    PROPERTY_BUFFER[5..5 + data_len].copy_from_slice(&data_words[..data_len]);
 
     // End tag
     PROPERTY_BUFFER[5 + data_len] = 0;
@@ -764,7 +762,7 @@ pub struct EdidDisplayParams {
 }
 
 /// EDID detailed timing descriptor
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct EdidDetailedTiming {
     pub pixel_clock: u32, // in 10kHz units
     pub h_active: u16,
@@ -954,27 +952,6 @@ fn parse_detailed_timing(data: &[u8]) -> EdidDetailedTiming {
     }
 }
 
-impl Default for EdidDetailedTiming {
-    fn default() -> Self {
-        EdidDetailedTiming {
-            pixel_clock: 0,
-            h_active: 0,
-            h_blanking: 0,
-            v_active: 0,
-            v_blanking: 0,
-            h_sync_offset: 0,
-            h_sync_pulse: 0,
-            v_sync_offset: 0,
-            v_sync_pulse: 0,
-            h_image_size: 0,
-            v_image_size: 0,
-            h_border: 0,
-            v_border: 0,
-            flags: 0,
-        }
-    }
-}
-
 /// Read an EDID block from the display
 pub fn get_edid_block(block_num: u32) -> [u8; 128] {
     let mut result = [0u8; 128];
@@ -1011,7 +988,7 @@ pub fn edid_preferred_resolution() -> Option<(u32, u32)> {
     // Host `std` test builds have no mailbox hardware.
     #[cfg(feature = "std")]
     {
-        return None;
+        None
     }
     #[cfg(not(feature = "std"))]
     match read_edid() {

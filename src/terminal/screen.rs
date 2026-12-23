@@ -84,9 +84,9 @@ pub fn sgr_attr_from(params: &[u8]) -> (u32, u32, bool, bool, bool) {
                     _ => WHITE,
                 }
             }
-            38 => {
+            38
                 // Extended foreground color: 38:5:n (256-color) or 38:2:r:g:b (truecolor)
-                if i + 1 < params.len() {
+                if i + 1 < params.len() => {
                     match params[i + 1] {
                         5 => {
                             // 256-color palette
@@ -109,7 +109,6 @@ pub fn sgr_attr_from(params: &[u8]) -> (u32, u32, bool, bool, bool) {
                         _ => {}
                     }
                 }
-            }
             39 => {
                 // Default foreground
                 fg = WHITE;
@@ -127,9 +126,9 @@ pub fn sgr_attr_from(params: &[u8]) -> (u32, u32, bool, bool, bool) {
                     _ => BLACK,
                 }
             }
-            48 => {
+            48
                 // Extended background color: 48:5:n (256-color) or 48:2:r:g:b (truecolor)
-                if i + 1 < params.len() {
+                if i + 1 < params.len() => {
                     match params[i + 1] {
                         5 => {
                             // 256-color palette
@@ -152,7 +151,6 @@ pub fn sgr_attr_from(params: &[u8]) -> (u32, u32, bool, bool, bool) {
                         _ => {}
                     }
                 }
-            }
             49 => {
                 // Default background
                 bg = BLACK;

@@ -20,7 +20,7 @@ pub fn mark() {
 /// Whether static apps should render this tick (dirty or heartbeat).
 pub fn should_render_static() -> bool {
     let frame = FRAME.fetch_add(1, Ordering::Relaxed);
-    if frame % 30 == 0 {
+    if frame.is_multiple_of(30) {
         return true; // 1s heartbeat correctness net
     }
     DIRTY.swap(false, Ordering::AcqRel)

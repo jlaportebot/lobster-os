@@ -547,12 +547,7 @@ pub unsafe fn io_read_block(
         len as u32
     };
 
-    let arg = (0 << 31)
-        | (block_mode << 30)
-        | (fn_num << 28)
-        | (op_code << 27)
-        | (addr << 9)
-        | (count & 0x1FF);
+    let arg = (block_mode << 30) | (fn_num << 28) | (op_code << 27) | (addr << 9) | (count & 0x1FF);
 
     clear_interrupts();
 

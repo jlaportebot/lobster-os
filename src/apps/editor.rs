@@ -1032,7 +1032,7 @@ mod tabs {
                 }
                 _ => {
                     if let Some(c) = crate::usb::hid::scancode_to_ascii(scancode, shift) {
-                        if c >= ' ' && c <= '~' {
+                        if (' '..='~').contains(&c) {
                             if let Some(p) = self.prompt.as_mut() {
                                 if p.text.len() < MAX_PROMPT {
                                     p.text.push(c);
@@ -1059,7 +1059,7 @@ mod tabs {
                 SC_LEFT => e.move_left(),
                 SC_RIGHT => e.move_right(),
                 _ => match crate::usb::hid::scancode_to_ascii(scancode, shift) {
-                    Some(c) if c >= ' ' && c <= '~' => e.insert_char(c),
+                    Some(c) if (' '..='~').contains(&c) => e.insert_char(c),
                     _ => return false,
                 },
             }
@@ -1208,7 +1208,7 @@ mod tabs {
         let pristine = cur.filename.is_none()
             && !cur.modified
             && cur.buffer.len() <= 1
-            && cur.buffer.first().map_or(true, |l| l.is_empty());
+            && cur.buffer.first().is_none_or(|l| l.is_empty());
         if pristine {
             Some(a.active)
         } else {

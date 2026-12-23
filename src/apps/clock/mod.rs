@@ -582,6 +582,7 @@ fn render_stopwatch_buttons(
 }
 
 /// One stopwatch row button at `which` (0=Start/Stop, 1=Lap, 2=Reset).
+#[allow(clippy::too_many_arguments)]
 fn sw_button(
     target: &FramebufferInfo,
     win_id: u32,
@@ -689,6 +690,7 @@ fn render_timer_readout(target: &FramebufferInfo, cx: u32, cy: u32, cw: u32, rem
 }
 
 /// One − value + row (label left, value centre, −/+ right).
+#[allow(clippy::too_many_arguments)]
 fn render_timer_adjust_row(
     target: &FramebufferInfo,
     win_id: u32,
@@ -832,6 +834,7 @@ fn render_tab_bar(
 }
 
 /// Button: filled rect + centred label + hit region.
+#[allow(clippy::too_many_arguments)]
 fn draw_button(
     target: &FramebufferInfo,
     win_id: u32,

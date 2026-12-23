@@ -185,7 +185,7 @@ pub mod sha1 {
     const K: [u32; 4] = [0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC, 0xCA62C1D6];
 
     fn rotl32(x: u32, n: u32) -> u32 {
-        (x << n) | (x >> (32 - n))
+        x.rotate_left(n)
     }
 
     fn f1(b: u32, c: u32, d: u32) -> u32 {
@@ -867,7 +867,7 @@ fn verify_eapol_key_mic(ptk_kck: &[u8; 16], frame: &EapolKeyFrame, key_data: &[u
     let computed_mic = sha1::hmac_sha1(ptk_kck, &frame_for_mic);
 
     // Compare first 16 bytes (128 bits)
-    &computed_mic[..16] == &frame.key_mic[..]
+    computed_mic[..16] == frame.key_mic[..]
 }
 
 /// PRF-512 using HMAC-SHA1 for WPA2 key derivation
@@ -1205,9 +1205,9 @@ fn process_eapol_frame_internal(data: &[u8]) {
 
         unsafe {
             match WIFI.handshake_state {
-                HandshakeState::WaitingM1 => {
+                HandshakeState::WaitingM1
                     // M1: AP → STA, has ANonce, no MIC
-                    if !has_mic && is_pairwise {
+                    if !has_mic && is_pairwise => {
                         WIFI.anonce.copy_from_slice(&frame.key_nonce);
                         // Capture AP MAC from frame (sender address would be in Ethernet header)
                         // For now, use the BSSID we connected to
@@ -1235,10 +1235,9 @@ fn process_eapol_frame_internal(data: &[u8]) {
                             println!("[wifi] EAPOL M1 received, M2 sent, waiting for M3");
                         }
                     }
-                }
-                HandshakeState::WaitingM3 => {
+                HandshakeState::WaitingM3
                     // M3: AP → STA, has GTK, MIC, encrypted
-                    if has_mic && !is_pairwise {
+                    if has_mic && !is_pairwise => {
                         // Verify MIC with PTK KCK
                         if verify_eapol_key_mic(
                             &WIFI.ptk[..16].try_into().unwrap(),
@@ -1268,7 +1267,6 @@ fn process_eapol_frame_internal(data: &[u8]) {
                             println!("[wifi] EAPOL M3 MIC verification FAILED");
                         }
                     }
-                }
                 _ => {}
             }
         }
@@ -1516,8 +1514,8 @@ unsafe fn socsram_init() {
     let num_banks = 128u32;
     for bank in 0..num_banks {
         let bankidx = (1 << 8) | (1 << 9) | bank; // Enable + write enable + bank index
-        bp_write32(base + 0x00, bankidx); // BANKIDX
-                                          // Bank PDA (power-down array) — set to 0 to enable
+        bp_write32(base, bankidx); // BANKIDX
+                                   // Bank PDA (power-down array) — set to 0 to enable
         bp_write32(base + 0x04, 0); // BANKPDA
     }
 
@@ -1662,7 +1660,7 @@ unsafe fn download_firmware_to_chip(firmware: &[u8], clm_blob: &[u8]) -> Result<
         offset += chunk.len();
 
         // Progress indicator every 64KB
-        if offset % (16 * BLOCK_SIZE) == 0 || offset == firmware.len() {
+        if offset.is_multiple_of(16 * BLOCK_SIZE) || offset == firmware.len() {
             println!(
                 "[wifi] Firmware download: {}/{} bytes ({}%)",
                 offset,
@@ -2325,9 +2323,9 @@ unsafe fn parse_security_from_ies(data: &[u8], ie_offset: usize, data_len: usize
                     }
                 }
             }
-            0xDD => {
+            0xDD
                 // Vendor Specific IE - could be WPA (Microsoft) or WPA3
-                if len >= 4 && ie_data[0] == 0x00 && ie_data[1] == 0x50 && ie_data[2] == 0xF2 {
+                if len >= 4 && ie_data[0] == 0x00 && ie_data[1] == 0x50 && ie_data[2] == 0xF2 => {
                     // Microsoft OUI: 00:50:F2
                     let oui_type = ie_data[3];
                     if oui_type == 1 {
@@ -2336,7 +2334,6 @@ unsafe fn parse_security_from_ies(data: &[u8], ie_offset: usize, data_len: usize
                         has_wpa3 = true; // WPA3 (SAE)
                     }
                 }
-            }
             _ => {}
         }
 
@@ -2477,13 +2474,11 @@ unsafe fn check_roam_candidate() {
 
         // Found same SSID - check if significantly better
         let rssi_diff = result.rssi - WIFI.current_ap_rssi;
-        if rssi_diff > WIFI.roam_threshold_db {
-            if result.rssi > best_rssi {
-                best_rssi = result.rssi;
-                best_bssid = result.bssid;
-                best_channel = result.channel;
-                found_better = true;
-            }
+        if rssi_diff > WIFI.roam_threshold_db && result.rssi > best_rssi {
+            best_rssi = result.rssi;
+            best_bssid = result.bssid;
+            best_channel = result.channel;
+            found_better = true;
         }
     }
 
@@ -2598,7 +2593,7 @@ unsafe fn wifi_receive(buf: &mut [u8]) -> usize {
             let _offset = rx_tmp[2] as usize;
             let flags = rx_tmp[3];
 
-            if frame_len < SDPCM_HEADER_LEN || frame_len > RX_BUF_SIZE {
+            if !(SDPCM_HEADER_LEN..=RX_BUF_SIZE).contains(&frame_len) {
                 return 0;
             }
 

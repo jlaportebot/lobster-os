@@ -887,11 +887,7 @@ fn extract_package(pkg: &Package) -> Result<(), InstallError> {
             if component.is_empty() {
                 continue;
             }
-            if parent_path.is_empty() {
-                parent_path.push('/');
-            } else {
-                parent_path.push('/');
-            }
+            parent_path.push('/');
             parent_path.push_str(component);
 
             // Check if this is the file itself (last component)
@@ -966,7 +962,7 @@ fn run_script(script: &str) -> Result<(), InstallError> {
 
         // Execute via shell command processor
         // We need to parse and execute the command
-        let mut args: [&str; 32] = [&""; 32];
+        let mut args: [&str; 32] = [""; 32];
         let mut argc = 0;
         for part in line.split_whitespace() {
             if argc < 32 {

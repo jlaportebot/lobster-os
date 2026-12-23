@@ -686,7 +686,7 @@ fn parse_csd(csd: &[u32; 4], high_capacity: bool) -> (u64, u64, u32) {
             | (((csd[1] as u64 >> 24) & 0xFF) << 10);
         // C_SIZE_MULT: bits [49:47] → csd[3] bits [15:13] approximately
         let c_size_mult = ((csd[3] >> 7) & 0x07) as u64;
-        if read_bl_len < 9 || read_bl_len > 12 || c_size == 0xFFF {
+        if !(9..=12).contains(&read_bl_len) || c_size == 0xFFF {
             crate::println!("[emmc] WARNING: CSD parse failed, using defaults");
             return (32 * 1024 * 1024 * 1024, 67_108_864, 512); // Default 32GB
         }

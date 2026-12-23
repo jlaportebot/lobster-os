@@ -9,6 +9,7 @@
 
 use crate::drivers::uart::Uart10;
 use crate::net::fetch::{classify, Completion, DeviceState, FetchError};
+use alloc::vec;
 
 /// MMIO base address for the lobster-net device
 const LOBSTER_NET_BASE: u64 = 0x7D00_9000;
@@ -226,8 +227,7 @@ fn wait_for_response() -> Result<(u16, alloc::vec::Vec<u8>, bool), FetchError> {
 }
 
 fn read_body(len: usize) -> alloc::vec::Vec<u8> {
-    let mut body = alloc::vec::Vec::new();
-    body.resize(len, 0);
+    let mut body = vec![0; len];
     // SAFETY: `len` was validated against the device's response buffer size.
     unsafe {
         crate::drivers::mmio::read_bytes(LOBSTER_NET_BASE + LOBSTER_NET_RESP_DATA, &mut body);

@@ -673,7 +673,7 @@ mod tests {
         let anchor = Rect::new(100, 150, LIST_W, ANCHOR_H);
         open_on(OWNER, anchor, &many, &keys, (0, DISMISS), (SCREEN_W, 300));
         let visible = POPUP.lock().visible_rows;
-        assert!(visible >= 1 && visible < MAX_ITEMS, "visible = {visible}");
+        assert!((1..MAX_ITEMS).contains(&visible), "visible = {visible}");
         for _ in 0..MAX_ITEMS {
             handle_key(SC_DOWN);
         }

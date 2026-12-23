@@ -96,7 +96,7 @@ impl ImageViewer {
             let row = (cy - img_y) / checker_size;
             while cx < x + width {
                 let col = (cx - x) / checker_size;
-                let color = if (row + col) % 2 == 0 {
+                let color = if (row + col).is_multiple_of(2) {
                     0x1A1A1A
                 } else {
                     0x2A2A2A
@@ -202,7 +202,7 @@ pub mod bmp_view {
         let width = i32::from_le_bytes([data[18], data[19], data[20], data[21]]);
         let height_raw = i32::from_le_bytes([data[22], data[23], data[24], data[25]]);
         let bpp = u16::from_le_bytes([data[28], data[29]]);
-        if width <= 0 || height_raw == 0 || bpp < 24 || bpp > 32 {
+        if width <= 0 || height_raw == 0 || !(24..=32).contains(&bpp) {
             return None;
         }
         let top_down = height_raw < 0;

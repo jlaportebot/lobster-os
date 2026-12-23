@@ -47,7 +47,6 @@ pub fn open_and_select(topic_index: usize) -> u32 {
     let count = content::topics().len();
     let st = state::get();
     st.go_to(topic_index.min(count.saturating_sub(1)));
-    drop(st);
     open_window()
 }
 
