@@ -10,7 +10,20 @@ use crate::cmdline::{LineError, LineQueue, SerialLine};
 use crate::drivers::uart::Uart10;
 #[cfg(target_arch = "aarch64")]
 use crate::memory::devmap::{mmio, UART_RX_PHYS};
-use core::sync::atomic::{AtomicBool, Ordering};
+use crate::shell::history::{self, Recall};
+use crate::sync::spinlock::Spinlock;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+/// Progress through an escape sequence from an arrow or other special key.
+static ESCAPE: AtomicU8 = AtomicU8::new(ESCAPE_NONE);
+const ESCAPE_NONE: u8 = 0;
+/// ESC has arrived.
+const ESCAPE_STARTED: u8 = 1;
+/// `ESC [` has arrived; parameters and the final byte follow.
+const ESCAPE_CSI: u8 = 2;
+
+/// Where the console keyboard is in the history.
+static RECALL: Spinlock<Recall> = Spinlock::new(Recall::new());
 
 /// UART10 GIC SPI number
 pub const UART10_SPI: u32 = 121;
@@ -260,8 +273,11 @@ fn refuse(err: LineError) {
 
 /// Process a single byte through the line editor
 unsafe fn process_byte(byte: u8) {
-    if is_crlf_tail(byte) {
+    if is_crlf_tail(byte) || take_escape(byte) {
         return;
+    }
+    if matches!(byte, b'\r' | b'\n' | 0x03) {
+        RECALL.lock().reset();
     }
     match byte {
         // Backspace / Delete
@@ -284,6 +300,35 @@ unsafe fn process_byte(byte: u8) {
         b'\t' => type_byte(b' '),
         0x80..=0xFF => input().reject(),
         _ => {}
+    }
+}
+
+/// Consume `byte` if it belongs to an escape sequence; Up and Down recall.
+unsafe fn take_escape(byte: u8) -> bool {
+    let state = ESCAPE.load(Ordering::Relaxed);
+    let (next, is_taken) = match (state, byte) {
+        (_, 0x1B) => (ESCAPE_STARTED, true),
+        (ESCAPE_STARTED, b'[') => (ESCAPE_CSI, true),
+        (ESCAPE_CSI, 0x20..=0x3F) => (ESCAPE_CSI, true),
+        (ESCAPE_CSI, 0x40..=0x7E) => (ESCAPE_NONE, true),
+        _ => (ESCAPE_NONE, false),
+    };
+    ESCAPE.store(next, Ordering::Relaxed);
+    if state == ESCAPE_CSI && matches!(byte, b'A' | b'B') {
+        recall(byte == b'A');
+    }
+    is_taken
+}
+
+/// Replace the typed line with the one before or after it in the history.
+unsafe fn recall(is_older: bool) {
+    let typed = alloc::string::String::from(input().as_str());
+    let Some(line) = history::step(&mut RECALL.lock(), is_older, &typed) else {
+        return;
+    };
+    erase_echoed(input().clear());
+    for byte in line.bytes() {
+        type_byte(byte);
     }
 }
 
