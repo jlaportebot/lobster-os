@@ -932,6 +932,7 @@ mod tests {
 
     #[test]
     fn stopwatch_start_stop_accumulates() {
+        let _guard = crate::test_support::serial_guard();
         stopwatch_reset();
         assert!(!get().stopwatch_running);
         stopwatch_start();
@@ -945,6 +946,7 @@ mod tests {
 
     #[test]
     fn stopwatch_laps_keep_last_five() {
+        let _guard = crate::test_support::serial_guard();
         stopwatch_reset();
         for _ in 0..7 {
             stopwatch_lap();
@@ -954,6 +956,7 @@ mod tests {
 
     #[test]
     fn timer_adjust_clamps_at_zero() {
+        let _guard = crate::test_support::serial_guard();
         timer_reset();
         timer_set(60);
         timer_adjust_minutes(-100);
@@ -962,6 +965,7 @@ mod tests {
 
     #[test]
     fn timer_counts_down_and_finishes_once() {
+        let _guard = crate::test_support::serial_guard();
         timer_reset();
         timer_set(1);
         {
@@ -981,6 +985,7 @@ mod tests {
 
     #[test]
     fn timer_toggle_sets_done_flag() {
+        let _guard = crate::test_support::serial_guard();
         timer_reset();
         timer_set(1);
         let c = get();
@@ -1024,6 +1029,7 @@ mod tests {
 
     #[test]
     fn lap_enabled_only_while_running() {
+        let _guard = crate::test_support::serial_guard();
         stopwatch_reset();
         assert!(!get().stopwatch_running);
         stopwatch_start();
