@@ -276,3 +276,19 @@ fn a_wrong_dotdot_no_cut_explains_makes_the_volume_read_only() {
     let vol = FatVolume::mount(&disk, 0).unwrap();
     assert!(vol.read_only_reason().is_some());
 }
+
+#[test]
+fn a_cut_while_the_marks_change_leaves_the_fat_copies_equal_after_mount() {
+    for cut in 0.. {
+        let disk = TestDisk::formatted();
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        disk.cut_after.set(cut);
+        let done = vol.write_file("/a", b"a").and_then(|()| vol.unmount());
+        disk.heal();
+        FatVolume::mount(&disk, 0).unwrap().unmount().unwrap();
+        assert_only_lost(&disk, &format!("cut {cut}"));
+        if done.is_ok() {
+            break;
+        }
+    }
+}
