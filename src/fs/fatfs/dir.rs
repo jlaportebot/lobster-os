@@ -6,6 +6,12 @@ use super::FatTimestamp;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+/// Offset of the creation-time tenths, valid from 0 to 199.
+pub(super) const OFF_TENTHS: usize = 13;
+/// Tenths value marking the source of a rename that is under way. The new
+/// name never carries it.
+pub(super) const MOVING: u8 = 0xFF;
+
 /// Size of a single directory entry (always 32 bytes).
 pub(super) const DIR_ENTRY_SIZE: usize = 32;
 

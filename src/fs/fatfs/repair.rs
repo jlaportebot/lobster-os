@@ -1,28 +1,32 @@
 //! What a read-write mount does with a volume that was not unmounted.
 //!
-//! First the whole tree is surveyed without writing. A cut rename leaves two
-//! identical entries on one chain: the second is removed, the chain is never
-//! freed. Anything the survey cannot explain makes the volume read-only.
-//! Clusters nothing refers to are counted and left alone.
+//! First the whole tree is surveyed without writing. A cut rename can leave
+//! two names on one chain, the old one marked: the marked one is removed and
+//! the chain is never freed. A mark on the only name means the rename did not
+//! happen, and is cleared. Anything else the survey cannot explain, two
+//! unmarked names included, makes the volume read-only. Clusters nothing
+//! refers to are counted and left alone.
 
-use super::dir::DIR_ENTRY_SIZE;
+use super::dir::{DIR_ENTRY_SIZE, MOVING, OFF_TENTHS};
 use super::directory::{Found, Slot};
 use super::fat::{FAT_BAD, FAT_EOC_MIN, FAT_FREE, FIRST_DATA_CLUSTER};
 use super::names::fold;
 use super::{FatError, FatVolume};
-use alloc::collections::BTreeSet;
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 
 /// Offset of the attribute byte of a short entry.
 const OFF_ATTR: usize = 11;
-/// Offset of the first metadata byte after the name, attributes and case bits.
-const OFF_METADATA: usize = 13;
+/// Offset of the first metadata byte a rename carries over unchanged.
+const OFF_METADATA: usize = OFF_TENTHS + 1;
 
 /// What the mount-time check of a dirty volume did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct RepairReport {
-    /// Second names of cut renames that were removed.
+    /// Old names of cut renames that were removed.
     pub removed_names: u32,
+    /// Marks of renames that did not happen, cleared.
+    pub cleared_marks: u32,
     /// Directories whose ".." was pointed at their parent again.
     pub fixed_parents: u32,
     /// Long-name slots without a short entry that were removed.
@@ -64,16 +68,19 @@ struct Survey {
     firsts: Bitmap,
     /// Every cluster of every chain seen.
     used: Bitmap,
-    /// Directories in visiting order, each with its parent.
+    /// Directories in visiting order, each with the directory holding it.
     dirs: Vec<(u32, u32)>,
+    /// What ".." says in each of `dirs`, in the same order.
+    dotdots: Vec<u32>,
+    /// Entries that carry the rename mark.
+    marked: Vec<Found>,
     /// Entries whose first cluster an earlier entry has, each with the
     /// directory holding it.
     seconds: Vec<(u32, Found)>,
-    /// Second names of empty files, and orphaned long-name slots.
+    /// Entry sets to remove: old names and orphaned long-name slots.
     stale: Vec<Vec<Slot>>,
-    /// Directories whose ".." does not name their parent: the directory, the
-    /// parent and what ".." says.
-    parents: Vec<(u32, u32, u32)>,
+    /// Directories whose ".." must name the parent given.
+    parents: Vec<(u32, u32)>,
     /// Clusters that must become the end of their chain.
     trims: Vec<u32>,
     report: RepairReport,
@@ -85,22 +92,41 @@ fn same_metadata(a: &Found, b: &Found) -> bool {
     a[OFF_ATTR] == b[OFF_ATTR] && a[OFF_METADATA..] == b[OFF_METADATA..]
 }
 
-/// The empty files of one directory that have a second name from a cut rename.
-fn empty_seconds(entries: &[Found]) -> Vec<Vec<Slot>> {
-    let empty = |e: &Found| !e.entry.is_dir() && e.entry.cluster() == 0;
-    let mut out = Vec::new();
-    for (i, second) in entries.iter().enumerate().filter(|(_, e)| empty(e)) {
-        let twin = entries[..i].iter().any(|first| {
-            empty(first)
-                && same_metadata(first, second)
-                && (first.entry.name == second.entry.name
-                    || fold(&first.name) == fold(&second.name))
-        });
-        if twin {
-            out.push(second.slots.clone());
+fn is_marked(found: &Found) -> bool {
+    found.entry.raw[OFF_TENTHS] == MOVING
+}
+
+/// An empty file has no chain to share, so a marked one finds its new name
+/// only in its own directory. Returns it if that name is there.
+fn has_empty_twin(entries: &[Found], old: &Found) -> bool {
+    entries.iter().any(|new| {
+        !is_marked(new)
+            && !new.entry.is_dir()
+            && new.entry.cluster() == 0
+            && same_metadata(new, old)
+            && (new.entry.name == old.entry.name || fold(&new.name) == fold(&old.name))
+    })
+}
+
+/// The names one chain has, with the directory holding each.
+struct Names(Vec<(u32, Found)>);
+
+impl Names {
+    /// Which name stays: the only unmarked one, if the rest are its copies.
+    fn keeper(&self) -> Result<usize, FatError> {
+        let mut unmarked = self.0.iter().enumerate().filter(|(_, n)| !is_marked(&n.1));
+        let (Some((keep, kept)), None) = (unmarked.next(), unmarked.next()) else {
+            return Err(FatError::Corrupt("two names for one file, neither marked"));
+        };
+        match self
+            .0
+            .iter()
+            .all(|(_, other)| same_metadata(&kept.1, other))
+        {
+            true => Ok(keep),
+            false => Err(FatError::Corrupt("different entries share a cluster")),
         }
     }
-    out
 }
 
 impl FatVolume<'_> {
@@ -130,6 +156,8 @@ impl FatVolume<'_> {
             firsts: Bitmap::new(bits)?,
             used: Bitmap::new(bits)?,
             dirs: Vec::from([(root, root)]),
+            dotdots: Vec::from([0]),
+            marked: Vec::new(),
             seconds: Vec::new(),
             stale: Vec::new(),
             parents: Vec::new(),
@@ -143,8 +171,7 @@ impl FatVolume<'_> {
             self.survey_dir(&mut survey, dir)?;
             next += 1;
         }
-        self.check_seconds(&survey)?;
-        self.check_parents(&survey)?;
+        self.settle_shared(&mut survey)?;
         survey.report.lost_clusters += self.count_lost(&survey.used)?;
         Ok(survey)
     }
@@ -166,9 +193,16 @@ impl FatVolume<'_> {
         survey
             .stale
             .extend(orphans.into_iter().map(|s| Vec::from([s])));
-        let empties = empty_seconds(&entries);
-        survey.report.removed_names += empties.len() as u32;
-        survey.stale.extend(empties);
+        for old in entries.iter().filter(|e| is_marked(e)) {
+            if old.entry.is_dir() || old.entry.cluster() != 0 {
+                survey.marked.push(old.clone());
+            } else if has_empty_twin(&entries, old) {
+                survey.report.removed_names += 1;
+                survey.stale.push(old.slots.clone());
+            } else {
+                survey.marked.push(old.clone());
+            }
+        }
         for found in entries {
             self.survey_entry(survey, dir, found)?;
         }
@@ -198,7 +232,7 @@ impl FatVolume<'_> {
         let chain = self.claim_chain(survey, first)?;
         if found.entry.is_dir() {
             survey.dirs.push((first, dir));
-            return self.survey_parent(survey, first, dir);
+            return self.survey_dotdot(survey, first);
         }
         let need = (found.entry.file_size as usize).div_ceil(self.geo.cluster_bytes());
         if chain.len() < need {
@@ -212,66 +246,83 @@ impl FatVolume<'_> {
         Ok(())
     }
 
-    /// Note a ".." that does not name `parent`.
-    fn survey_parent(
-        &mut self,
-        survey: &mut Survey,
-        dir: u32,
-        parent: u32,
-    ) -> Result<(), FatError> {
+    /// Note what ".." of the directory `dir` says.
+    fn survey_dotdot(&mut self, survey: &mut Survey, dir: u32) -> Result<(), FatError> {
         let image = self.dir_block(self.geo.cluster_block(dir))?;
         let slot = &image[DIR_ENTRY_SIZE..2 * DIR_ENTRY_SIZE];
         if image[..2] != *b". " || slot[..3] != *b".. " {
             return Err(FatError::Corrupt("directory without \".\" and \"..\""));
         }
-        let stored = super::dir::parse_entry(slot)?.cluster();
-        if stored != self.dotdot_value(parent) {
-            survey.parents.push((dir, parent, stored));
-            survey.report.fixed_parents += 1;
-        }
+        survey
+            .dotdots
+            .push(super::dir::parse_entry(slot)?.cluster());
         Ok(())
     }
 
-    /// Only a cut rename of a directory leaves ".." naming another parent,
-    /// and then that parent still holds the second entry.
-    fn check_parents(&self, survey: &Survey) -> Result<(), FatError> {
-        let explained = survey.parents.iter().all(|&(dir, _, stored)| {
-            survey.seconds.iter().any(|(holder, second)| {
-                second.entry.cluster() == dir && self.dotdot_value(*holder) == stored
-            })
-        });
-        match explained {
-            true => Ok(()),
-            false => Err(FatError::Corrupt("\"..\" names another directory")),
+    /// Decide every shared chain and every mark, then check every "..".
+    fn settle_shared(&mut self, survey: &mut Survey) -> Result<(), FatError> {
+        let shared = self.shared_names(survey)?;
+        for (&cluster, names) in &shared {
+            let keep = names.keeper()?;
+            for (i, (_, old)) in names.0.iter().enumerate() {
+                if i != keep {
+                    survey.report.removed_names += 1;
+                    survey.stale.push(old.slots.clone());
+                }
+            }
+            if let Some(dir) = survey.dirs.iter_mut().find(|d| d.0 == cluster) {
+                dir.1 = names.0[keep].0;
+            }
         }
+        survey
+            .marked
+            .retain(|f| !shared.contains_key(&f.entry.cluster()));
+        survey.report.cleared_marks = survey.marked.len() as u32;
+        self.check_parents(survey, &shared)
     }
 
-    /// Every second entry must be a copy of the first one on its cluster.
-    fn check_seconds(&mut self, survey: &Survey) -> Result<(), FatError> {
-        if survey.seconds.is_empty() {
-            return Ok(());
+    /// All names of each cluster that more than one entry starts at.
+    fn shared_names(&mut self, survey: &Survey) -> Result<BTreeMap<u32, Names>, FatError> {
+        let mut shared: BTreeMap<u32, Names> = BTreeMap::new();
+        for (_, second) in &survey.seconds {
+            shared
+                .entry(second.entry.cluster())
+                .or_insert(Names(Vec::new()));
         }
-        let mut wanted: BTreeSet<u32> = survey
-            .seconds
-            .iter()
-            .map(|(_, f)| f.entry.cluster())
-            .collect();
+        if shared.is_empty() {
+            return Ok(shared);
+        }
         for &(dir, _) in &survey.dirs {
-            for first in self.scan(dir)? {
-                let cluster = first.entry.cluster();
-                if !wanted.remove(&cluster) {
-                    continue;
-                }
-                let mut twins = survey.seconds.iter().map(|(_, s)| s);
-                if twins.any(|s| s.entry.cluster() == cluster && !same_metadata(&first, s)) {
-                    return Err(FatError::Corrupt("different entries share a cluster"));
+            for found in self.scan(dir)? {
+                if let Some(names) = shared.get_mut(&found.entry.cluster()) {
+                    names.0.push((dir, found));
                 }
             }
         }
-        match wanted.is_empty() {
-            true => Ok(()),
-            false => Err(FatError::Corrupt("entry points into another chain")),
+        Ok(shared)
+    }
+
+    /// Only a cut rename of a directory leaves ".." naming another parent,
+    /// and then that parent held one of its names.
+    fn check_parents(
+        &self,
+        survey: &mut Survey,
+        shared: &BTreeMap<u32, Names>,
+    ) -> Result<(), FatError> {
+        for (&(dir, parent), &stored) in survey.dirs.iter().zip(&survey.dotdots).skip(1) {
+            if stored == self.dotdot_value(parent) {
+                continue;
+            }
+            let explained = shared
+                .get(&dir)
+                .is_some_and(|names| names.0.iter().any(|(h, _)| self.dotdot_value(*h) == stored));
+            if !explained {
+                return Err(FatError::Corrupt("\"..\" names another directory"));
+            }
+            survey.parents.push((dir, parent));
+            survey.report.fixed_parents += 1;
         }
+        Ok(())
     }
 
     fn count_lost(&mut self, used: &Bitmap) -> Result<u32, FatError> {
@@ -287,13 +338,14 @@ impl FatVolume<'_> {
         self.set_marks(true)?;
         self.marked = true;
         self.fat.mirror(self.disk, &self.geo)?;
-        for &(dir, parent, _) in &survey.parents {
+        for &(dir, parent) in &survey.parents {
             self.set_dotdot(dir, parent)?;
         }
-        survey.report.removed_names += survey.seconds.len() as u32;
-        let seconds = survey.seconds.iter().map(|(_, f)| &f.slots);
-        for slots in survey.stale.iter().chain(seconds) {
+        for slots in &survey.stale {
             self.delete_slots(slots)?;
+        }
+        for found in &survey.marked {
+            self.patch_slot(found.slot(), |raw| raw[OFF_TENTHS] = 0)?;
         }
         for &cluster in &survey.trims {
             self.staged.fat_alloc.insert(cluster, FAT_EOC_MIN);

@@ -1,7 +1,9 @@
 //! The mutating operations. Each stages everything or nothing.
 
-use super::dir::{build_entry_set, build_short_entry, PreparedEntry, DIR_ENTRY_SIZE};
-use super::directory::{find, Found};
+use super::dir::{
+    build_entry_set, build_short_entry, PreparedEntry, DIR_ENTRY_SIZE, MOVING, OFF_TENTHS,
+};
+use super::directory::{find, Found, Slot};
 use super::names::{plan_name, validate};
 use super::{FatError, FatVolume};
 use alloc::collections::BTreeSet;
@@ -21,6 +23,13 @@ const OFF_CLUSTER_HIGH: usize = 20;
 const OFF_WRITTEN: core::ops::Range<usize> = 22..26;
 const OFF_CLUSTER_LOW: usize = 26;
 const OFF_SIZE: usize = 28;
+
+/// Remove a rename mark from a raw short entry.
+fn clear_mark(raw: &mut [u8]) {
+    if raw[OFF_TENTHS] == MOVING {
+        raw[OFF_TENTHS] = 0;
+    }
+}
 
 /// Point a raw short entry at a chain.
 fn set_chain(raw: &mut [u8], cluster: u32, size: u32) {
@@ -217,7 +226,9 @@ impl FatVolume<'_> {
         if source.entry.is_dir() {
             return Err(FatError::NotADirectory);
         }
-        let raw = source.entry.raw;
+        let mut raw = source.entry.raw;
+        clear_mark(&mut raw);
+        self.mark_source(source.slot())?;
         self.patch_slot(target.slot(), |slot| {
             slot[OFF_ATTR] = raw[OFF_ATTR];
             slot[OFF_CREATED].copy_from_slice(&raw[OFF_CREATED]);
@@ -269,8 +280,15 @@ impl FatVolume<'_> {
             let nt = short.bytes[OFF_NT];
             short.bytes[OFF_ATTR..].copy_from_slice(&source.entry.raw[OFF_ATTR..]);
             short.bytes[OFF_NT] = nt;
+            clear_mark(&mut short.bytes);
         }
         Ok(set)
+    }
+
+    /// Mark the entry a rename moves away from, before its new name exists.
+    /// A cut that leaves both names then says which one to keep.
+    fn mark_source(&mut self, slot: Slot) -> Result<(), FatError> {
+        self.patch_slot(slot, |raw| raw[OFF_TENTHS] = MOVING)
     }
 
     /// Stage the new name before the old one goes, so a cut never loses both.
@@ -284,6 +302,7 @@ impl FatVolume<'_> {
         if from_dir == to_dir && self.replace_in_block(from_dir, &source.slots, set)? {
             return Ok(());
         }
+        self.mark_source(source.slot())?;
         self.insert_set(to_dir, set)?;
         if source.entry.is_dir() && from_dir != to_dir {
             self.set_dotdot(source.entry.cluster(), to_dir)?;

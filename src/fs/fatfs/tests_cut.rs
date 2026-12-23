@@ -280,14 +280,8 @@ fn check_fsck(image: &[u8], case: &Case, what: &str, seen: &mut Seen) {
 /// Old, new, or (where allowed) both names.
 fn check_state(case: &Case, old: &Tree, new: &Tree, disk: &TestDisk, what: &str) {
     let got = snapshot(disk).unwrap_or_else(|e| panic!("{} {what}: {e}", case.name));
-    // The mount repairs a cut rename. A cut rename-over may then keep only
-    // the source name: the two names cannot be told apart on disk.
-    let unnamed = case.may_duplicate
-        && new.iter().any(|(path, content)| {
-            let mut without = old.clone();
-            without.remove(path).is_some_and(|was| was != *content) && got == without
-        });
-    let fine = got == *old || got == *new || unnamed;
+    // The mount repairs a cut rename.
+    let fine = got == *old || got == *new;
     let names: Vec<&String> = got.keys().collect();
     assert!(fine, "{} {what}: neither old nor new: {names:?}", case.name);
 }

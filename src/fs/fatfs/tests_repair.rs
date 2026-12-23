@@ -1,6 +1,8 @@
 //! Mounting after a power cut: the dirty marks and the repair of a cut rename.
 
-use super::tests_disk::{assert_clean, cluster_offset, fsck, snapshot, TestDisk, Tree};
+use super::tests_disk::{
+    assert_clean, cluster_offset, fsck, scratch_file, snapshot, TestDisk, Tree,
+};
 use super::{FatError, FatVolume};
 use alloc::string::String;
 use alloc::vec;
@@ -23,8 +25,6 @@ struct Rename {
     from: String,
     to: String,
     run: Step,
-    /// Set when the rename replaces a file (see `check_repaired`).
-    over: bool,
 }
 
 fn content(tag: u8, len: usize) -> Vec<u8> {
@@ -55,7 +55,6 @@ fn rename(name: &'static str, from: &str, to: &str, run: Step) -> Rename {
         from,
         to,
         run,
-        over: false,
     }
 }
 
@@ -83,10 +82,9 @@ fn renames() -> Vec<Rename> {
             v.rename("/d/moving dir", "/moved")
         }),
     ];
-    let mut over = rename("over across dirs", "/e/target file.dat", "/save.txt", |v| {
+    let over = rename("over across dirs", "/e/target file.dat", "/save.txt", |v| {
         v.rename_replace("/e/target file.dat", "/save.txt")
     });
-    over.over = true;
     all.push(over);
     all
 }
@@ -111,14 +109,10 @@ fn delete(v: &mut FatVolume<'_>, tree: &Tree, root: &str) -> Result<(), FatError
         .try_for_each(|p| v.remove(p))
 }
 
-/// The repaired tree is the old or the new one. A cut rename-over may instead
-/// keep only the source name: the two names cannot be told apart on disk.
-fn check_repaired(case: &Rename, old: &Tree, new: &Tree, got: &Tree, what: &str) {
-    let mut unnamed = old.clone();
-    unnamed.remove(&case.to);
-    let fine = got == old || got == new || (case.over && *got == unnamed);
+/// The repaired tree is the old or the new one.
+fn check_repaired(old: &Tree, new: &Tree, got: &Tree, what: &str) {
     let names: Vec<&String> = got.keys().collect();
-    assert!(fine, "{what}: after repair: {names:?}");
+    assert!(got == old || got == new, "{what}: after repair: {names:?}");
 }
 
 /// fsck.fat may only complain about clusters nothing refers to.
@@ -144,7 +138,7 @@ fn repair_then_use(case: &Rename, disk: &TestDisk, old: &Tree, new: &Tree, what:
     vol.unmount().unwrap();
     assert_only_lost(disk, what);
     let mut want = tree_of(disk, what);
-    check_repaired(case, old, new, &want, what);
+    check_repaired(old, new, &want, what);
     let moved = [&case.to, &case.from]
         .into_iter()
         .find(|p| want.contains_key(p.as_str()))
@@ -309,4 +303,123 @@ fn a_cut_while_the_marks_change_leaves_the_fat_copies_equal_after_mount() {
             break;
         }
     }
+}
+
+/// Offset of the creation-time tenths in a short entry, and the value that
+/// marks the source of a rename.
+const TENTHS: usize = 13;
+const MOVING: u8 = 0xFF;
+
+/// An atomic save: `tmp` replaces `target`. `tmp` is created first, in
+/// another block or directory, so that a walk meets it before the target and
+/// the rename cannot be a single write.
+fn cut_save(tmp: &str, target: &str) {
+    let (old, new) = (content(b'O', 2048), content(b'N', 3000));
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.create_dir("/docs").unwrap();
+    vol.write_file(tmp, &new).unwrap();
+    for i in 0..20 {
+        vol.write_file(&format!("/F{i:02}"), b"f").unwrap();
+    }
+    vol.write_file(target, &old).unwrap();
+    vol.unmount().unwrap();
+    let base = disk.image();
+    for cut in 0.. {
+        let mut finished = false;
+        for seed in 0..=CACHE_SEEDS {
+            let disk = TestDisk::new(base.clone());
+            let mut vol = FatVolume::mount(&disk, 0).unwrap();
+            vol.rename_replace(tmp, target).unwrap();
+            disk.cut_after.set(cut);
+            finished = vol.flush().is_ok();
+            disk.heal();
+            if seed > 0 {
+                disk.lose_unsynced(seed * 977 + cut as u64);
+            }
+            let what = format!("{tmp} cut {cut} seed {seed}");
+            let mut vol = FatVolume::mount(&disk, 0).unwrap();
+            assert_eq!(vol.read_only_reason(), None, "{what}");
+            let got = vol.read_file(target);
+            assert!(
+                got == Ok(old.clone()) || got == Ok(new.clone()),
+                "{what}: {target} is {:?}",
+                got.map(|c| c.len())
+            );
+            vol.unmount().unwrap();
+            assert_only_lost(&disk, &what);
+            assert_no_mark(&disk, &what);
+        }
+        if finished {
+            break;
+        }
+    }
+}
+
+/// No live short entry anywhere in the data region still carries the mark.
+fn assert_no_mark(disk: &TestDisk, what: &str) {
+    let image = disk.image();
+    let data = cluster_offset(&image, 2);
+    let marked = image[data..].chunks_exact(32).any(|slot| {
+        slot[0] != 0 && slot[0] != 0xE5 && slot[11] & 0x0F != 0x0F && slot[TENTHS] == MOVING
+    });
+    assert!(!marked, "{what}: a surviving entry is marked");
+}
+
+#[test]
+fn an_atomic_save_never_loses_the_target_name() {
+    let long = format!("/save.tmp {}", "x".repeat(200));
+    for (tmp, target) in [
+        ("/save.tmp", "/save.txt"),
+        ("/save.tmp", "/docs/save.txt"),
+        (long.as_str(), "/save.txt"),
+    ] {
+        cut_save(tmp, target);
+    }
+}
+
+/// Byte offset of the root entry whose 8.3 name starts with `name`.
+fn root_slot(disk: &TestDisk, name: &[u8]) -> usize {
+    let image = disk.image();
+    let root = cluster_offset(&image, 2);
+    (root..root + 512)
+        .step_by(32)
+        .find(|&i| image[i..].starts_with(name))
+        .unwrap()
+}
+
+#[test]
+fn a_marked_entry_is_valid_to_fsck_and_mtools() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/kept.txt", b"still readable").unwrap();
+    vol.unmount().unwrap();
+    disk.patch(root_slot(&disk, b"KEPT") + TENTHS, &[MOVING]);
+    assert_clean(&disk, "marked");
+    let path = scratch_file("marked", &disk.image());
+    let out = std::process::Command::new("mtype")
+        .args(["-i", path.to_str().unwrap(), "::kept.txt"])
+        .env("MTOOLS_SKIP_CHECK", "1")
+        .output()
+        .expect("mtools");
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(out.stdout, b"still readable");
+}
+
+#[test]
+fn two_unmarked_names_for_one_chain_are_not_guessed_at() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/one", &content(b'1', 600)).unwrap();
+    vol.write_file("/two", &content(b'2', 600)).unwrap();
+    vol.flush().unwrap();
+    // As another system would leave them: identical but for the name.
+    let (one, two) = (root_slot(&disk, b"ONE"), root_slot(&disk, b"TWO"));
+    let rest = disk.image()[one + 11..one + 32].to_vec();
+    disk.patch(two + 11, &rest);
+    let before = disk.image();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    assert!(vol.read_only_reason().is_some());
+    vol.unmount().unwrap();
+    assert!(disk.image() == before);
 }
