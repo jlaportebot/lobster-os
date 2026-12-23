@@ -7,6 +7,8 @@ use alloc::collections::BTreeMap;
 
 /// FAT entry for a free cluster.
 pub(super) const FAT_FREE: u32 = 0;
+/// FAT entry of a cluster marked bad.
+pub(super) const FAT_BAD: u32 = 0x0FFF_FFF7;
 /// End-of-chain markers start here (FAT32 uses 0x0FFFFFF8..=0x0FFFFFFF).
 pub(super) const FAT_EOC_MIN: u32 = 0x0FFF_FFF8;
 /// Valid cluster bits (the top 4 bits of an entry are reserved).
@@ -17,6 +19,8 @@ pub(super) const FIRST_DATA_CLUSTER: u32 = 2;
 const ENTRY_BYTES: usize = 4;
 /// FAT entries in one block.
 const ENTRIES_PER_BLOCK: u32 = (BLOCK / ENTRY_BYTES) as u32;
+/// Blocks compared at a time when the FAT copies are made equal.
+const MIRROR_RUN: usize = 8;
 /// Maximum number of cached FAT blocks.
 const CACHE_BLOCKS: usize = 64;
 
@@ -94,6 +98,46 @@ impl FatCache {
             }
         }
         Ok(None)
+    }
+
+    /// FAT entry 1, which holds the volume's state bits.
+    pub(super) fn reserved_entry(
+        &mut self,
+        disk: Disk<'_>,
+        geo: &FatGeometry,
+    ) -> Result<u32, FatError> {
+        Ok(entry_at(self.block(disk, geo.fat_start())?, ENTRY_BYTES))
+    }
+
+    /// Write FAT entry 1 to all copies.
+    pub(super) fn set_reserved_entry(
+        &mut self,
+        disk: Disk<'_>,
+        geo: &FatGeometry,
+        value: u32,
+    ) -> Result<(), FatError> {
+        let mut block = *self.block(disk, geo.fat_start())?;
+        block[ENTRY_BYTES..2 * ENTRY_BYTES].copy_from_slice(&value.to_le_bytes());
+        self.write_block(disk, geo, Some((geo.fat_start(), block)))
+    }
+
+    /// Make the other FAT copies equal to the one that is read.
+    pub(super) fn mirror(&mut self, disk: Disk<'_>, geo: &FatGeometry) -> Result<(), FatError> {
+        let end = geo.fat_start() + geo.fat_blocks();
+        let mut active = [0u8; MIRROR_RUN * BLOCK];
+        let mut other = [0u8; MIRROR_RUN * BLOCK];
+        for lba in (geo.fat_start()..end).step_by(MIRROR_RUN) {
+            let len = (end - lba).min(MIRROR_RUN as u64) as usize * BLOCK;
+            disk.read_run(lba, &mut active[..len])?;
+            for copy in 1..geo.fat_copies() {
+                let at = lba + copy * geo.fat_blocks();
+                disk.read_run(at, &mut other[..len])?;
+                if active[..len] != other[..len] {
+                    disk.write_run(at, &active[..len])?;
+                }
+            }
+        }
+        disk.barrier()
     }
 
     /// Number of free entries on disk.

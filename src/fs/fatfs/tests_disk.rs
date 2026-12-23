@@ -171,7 +171,9 @@ pub(super) type Tree = BTreeMap<String, Option<Vec<u8>>>;
 
 /// Every path on the volume with its content; duplicate names are an error.
 pub(super) fn snapshot(disk: &TestDisk) -> Result<Tree, String> {
-    let mut vol = FatVolume::mount(disk, 0).map_err(|e| format!("mount: {e:?}"))?;
+    // Mounting a dirty volume repairs it, so look at a copy.
+    let copy = TestDisk::new(disk.image());
+    let mut vol = FatVolume::mount(&copy, 0).map_err(|e| format!("mount: {e:?}"))?;
     let mut tree = Tree::new();
     walk(&mut vol, "", &mut tree)?;
     Ok(tree)

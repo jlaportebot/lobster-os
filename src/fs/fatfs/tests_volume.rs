@@ -358,7 +358,7 @@ fn rename_keeps_attributes_and_times() {
         } else {
             vol.rename("/OLD", "/NEW").unwrap();
         }
-        vol.flush().unwrap();
+        vol.unmount().unwrap();
         let after = disk.image()[root_slot(&disk, b"NEW        ")..][..32].to_vec();
         assert_eq!(after[11], before[11], "attributes, replace={replace}");
         assert_eq!(&after[13..], &before[13..], "replace={replace}");
@@ -385,7 +385,7 @@ fn append_and_truncate_change_only_the_length_asked_for() {
     assert_eq!(vol.read_file("/f"), Ok(expected));
     vol.truncate_file("/f", 0).unwrap();
     assert_eq!(vol.read_file("/f"), Ok(Vec::new()));
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     assert_clean(&disk, "append-truncate");
 }
 
@@ -414,7 +414,7 @@ fn operations_after_a_failed_flush_are_written_by_the_retry() {
     assert_eq!(vol.flush(), Err(FatError::Io));
     disk.heal();
     vol.write_file("/b", &[2; 2000]).unwrap();
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     let mut again = FatVolume::mount(&disk, 0).unwrap();
     assert_eq!(again.read_file("/b"), Ok(vec![2; 2000]));
     assert_eq!(again.stat("/a"), Err(FatError::NotFound));

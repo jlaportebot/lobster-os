@@ -42,6 +42,10 @@ impl FatVolume<'_> {
     }
 
     fn flush_phases(&mut self) -> Result<(), FatError> {
+        if !self.marked && !self.staged.is_empty() {
+            self.set_marks(true)?;
+            self.marked = true;
+        }
         self.flush_data()?;
         self.flush_new_entries()?;
         self.flush_steps()?;

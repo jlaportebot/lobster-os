@@ -17,7 +17,9 @@ mod flush;
 mod names;
 mod ops;
 mod path;
+mod repair;
 mod staged;
+mod state;
 #[cfg(test)]
 mod tests_cut;
 #[cfg(test)]
@@ -29,6 +31,8 @@ mod tests_interop;
 #[cfg(test)]
 mod tests_probes;
 #[cfg(test)]
+mod tests_repair;
+#[cfg(test)]
 mod tests_support;
 #[cfg(test)]
 mod tests_volume;
@@ -36,6 +40,7 @@ mod volume;
 
 use alloc::string::String;
 
+pub use repair::RepairReport;
 pub use volume::FatVolume;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +59,8 @@ pub enum FatError {
     FileTooLarge,
     /// The kernel heap could not hold a buffer.
     OutOfMemory,
+    /// The volume was mounted read-only; `read_only_reason` says why.
+    ReadOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

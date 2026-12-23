@@ -20,6 +20,11 @@ const HANG_LIMIT_SECS: u64 = 600;
 const MAX_DEPTH: usize = 3;
 const MAX_VISITS: usize = 20;
 
+/// Offset of the boot sector state byte.
+const BOOT_STATE: usize = 65;
+/// Every this many images, one is also marked not unmounted.
+const DIRTY_EVERY: usize = 40;
+
 /// A shared base image with private changes, so no image is ever copied.
 struct Overlay<'a> {
     base: &'a [u8],
@@ -79,7 +84,7 @@ fn seed_image() -> Vec<u8> {
     for i in 0..10 {
         vol.write_file(&format!("/docs/filler {i}"), b"f").unwrap();
     }
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     disk.image()
 }
 
@@ -166,6 +171,14 @@ fn exercise(vol: &mut FatVolume<'_>, rng: &mut Rng) {
     }
 }
 
+/// Set the boot sector dirty bit, so that the mount checks the volume.
+fn mark_dirty(disk: &Overlay<'_>) {
+    let mut boot = [0u8; BLOCK];
+    disk.read_block(0, &mut boot).unwrap();
+    boot[BOOT_STATE] |= 1;
+    disk.write_block(0, &boot).unwrap();
+}
+
 /// Run image number `image`; true when it still mounted.
 fn run_image(base: &[u8], targets: &[(usize, usize)], image: usize) -> bool {
     // Each image has its own seed, so any one of them can be replayed alone.
@@ -175,6 +188,9 @@ fn run_image(base: &[u8], targets: &[(usize, usize)], image: usize) -> bool {
         changed: RefCell::new(BTreeMap::new()),
     };
     mutate(&disk, &mut rng, targets);
+    if image % DIRTY_EVERY == 0 {
+        mark_dirty(&disk);
+    }
     let Ok(mut vol) = FatVolume::mount(&disk, 0) else {
         return false;
     };

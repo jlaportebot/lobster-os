@@ -38,7 +38,7 @@ fn mtools_reads_what_the_driver_wrote() {
     }
     vol.rename("/with space", "/dir/moved File").unwrap();
     vol.append_file("/lower.bin", &[b'+'; 2000]).unwrap();
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     assert_clean(&disk, "interop-write");
     let path = scratch_file("interop", &disk.image());
     let image = path.to_str().unwrap();
@@ -70,7 +70,7 @@ fn driver_reads_what_mkfs_and_mtools_wrote() {
     vol.remove("/Some Directory/A Long File Name.data").unwrap();
     vol.remove("/Some Directory").unwrap();
     vol.write_file("/new file", b"x").unwrap();
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     assert_clean(&disk, "interop-mkfs");
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_file(&source).unwrap();

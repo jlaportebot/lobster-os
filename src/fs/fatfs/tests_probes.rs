@@ -65,7 +65,7 @@ fn m1_flush_retry_after_io_error_finishes_the_job() {
     disk.cut_after.set(0);
     assert_eq!(vol.flush(), Err(FatError::Io));
     disk.heal();
-    assert_eq!(vol.flush(), Ok(()));
+    assert_eq!(vol.unmount(), Ok(()));
     let mut again = FatVolume::mount(&disk, 0).unwrap();
     assert_eq!(again.read_file("/a.txt"), Ok(b"data".to_vec()));
     assert_clean(&disk, "retry");
@@ -77,7 +77,7 @@ fn assert_boot_untouched(fs_info: u16) {
     let boot = disk.image()[..BLOCK].to_vec();
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.write_file("/a.txt", b"data").unwrap();
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     assert_eq!(
         &disk.image()[..BLOCK],
         &boot[..],
@@ -109,7 +109,7 @@ fn m2_fsinfo_pointing_into_data_is_not_written() {
     disk.patch(48, &sector.to_le_bytes());
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.write_file("/other.bin", b"x").unwrap();
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     assert_eq!(vol.read_file("/KEEP.BIN"), Ok(vec![b'K'; 512]));
 }
 
@@ -135,7 +135,7 @@ fn m3_long_name_spanning_three_clusters_deletes_completely() {
     assert_clean(&disk, "span3-before");
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.remove(&format!("/{long}")).unwrap();
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     assert!(vol.read_dir("/").unwrap().is_empty());
     assert_clean(&disk, "span3-after");
 }
@@ -151,7 +151,7 @@ fn m3_remove_255_char_name_after_other_entries() {
         let name = format!("/{}", "n".repeat(255));
         vol.write_file(&name, b"x").unwrap();
         assert_eq!(vol.remove(&name), Ok(()));
-        vol.flush().unwrap();
+        vol.unmount().unwrap();
         assert_eq!(vol.read_dir("/").unwrap().len(), before);
         assert_clean(&disk, "long-remove");
     }
@@ -174,7 +174,7 @@ fn m4_short_names_are_unique_in_all_branches() {
     for name in names {
         vol.write_file(name, name.as_bytes()).unwrap();
     }
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     let mut shorts = root_short_names(&disk);
     let total = shorts.len();
     shorts.sort();
@@ -208,7 +208,7 @@ fn m5_4096_byte_sectors_flush_and_read_back() {
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.create_dir("/dir").unwrap();
     vol.write_file("/dir/a.txt", b"data").unwrap();
-    assert_eq!(vol.flush(), Ok(()));
+    assert_eq!(vol.unmount(), Ok(()));
     let mut again = FatVolume::mount(&disk, 0).unwrap();
     assert_eq!(again.read_file("/dir/a.txt"), Ok(b"data".to_vec()));
     assert_clean(&disk, "4kn");
@@ -270,7 +270,7 @@ fn m7_dotdot_cycle_is_reported_and_returns() {
         }
         let a = vol.dir_cluster_of("/a").unwrap();
         let b = vol.dir_cluster_of("/a/b").unwrap();
-        vol.flush().unwrap();
+        vol.unmount().unwrap();
         // Corrupt: the ".." of /a points at /a/b, so a <-> b is a cycle.
         let at = cluster_offset(&disk.image(), a) + ENTRY + 26;
         disk.patch(at, &(b as u16).to_le_bytes());
@@ -315,7 +315,7 @@ fn lowercase_8_3_name_writes_case_bits_without_lfn() {
     let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.write_file("/one.bin", b"data").unwrap();
-    vol.flush().unwrap();
+    vol.unmount().unwrap();
     let slots = raw_slots(&disk.image(), 2);
     assert!(
         slots.iter().all(|s| s[11] != ATTR_LFN),

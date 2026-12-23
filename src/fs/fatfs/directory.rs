@@ -62,6 +62,8 @@ pub(super) fn find<'a>(entries: &'a [Found], name: &str) -> Option<&'a Found> {
 struct Scanner {
     found: Vec<Found>,
     long: Vec<(Slot, [u8; DIR_ENTRY_SIZE])>,
+    /// Long-name slots that belong to no short entry.
+    orphans: Vec<Slot>,
 }
 
 impl Scanner {
@@ -69,21 +71,26 @@ impl Scanner {
     fn feed(&mut self, slot: Slot, raw: &[u8]) -> Result<bool, FatError> {
         match raw[0] {
             END => return Ok(false),
-            DELETED => self.long.clear(),
+            DELETED => self.drop_long(),
             _ if raw[OFF_ATTR] & ATTR_MASK == ATTR_LFN => self.push_long(slot, raw),
-            b'.' => self.long.clear(),
-            _ if raw[OFF_ATTR] & ATTR_VOLUME != 0 => self.long.clear(),
+            b'.' => self.drop_long(),
+            _ if raw[OFF_ATTR] & ATTR_VOLUME != 0 => self.drop_long(),
             _ => self.push_entry(slot, raw)?,
         }
         Ok(true)
     }
 
+    /// The buffered long-name slots turned out to have no short entry.
+    fn drop_long(&mut self) {
+        self.orphans.extend(self.long.drain(..).map(|(s, _)| s));
+    }
+
     fn push_long(&mut self, slot: Slot, raw: &[u8]) {
         if raw[0] & LFN_FIRST != 0 {
-            self.long.clear();
+            self.drop_long();
         }
         if self.long.len() >= MAX_LFN_SLOTS {
-            self.long.remove(0);
+            self.orphans.push(self.long.remove(0).0);
         }
         let mut copy = [0u8; DIR_ENTRY_SIZE];
         copy.copy_from_slice(raw);
@@ -97,9 +104,12 @@ impl Scanner {
             .iter()
             .filter_map(|(_, r)| dir::parse_lfn(r))
             .collect();
+        let decoded = dir::decode_lfn(&chunks, dir::lfn_checksum(&entry.name));
+        if decoded.is_none() {
+            self.drop_long();
+        }
         // A long name with separators or "." would corrupt path handling.
-        let long = dir::decode_lfn(&chunks, dir::lfn_checksum(&entry.name))
-            .filter(|name| validate(name).is_ok());
+        let long = decoded.filter(|name| validate(name).is_ok());
         let mut slots: Vec<Slot> = Vec::new();
         if long.is_some() {
             slots.extend(self.long.iter().map(|(s, _)| *s));
@@ -237,16 +247,25 @@ impl FatVolume<'_> {
 
     /// Every live entry of the directory starting at `first`.
     pub(super) fn scan(&mut self, first: u32) -> Result<Vec<Found>, FatError> {
+        Ok(self.scan_with_orphans(first)?.0)
+    }
+
+    /// The live entries, and the long-name slots that belong to none.
+    pub(super) fn scan_with_orphans(
+        &mut self,
+        first: u32,
+    ) -> Result<(Vec<Found>, Vec<Slot>), FatError> {
         let mut scanner = Scanner::default();
-        for block in self.dir_blocks(first)? {
+        'blocks: for block in self.dir_blocks(first)? {
             let image = self.dir_block(block)?;
             for (index, raw) in image.chunks_exact(DIR_ENTRY_SIZE).enumerate() {
                 if !scanner.feed(Slot { block, index }, raw)? {
-                    return Ok(scanner.found);
+                    break 'blocks;
                 }
             }
         }
-        Ok(scanner.found)
+        scanner.drop_long();
+        Ok((scanner.found, scanner.orphans))
     }
 
     /// Stage `set` in free slots of the directory, growing it when needed.

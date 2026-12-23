@@ -6,6 +6,7 @@ use super::directory::{find, Found};
 use super::disk::{Disk, BLOCK};
 use super::fat::{FatCache, FIRST_DATA_CLUSTER};
 use super::path::components;
+use super::repair::RepairReport;
 use super::staged::Staged;
 use super::{FatEntry, FatError, FatTimestamp};
 use crate::fs::block_dev::BlockDevice;
@@ -24,10 +25,18 @@ pub struct FatVolume<'d> {
     pub(super) staged: Staged,
     pub(super) free_hint: u32,
     pub(super) now: FatTimestamp,
+    /// The dirty marks are set on disk.
+    pub(super) marked: bool,
+    /// Why nothing may be written, if so.
+    pub(super) read_only: Option<&'static str>,
+    pub(super) report: RepairReport,
 }
 
 impl<'d> FatVolume<'d> {
     /// Mount the volume that starts at block `start_lba` of `dev`.
+    ///
+    /// A volume that was not unmounted is checked and a cut rename repaired;
+    /// see `read_only_reason` and `repair_report`.
     pub fn mount(dev: &'d dyn BlockDevice, start_lba: u64) -> Result<Self, FatError> {
         let dev_blocks = dev
             .total_blocks()
@@ -35,19 +44,45 @@ impl<'d> FatVolume<'d> {
             .ok_or(FatError::NotFat32("volume starts past the device"))?;
         let disk = Disk::new(dev, start_lba);
         let geo = parse(&disk.read(0)?, dev_blocks)?;
-        Ok(FatVolume {
+        let mut volume = FatVolume {
             disk,
             geo,
             fat: FatCache::new(),
             staged: Staged::default(),
             free_hint: FIRST_DATA_CLUSTER,
             now: FatTimestamp::default(),
-        })
+            marked: false,
+            read_only: dev.read_only().then_some("the device is read-only"),
+            report: RepairReport::default(),
+        };
+        volume.recover()?;
+        Ok(volume)
     }
 
     /// Set the time stamped on entries written from now on.
     pub fn set_now(&mut self, now: FatTimestamp) {
         self.now = now;
+    }
+
+    /// Write everything and mark the volume cleanly unmounted. Call this
+    /// before the volume is dropped; it may be retried after an error.
+    pub fn unmount(&mut self) -> Result<(), FatError> {
+        self.flush()?;
+        if self.marked {
+            self.set_marks(false)?;
+            self.marked = false;
+        }
+        Ok(())
+    }
+
+    /// Why the volume is read-only, if it is.
+    pub fn read_only_reason(&self) -> Option<&'static str> {
+        self.read_only
+    }
+
+    /// What the check at mount repaired; all zero for a cleanly unmounted one.
+    pub fn repair_report(&self) -> RepairReport {
+        self.report
     }
 
     /// The volume label from the BPB.

@@ -35,6 +35,15 @@ pub(super) struct Staged {
 }
 
 impl Staged {
+    /// True when `flush` has nothing to write.
+    pub(super) fn is_empty(&self) -> bool {
+        self.data.is_empty()
+            && self.fat_alloc.is_empty()
+            && self.steps.is_empty()
+            && self.fat_free.is_empty()
+            && !self.fsinfo
+    }
+
     /// The staged value of a FAT entry, if any change touches it.
     pub(super) fn fat_value(&self, cluster: u32) -> Option<u32> {
         if self.fat_free.contains(&cluster) {

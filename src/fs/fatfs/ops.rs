@@ -36,6 +36,9 @@ impl FatVolume<'_> {
         &mut self,
         op: impl FnOnce(&mut Self) -> Result<T, FatError>,
     ) -> Result<T, FatError> {
+        if self.read_only.is_some() {
+            return Err(FatError::ReadOnly);
+        }
         let saved = (self.staged.clone(), self.free_hint);
         let result = op(self);
         if result.is_err() {
@@ -180,7 +183,7 @@ impl FatVolume<'_> {
     }
 
     /// What ".." stores for `parent`: 0 stands for the root directory.
-    fn dotdot_value(&self, parent: u32) -> u32 {
+    pub(super) fn dotdot_value(&self, parent: u32) -> u32 {
         if parent == self.geo.root_cluster() {
             0
         } else {
@@ -303,7 +306,7 @@ impl FatVolume<'_> {
         self.delete_slots(&source.slots)
     }
 
-    fn set_dotdot(&mut self, dir: u32, parent: u32) -> Result<(), FatError> {
+    pub(super) fn set_dotdot(&mut self, dir: u32, parent: u32) -> Result<(), FatError> {
         let lba = self.geo.cluster_block(dir);
         let mut image = self.dir_block(lba)?;
         let slot = &mut image[DIR_ENTRY_SIZE..2 * DIR_ENTRY_SIZE];
