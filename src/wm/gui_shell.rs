@@ -192,8 +192,14 @@ fn echo_input(text: &str) {
 fn submit() {
     let input = LINE.lock().take();
     echo("\r\n");
-    for line in input.lines().filter(|line| !line.is_empty()) {
-        crate::console::with_terminal_mirror(|| crate::shell::execute_for_gui(line));
+    let mut lines = input.lines().filter(|line| !line.is_empty());
+    for line in lines.by_ref() {
+        if !crate::console::with_terminal_mirror(|| crate::shell::execute_for_gui(line)) {
+            break;
+        }
+    }
+    if lines.next().is_some() {
+        echo(crate::drivers::serial_input::REST_IGNORED);
     }
     if !crate::shell::foreground::holds_prompt() {
         show_prompt();
@@ -505,5 +511,44 @@ mod tests {
         let shown = crate::drivers::uart::fake::take_output();
         LINE.lock().clear();
         assert!(shown.ends_with("# ls /sd"), "{shown:?}");
+    }
+
+    /// Paste `input` into an empty line, press Enter and return the output.
+    fn submit_pasted(input: &str) -> alloc::string::String {
+        LINE.lock().clear();
+        assert!(LINE.lock().paste(input).is_ok());
+        crate::drivers::uart::fake::take_output();
+        submit();
+        crate::drivers::uart::fake::take_output()
+    }
+
+    /// A line with more piped commands than the shell accepts.
+    const REFUSED_LINE: &str = "x|x|x|x|x|x|x|x|x";
+
+    #[test]
+    fn a_refused_line_drops_the_rest_of_the_paste_a_failed_one_does_not() {
+        let _guard = crate::test_support::serial_guard();
+        let out = submit_pasted(&alloc::format!("{REFUSED_LINE}\necho MARK"));
+        assert!(!out.contains("MARK"), "{out:?}");
+        assert!(
+            out.contains("rest of the pasted text was ignored"),
+            "{out:?}"
+        );
+        let out = submit_pasted("no-such-command\necho MARK");
+        assert!(out.contains("MARK"), "{out:?}");
+    }
+
+    #[test]
+    fn a_refused_serial_command_drops_what_is_waiting() {
+        let _guard = crate::test_support::serial_guard();
+        let wire = alloc::format!("{REFUSED_LINE}\necho MARK\n");
+        crate::drivers::uart::fake::set_input(wire.as_bytes());
+        crate::drivers::uart::fake::take_output();
+        for _ in 0..3 {
+            crate::shell::poll();
+        }
+        let out = crate::drivers::uart::fake::take_output();
+        assert!(out.contains("too many piped commands"), "{out:?}");
+        assert!(!out.contains("\nMARK"), "{out:?}");
     }
 }

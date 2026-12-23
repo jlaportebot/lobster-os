@@ -40,6 +40,20 @@ const MAX_ENV_VALUE: usize = MAX_CMD_LEN;
 /// Longest working directory path in bytes.
 const MAX_CWD_LEN: usize = 255;
 
+/// Set when a line was refused: what was typed or pasted behind it must not
+/// run.
+static LINE_REFUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// Note that the current line was refused.
+fn refuse_line() {
+    LINE_REFUSED.store(true, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the last line was refused; consumes the flag.
+fn take_refused() -> bool {
+    LINE_REFUSED.swap(false, core::sync::atomic::Ordering::Relaxed)
+}
+
 /// Command handler result
 enum CmdResult {
     Ok,
@@ -372,6 +386,9 @@ pub fn poll() -> bool {
     {
         let cmd_str = core::str::from_utf8(&line_buf[..len]).unwrap_or("");
         let _result = execute_command(cmd_str.trim());
+        if take_refused() {
+            serial_input::discard_waiting_input();
+        }
         // A foreground job owns the terminal until it ends; its exit
         // brings the prompt back (foreground::poll).
         if !foreground::holds_prompt() {
@@ -464,11 +481,12 @@ pub fn print_initial_prompt() {
 /// Public GUI entry: execute a command line from the GUI shell input.
 /// Output flows through println! (UART), which mirrors into the terminal
 /// window's VT screen.
-pub fn execute_for_gui(line: &str) -> i32 {
+/// Returns false if the line was refused.
+pub fn execute_for_gui(line: &str) -> bool {
     foreground::set_gui_executing(true);
     let _ = execute_command(line);
     foreground::set_gui_executing(false);
-    0
+    !take_refused()
 }
 
 fn execute_command(line: &str) -> CmdResult {
@@ -476,6 +494,7 @@ fn execute_command(line: &str) -> CmdResult {
         if let Err(err) = run_line(line) {
             Uart10::puts(&alloc::format!("{err}\r\n"));
             set_last_exit_code(1);
+            refuse_line();
         }
     }
     CmdResult::Ok

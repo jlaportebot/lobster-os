@@ -20,6 +20,14 @@ static mut LINES: LineQueue = LineQueue::new();
 /// CR LF pair is not taken as a second, empty line.
 static AFTER_CR: AtomicBool = AtomicBool::new(false);
 
+/// The line just typed was refused, so what waits behind it must go too.
+static REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// Silence on the console that ends a paste being discarded.
+const DRAIN_QUIET_MS: u64 = 50;
+/// Longest a discard may take, should the sender never pause.
+const DRAIN_LIMIT_MS: u64 = 2000;
+
 /// Current input line being assembled
 static mut INPUT: SerialLine = SerialLine::new();
 
@@ -126,7 +134,56 @@ fn feed_until(mut next: impl FnMut() -> Option<u8>, stop: impl Fn() -> bool) {
         };
         // SAFETY: each caller is the only user of the line editor at the time.
         unsafe { feed_byte(byte) };
+        if REFUSED.swap(false, Ordering::Relaxed) {
+            report_ignored(drain(&mut next));
+        }
     }
+}
+
+/// Read and drop input until the console has been quiet for a while; true if
+/// any of it was text, not only line ends.
+#[cfg(target_arch = "aarch64")]
+fn drain(next: &mut impl FnMut() -> Option<u8>) -> bool {
+    use crate::arch::timer::Timer;
+    let start = Timer::counter_ms();
+    let (mut last, mut had_text) = (start, false);
+    loop {
+        let now = Timer::counter_ms();
+        if now - last >= DRAIN_QUIET_MS || now - start >= DRAIN_LIMIT_MS {
+            return had_text;
+        }
+        if let Some(byte) = next() {
+            had_text |= byte != b'\r' && byte != b'\n';
+            last = now;
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn report_ignored(had_text: bool) {
+    if had_text {
+        Uart10::puts(REST_IGNORED);
+    }
+}
+
+/// Told to the user when input behind a refused line is thrown away.
+pub const REST_IGNORED: &str = "the rest of the pasted text was ignored\r\n";
+
+/// Throw away everything waiting behind a command the shell refused: the
+/// queued lines, a half-typed one and the unread bytes.
+#[cfg(target_arch = "aarch64")]
+pub fn discard_waiting_input() {
+    let daif = crate::arch::cpu::irq_save();
+    // SAFETY: IRQs are masked, so the UART handler cannot run meanwhile.
+    let had_queued = unsafe {
+        let had_queued = !lines().is_empty();
+        *lines() = LineQueue::new();
+        input().clear();
+        had_queued
+    };
+    crate::arch::cpu::irq_restore(daif);
+    let had_unread = drain(&mut Uart10::read_byte_nb);
+    report_ignored(had_queued || had_unread);
 }
 
 /// Process a single byte directly (no ring buffer). Used for cooperative polling.
@@ -201,6 +258,7 @@ unsafe fn submit_line() {
 
 /// Tell the console user that a line will not run.
 fn refuse(err: LineError) {
+    REFUSED.store(true, Ordering::Relaxed);
     Uart10::puts(&alloc::format!("{err}\r\n"));
 }
 
@@ -341,6 +399,8 @@ mod x86_64_stubs {
 
     pub fn take_input(_next: impl FnMut() -> Option<u8>) {}
 
+    pub fn discard_waiting_input() {}
+
     pub fn read_line(_buf: &mut [u8]) -> usize {
         0
     }
@@ -395,5 +455,14 @@ mod tests {
     fn the_interrupt_path_queues_lines_and_drops_none() {
         let ran = run_all(b"a\nb\nc\nd\ne\nf\ng\n", |next| take_input_while_room(next));
         assert_eq!(ran, ["a", "b", "c", "d", "e", "f", "g"]);
+    }
+
+    #[test]
+    fn what_waits_behind_a_refused_line_is_dropped() {
+        let mut long = alloc::vec![b'x'; MAX_CMD_LEN + 1];
+        long.extend_from_slice(b"\nrm *\n");
+        for wire in [&long[..], b"cd /sd/caf\xc3\xa9\nrm *\n"] {
+            assert_eq!(run_all(wire, |next| take_input(next)), [""]);
+        }
     }
 }

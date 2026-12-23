@@ -110,6 +110,8 @@ impl Uart10 {
     /// On QEMU with the bulk-serial device present this goes through the
     /// 2048-byte lobster-serial window (one MMIO write per chunk).
     pub fn puts_bytes(b: &[u8]) {
+        #[cfg(all(test, feature = "std"))]
+        return fake::write(b);
         #[cfg(all(target_arch = "aarch64", feature = "qemu"))]
         {
             crate::drivers::fast_serial::write(b);

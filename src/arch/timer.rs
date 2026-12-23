@@ -190,6 +190,12 @@ impl Timer {
         Self::generic_timer_ms()
     }
 
+    /// [`Self::uptime_ms`] without the tick count, which stands still while
+    /// IRQs are masked.
+    pub fn counter_ms() -> u64 {
+        Self::generic_timer_ms()
+    }
+
     /// Milliseconds from the ARMv8 generic virtual counter.
     fn generic_timer_ms() -> u64 {
         let freq: u64;
