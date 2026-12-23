@@ -275,6 +275,11 @@ impl SerialLine {
         core::mem::take(&mut self.len)
     }
 
+    /// The bytes kept so far.
+    pub fn as_str(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+
     /// The finished line; the buffer is empty afterwards.
     ///
     /// # Errors

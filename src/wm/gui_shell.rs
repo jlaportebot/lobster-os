@@ -7,6 +7,7 @@
 //! EL0 program stdout) is fed through the UART mirror into the active
 //! Terminal tab's VT screen.
 
+use crate::shell::history::{self, Recall};
 use crate::sync::spinlock::Spinlock;
 use crate::wm::window;
 
@@ -147,6 +148,13 @@ impl Default for LineBuffer {
 
 static LINE: Spinlock<LineBuffer> = Spinlock::new(LineBuffer::new());
 
+/// Where the Terminal's keyboard is in the history.
+static RECALL: Spinlock<Recall> = Spinlock::new(Recall::new());
+
+/// Scancodes of the arrow keys that walk the history.
+const SC_UP: u8 = 0x48;
+const SC_DOWN: u8 = 0x50;
+
 /// Whether Ctrl is held. The QEMU input device reports modifiers in its own
 /// bit layout (ctrl is bit 1), which `usb::hid` would misread as Shift, so
 /// ask the device directly when it is the active keyboard source.
@@ -190,6 +198,7 @@ fn echo_input(text: &str) {
 
 /// Run the typed lines in order and print the next prompt.
 fn submit() {
+    RECALL.lock().reset();
     let input = LINE.lock().take();
     echo("\r\n");
     let mut lines = input.lines().filter(|line| !line.is_empty());
@@ -210,6 +219,7 @@ fn submit() {
 /// exit brings the prompt back) or, with no job, reprompt.
 fn cancel_line() {
     echo("^C\r\n");
+    RECALL.lock().reset();
     LINE.lock().clear();
     if crate::shell::foreground::is_active() {
         crate::shell::foreground::request_interrupt();
@@ -333,9 +343,25 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
     match scancode {
         SC_ENTER => submit(),
         SC_BACKSPACE => erase_last(),
+        SC_UP => recall(true),
+        SC_DOWN => recall(false),
         _ => return type_char(ch),
     }
     true
+}
+
+/// Replace the typed line with the one before or after it in the history.
+fn recall(is_older: bool) {
+    let typed = current_line();
+    let Some(line) = history::step(&mut RECALL.lock(), is_older, &typed) else {
+        return;
+    };
+    for _ in 0..typed.len() {
+        erase_last();
+    }
+    for c in line.chars() {
+        type_char(Some(c));
+    }
 }
 
 /// Append a printable character to the line and echo it.
@@ -591,6 +617,34 @@ mod tests {
         let read = crate::drivers::serial_input::read_line_blocking(&mut [0; 8]);
         crate::shell::foreground::set_gui_executing(false);
         assert_eq!(read, None);
+    }
+
+    #[test]
+    fn up_recalls_what_ran_in_the_terminal_but_not_a_refused_line() {
+        let _guard = crate::test_support::serial_guard();
+        history::clear_for_test();
+        submit_pasted("echo one");
+        submit_pasted("vi x");
+        recall(true);
+        let recalled = current_line();
+        recall(false);
+        let back = current_line();
+        assert_eq!((recalled.as_str(), back.as_str()), ("echo one", ""));
+    }
+
+    #[test]
+    fn the_up_arrow_on_the_serial_console_runs_the_line_again() {
+        let _guard = crate::test_support::serial_guard();
+        history::clear_for_test();
+        LINE.lock().clear();
+        for wire in [&b"echo again\n"[..], b"\x1b[A\n"] {
+            crate::drivers::uart::fake::set_input(wire);
+            crate::drivers::uart::fake::take_output();
+            crate::shell::poll();
+        }
+        let out = crate::drivers::uart::fake::take_output();
+        assert!(out.contains("again\r\n"), "{out:?}");
+        assert_eq!(history::entries(), ["echo again"]);
     }
 
     #[test]

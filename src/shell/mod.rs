@@ -15,6 +15,7 @@
 #![allow(dead_code)]
 
 pub mod foreground;
+pub mod history;
 
 use crate::cmdline::{expand_vars, parse_pipeline, LineError, Redirect, Stage};
 use crate::cmdline::{MAX_ARGS, MAX_CMD_LEN};
@@ -34,9 +35,6 @@ static BG_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 
 /// Maximum environment variables
 const MAX_ENV: usize = 32;
-
-/// Maximum command history entries
-const MAX_HISTORY: usize = 64;
 
 /// Maximum name/value length for env vars
 const MAX_ENV_NAME: usize = 16;
@@ -238,70 +236,6 @@ fn env_export(name: &str) {
         }
     }
 }
-
-// ═══════════════════════════════════════════════
-// Command history
-// ═══════════════════════════════════════════════
-
-/// History ring buffer
-struct History {
-    entries: [[u8; MAX_CMD_LEN]; MAX_HISTORY],
-    lengths: [usize; MAX_HISTORY],
-    count: usize,
-    head: usize, // Next write position
-}
-
-impl History {
-    const fn new() -> Self {
-        Self {
-            entries: [[0; MAX_CMD_LEN]; MAX_HISTORY],
-            lengths: [0; MAX_HISTORY],
-            count: 0,
-            head: 0,
-        }
-    }
-
-    fn push(&mut self, line: &str) {
-        if line.is_empty() || line.len() > MAX_CMD_LEN {
-            return;
-        }
-        // Don't duplicate the last entry
-        if self.count > 0 {
-            let last = if self.head == 0 {
-                MAX_HISTORY - 1
-            } else {
-                self.head - 1
-            };
-            if self.lengths[last] == line.len()
-                && self.entries[last][..line.len()] == line.as_bytes()[..line.len()]
-            {
-                return;
-            }
-        }
-        let len = line.len();
-        self.entries[self.head][..len].copy_from_slice(&line.as_bytes()[..len]);
-        self.lengths[self.head] = len;
-        self.head = (self.head + 1) % MAX_HISTORY;
-        if self.count < MAX_HISTORY {
-            self.count += 1;
-        }
-    }
-
-    /// Get entry at offset from newest (0 = most recent)
-    fn get(&self, offset: usize) -> Option<&str> {
-        if offset >= self.count {
-            return None;
-        }
-        let idx = if self.head > offset {
-            self.head - offset - 1
-        } else {
-            MAX_HISTORY - (offset + 1 - self.head)
-        };
-        core::str::from_utf8(&self.entries[idx][..self.lengths[idx]]).ok()
-    }
-}
-
-static mut CMD_HISTORY: History = History::new();
 
 // ═══════════════════════════════════════════════
 // Integer-to-string helpers (no_std, no alloc)
@@ -557,11 +491,23 @@ fn run_line(line: &str) -> Result<(), LineError> {
         None => (trimmed, false),
     };
     let stages = parse_pipeline(cmd_line)?;
+    if !is_refused_line(&stages) {
+        history::record(line);
+    }
     // Published before dispatch so `run` can consume it, and always stored
     // so a flag from an earlier line never reaches this one.
     BG_PENDING.store(background, core::sync::atomic::Ordering::Relaxed);
     run_stages(&stages);
     Ok(())
+}
+
+/// Whether the Terminal will refuse a command of this line.
+fn is_refused_line(stages: &[Stage<'_>]) -> bool {
+    foreground::is_gui_executing()
+        && stages
+            .iter()
+            .enumerate()
+            .any(|(index, stage)| keyboard_use(&stage.args[..stage.argc], index > 0).is_some())
 }
 
 /// The value `$name` expands to.
@@ -1518,7 +1464,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         "set" | "export" => cmd_env_set(args, argc),
         "unset" => cmd_env_unset(args, argc),
         "env" | "printenv" => cmd_env_list(),
-        "history" | "hist" => cmd_history(),
+        "history" | "hist" => cmd_history(out),
         // File system commands
         "cat" => cmd_cat(args, argc),
         "ls" => cmd_ls(args, argc),
@@ -4093,14 +4039,9 @@ fn cmd_env_list() -> i32 {
     0
 }
 
-fn cmd_history() -> i32 {
-    unsafe {
-        let count = CMD_HISTORY.count;
-        for i in 0..count {
-            if let Some(entry) = CMD_HISTORY.get(i) {
-                crate::println!(" {:4}  {}", count - i, entry);
-            }
-        }
+fn cmd_history(out: &ShellOut) -> i32 {
+    for (number, entry) in history::entries().iter().enumerate() {
+        out.puts(&alloc::format!("{:4}  {entry}\r\n", number + 1));
     }
     0
 }
