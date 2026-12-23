@@ -561,6 +561,11 @@ fn tab_btn_offset(i: usize) -> u32 {
     4 + i as u32 * (TAB_BTN_W + TAB_BTN_GAP)
 }
 
+/// Width of the VT screen in characters, where its lines wrap.
+pub fn columns() -> usize {
+    get_terminal().screen.cols
+}
+
 /// Set the terminal font scale (1 = 8x16, 2 = 16x32). Out-of-range values clamp.
 pub fn set_font_scale(scale: u32) {
     get_terminal().font_scale = scale.clamp(1, 2);

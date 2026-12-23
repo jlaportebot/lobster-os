@@ -82,13 +82,10 @@ impl LineBuffer {
         Some(added)
     }
 
-    /// Remove the last character; false if the line was already empty.
-    pub fn backspace(&mut self) -> bool {
-        if self.len == 0 {
-            return false;
-        }
-        self.len -= 1;
-        true
+    /// Remove and return the last character, if any.
+    pub fn backspace(&mut self) -> Option<char> {
+        self.len = self.len.checked_sub(1)?;
+        Some(char::from(self.bytes[self.len]))
     }
 
     /// The text typed so far.
@@ -207,35 +204,50 @@ pub fn paste_into_line() -> bool {
 /// Backspace: remove the last character and take it off the screen.
 fn erase_last() {
     let mut line = LINE.lock();
-    let joins_lines = line.as_str().ends_with('\n');
-    if !line.backspace() {
+    let Some(removed) = line.backspace() else {
         return;
-    }
-    if !joins_lines {
-        drop(line);
-        echo(ERASE_LAST);
-        return;
-    }
-    let (column, is_first) = match line.as_str().rsplit_once('\n') {
-        Some((_, last)) => (last.len(), false),
-        None => (line.as_str().len(), true),
     };
+    let left = alloc::string::String::from(line.as_str());
     drop(line);
-    let prompt_width = if is_first {
-        crate::shell::gui_prompt().chars().count()
-    } else {
+    let prompt_width = if left.contains('\n') {
         0
+    } else {
+        crate::shell::gui_prompt().chars().count()
     };
-    cursor_up_to(column + prompt_width);
+    let cols = crate::apps::terminal::columns();
+    echo(&erase_echo(&left, removed, prompt_width, cols));
+}
+
+/// What takes `removed` off a VT `cols` wide, once `left` is what remains of
+/// the input. `prompt_width` is the prompt before the last line of `left`: the
+/// VT wraps long lines, and neither backspace nor cursor-up undoes a wrap.
+fn erase_echo(
+    left: &str,
+    removed: char,
+    prompt_width: usize,
+    cols: usize,
+) -> alloc::string::String {
+    let last_line = left.rsplit('\n').next().unwrap_or(left);
+    let width = prompt_width + last_line.len();
+    if removed == '\n' {
+        return cursor_up_to(width % cols);
+    }
+    if (width + 1) % cols != 0 {
+        return alloc::string::String::from(ERASE_LAST);
+    }
+    // The character sits at the end of the row above; blanking it wraps the
+    // cursor forward again, so it moves up a second time.
+    let up = cursor_up_to(cols - 1);
+    alloc::format!("{up} {up}")
 }
 
 /// Move the VT cursor to `column` of the row above.
-fn cursor_up_to(column: usize) {
-    echo("\x1B[A\r");
+fn cursor_up_to(column: usize) -> alloc::string::String {
     // CSI 0 C still moves one column, so it is only sent for a real offset.
-    if column > 0 {
-        echo(&alloc::format!("\x1B[{column}C"));
+    if column == 0 {
+        return alloc::string::String::from("\x1B[A\r");
     }
+    alloc::format!("\x1B[A\r\x1B[{column}C")
 }
 
 /// Terminal-specific Ctrl combinations. Returns true if consumed.
@@ -327,10 +339,44 @@ mod tests {
         let mut line = LineBuffer::new();
         line.push('a');
         line.push('b');
-        assert!(line.backspace());
+        assert_eq!(line.backspace(), Some('b'));
         assert_eq!(line.as_str(), "a");
-        assert!(line.backspace());
-        assert!(!line.backspace());
+        assert_eq!(line.backspace(), Some('a'));
+        assert_eq!(line.backspace(), None);
+    }
+
+    /// The characters and cursor of a VT after `output`.
+    fn screen(output: &str) -> (alloc::string::String, usize, usize) {
+        let mut vt = crate::terminal::screen::ScreenBuffer::new();
+        let mut parser = crate::terminal::parser::Parser::new();
+        output.bytes().for_each(|b| parser.feed(b, &mut vt));
+        let text = vt.cells.iter().flatten().map(|cell| cell.ch).collect();
+        (text, vt.cursor_row, vt.cursor_col)
+    }
+
+    #[test]
+    fn erasing_over_wraps_and_line_breaks_leaves_no_trace() {
+        const PROMPT: &str = "lobster:/# ";
+        const COLS: usize = 80;
+        let typed = |input: &str| alloc::format!("{PROMPT}{}", input.replace('\n', "\r\n"));
+        // Wrapped lines, one that ends exactly at the last column, and breaks.
+        let filled = "f".repeat(COLS - PROMPT.len());
+        for start in [
+            alloc::format!("echo {}\nx\n\n{}\ny", "w".repeat(90), "z".repeat(COLS)),
+            alloc::format!("{filled}\n{}", "g".repeat(2 * COLS)),
+        ] {
+            let mut input = start;
+            let mut output = typed(&input);
+            while let Some(removed) = input.pop() {
+                let width = if input.contains('\n') {
+                    0
+                } else {
+                    PROMPT.len()
+                };
+                output += &erase_echo(&input, removed, width, COLS);
+                assert_eq!(screen(&output), screen(&typed(&input)), "after {input:?}");
+            }
+        }
     }
 
     #[test]
