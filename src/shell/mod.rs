@@ -11,9 +11,6 @@
 //! - Variable expansion: $VAR, ${VAR}, $? (last exit code)
 //! - Integrates with scheduler, memory, and process subsystems
 
-// The shell is being reworked (ADR 0003 step K7 leaves only diagnostics); its uncalled items go then.
-#![allow(dead_code)]
-
 pub mod foreground;
 pub mod history;
 
@@ -25,9 +22,6 @@ use crate::drivers::uart::Uart10;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::cell::RefCell;
-
-/// Shell prompt string
-const PROMPT: &str = "lobster> ";
 
 /// Set by the line parser when a command ends with `&` (background).
 /// The command handler consumes it (run spawns sliced; others ignore).
@@ -95,13 +89,6 @@ fn refused_in_terminal(args: &[&str], is_piped: bool) -> bool {
     Uart10::puts(&alloc::format!("{}: {reason}\r\n", args[0]));
     refuse_line();
     true
-}
-
-/// Command handler result
-enum CmdResult {
-    Ok,
-    Exit,   // Shell should exit
-    Reboot, // System reboot requested
 }
 
 // ═══════════════════════════════════════════════
@@ -323,20 +310,7 @@ pub fn run_with_pty(pty_slave_fd: Option<usize>) -> ! {
                 let cmd_str = core::str::from_utf8(&line_buf[..len]).unwrap_or("");
 
                 // Execute the command
-                let result = execute_command(cmd_str.trim());
-
-                match result {
-                    CmdResult::Exit => {
-                        print_line(pty_slave_fd, "Shell exiting.\r\n");
-                        break;
-                    }
-                    CmdResult::Reboot => {
-                        print_line(pty_slave_fd, "Rebooting...\r\n");
-                        #[cfg(target_arch = "aarch64")]
-                        crate::drivers::power::reset();
-                    }
-                    CmdResult::Ok => {}
-                }
+                execute_command(cmd_str.trim());
                 break;
             }
 
@@ -364,7 +338,7 @@ pub fn poll() -> bool {
     let len = serial_input::read_line(&mut line_buf);
     {
         let cmd_str = core::str::from_utf8(&line_buf[..len]).unwrap_or("");
-        let _result = execute_command(cmd_str.trim());
+        execute_command(cmd_str.trim());
         if take_refused() {
             serial_input::discard_waiting_input();
         }
@@ -406,15 +380,6 @@ fn print_prompt(pty_slave_fd: Option<usize>) {
         print_to_pty(fd, &prompt);
     } else {
         Uart10::puts(&prompt);
-    }
-}
-
-/// Print a line to the appropriate output
-fn print_line(pty_slave_fd: Option<usize>, line: &str) {
-    if let Some(fd) = pty_slave_fd {
-        print_to_pty(fd, line);
-    } else {
-        Uart10::puts(line);
     }
 }
 
@@ -463,12 +428,12 @@ pub fn print_initial_prompt() {
 /// Returns false if the line was refused.
 pub fn execute_for_gui(line: &str) -> bool {
     foreground::set_gui_executing(true);
-    let _ = execute_command(line);
+    execute_command(line);
     foreground::set_gui_executing(false);
     !take_refused()
 }
 
-fn execute_command(line: &str) -> CmdResult {
+fn execute_command(line: &str) {
     if !line.is_empty() {
         if let Err(err) = run_line(line) {
             Uart10::puts(&alloc::format!("{err}\r\n"));
@@ -476,7 +441,6 @@ fn execute_command(line: &str) -> CmdResult {
             refuse_line();
         }
     }
-    CmdResult::Ok
 }
 
 /// Expand, parse and run one line.
@@ -1557,7 +1521,6 @@ fn cmd_help(out: &ShellOut) {
     out.puts("  version / ver   Show OS version\r\n");
     out.puts("  cpu             Show CPU info\r\n");
     out.puts("  timer           Show timer info\r\n");
-    out.puts(" gpio <pin> Read/set GPIO pin state\r\n");
     #[cfg(not(feature = "qemu_raspi5b"))]
     {
         out.puts(" ifconfig Show network interface config\r\n");
@@ -1581,7 +1544,6 @@ fn cmd_help(out: &ShellOut) {
     out.puts(" groupdel <group> Delete group\r\n");
     out.puts(" id [user]        Show user/group IDs\r\n");
     out.puts(" whoami           Show current user\r\n");
-    out.puts(" hexdump <addr> Hex dump memory at address\r\n");
     out.puts(" yield Yield the current timeslice\r\n");
     out.puts(" test <name> Run a built-in test\r\n");
     out.puts(" set/export <NAME=VAL> Set environment variable\r\n");
@@ -1668,6 +1630,7 @@ fn cmd_cursor(out: &ShellOut) {
     ));
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// `clip set <text…>`: the rest of the line, single-spaced, becomes the clipboard text.
 fn clip_set(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
     if argc < 3 {
@@ -1677,6 +1640,7 @@ fn clip_set(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
     crate::wm::clipboard::set_text(&args[2..argc].join(" "));
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// `clip <set|get|gen>`: guest diagnostic for the system-wide clipboard.
 ///
 /// - `clip set <text…>` stores the rest of the line as the clipboard text.
@@ -1709,6 +1673,7 @@ fn cmd_clip(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     0
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// `term last`: print the last non-empty output line of the focused Terminal.
 fn cmd_term(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     if argc < 2 || args[1] != "last" {
@@ -1970,101 +1935,6 @@ fn cmd_test(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
             out.puts(args[1]);
             out.puts("\r\n");
         }
-    }
-}
-
-fn cmd_hexdump(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
-    if argc < 2 {
-        out.puts("Usage: hexdump <address> [length]\r\n");
-        return;
-    }
-
-    let addr = match parse_u64(args[1]) {
-        Some(a) => a,
-        None => {
-            out.puts("Invalid address\r\n");
-            return;
-        }
-    };
-
-    let len = if argc >= 3 {
-        parse_u64(args[2]).unwrap_or(64) as usize
-    } else {
-        64
-    };
-
-    // Align to 16-byte boundary
-    let start = addr & !0xF;
-    let end = start + len as u64;
-
-    out.puts("Address         00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  ASCII\r\n");
-
-    let mut row = start;
-    while row < end {
-        out.puts(&alloc::format!("{:#018x}  ", row));
-        let mut ascii = [b'.'; 16];
-        for col in 0..16usize {
-            let ptr = (row + col as u64) as *const u8;
-            let byte = unsafe { ptr.read_volatile() };
-            out.puts(&alloc::format!("{:02x} ", byte));
-            if col == 7 {
-                out.puts(" ");
-            }
-            if (0x20..=0x7E).contains(&byte) {
-                ascii[col] = byte;
-            }
-        }
-        out.puts("  ");
-        for &b in &ascii {
-            out.puts(&alloc::format!("{}", b as char));
-        }
-        out.puts("\r\n");
-        row += 16;
-    }
-}
-
-fn cmd_gpio(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        if argc < 2 {
-            out.puts("Usage: gpio <pin> [high|low]\r\n");
-            return;
-        }
-
-        let pin = match parse_u64(args[1]) {
-            Some(p) if p <= 53 => p as u8,
-            _ => {
-                out.puts("Pin must be 0-53\r\n");
-                return;
-            }
-        };
-
-        if argc >= 3 {
-            match args[2] {
-                "high" => {
-                    crate::drivers::gpio::set_pin_mode(pin, crate::drivers::gpio::PinMode::Output);
-                    crate::drivers::gpio::set_pin(pin);
-                    out.puts(&alloc::format!("GPIO {} set HIGH\r\n", pin));
-                }
-                "low" => {
-                    crate::drivers::gpio::set_pin_mode(pin, crate::drivers::gpio::PinMode::Output);
-                    crate::drivers::gpio::clear_pin(pin);
-                    out.puts(&alloc::format!("GPIO {} set LOW\r\n", pin));
-                }
-                _ => out.puts("Use 'high' or 'low'\r\n"),
-            }
-        } else {
-            let level = crate::drivers::gpio::read_pin(pin);
-            out.puts(&alloc::format!(
-                "GPIO {} = {}\r\n",
-                pin,
-                if level { "HIGH" } else { "LOW" }
-            ));
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        out.puts("GPIO not available on x86_64\r\n");
     }
 }
 
@@ -2548,20 +2418,6 @@ fn cmd_panel(args: [&str; MAX_ARGS], argc: usize) {
             crate::println!("[panel] Panel hidden");
         }
         _ => Uart10::puts("Usage: panel <toggle|show|hide>\\r\\n"),
-    }
-}
-
-/// Parse hex color string (AARRGGBB or RRGGBB)
-fn parse_hex_color(s: &str) -> Option<u32> {
-    let s = s.trim_start_matches('#');
-    if s.len() == 8 {
-        // AARRGGBB
-        u32::from_str_radix(s, 16).ok()
-    } else if s.len() == 6 {
-        // RRGGBB -> AARRGGBB with full opacity
-        u32::from_str_radix(s, 16).ok().map(|c| 0xFF000000 | c)
-    } else {
-        None
     }
 }
 
@@ -4536,66 +4392,6 @@ fn cmd_chown(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 // Glob expansion (simple * and ? patterns)
 // ═══════════════════════════════════════════════
 
-fn glob_match(pattern: &str, name: &str) -> bool {
-    let p = pattern.as_bytes();
-    let n = name.as_bytes();
-    let mut pi = 0;
-    let mut ni = 0;
-    let mut star_pi = usize::MAX;
-    let mut star_ni = 0;
-
-    while ni < n.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
-            star_pi = pi;
-            star_ni = ni;
-            pi += 1;
-        } else if star_pi != usize::MAX {
-            pi = star_pi + 1;
-            star_ni += 1;
-            ni = star_ni;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == b'*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-fn glob_expand(pattern: &str) -> alloc::vec::Vec<alloc::string::String> {
-    let mut results = alloc::vec::Vec::new();
-    if !pattern.contains('*') && !pattern.contains('?') {
-        results.push(alloc::string::String::from(pattern));
-        return results;
-    }
-    let (dir, file_pattern) = if pattern.contains('/') {
-        let last_slash = pattern.rfind('/').unwrap();
-        (
-            resolve_path(&pattern[..=last_slash]),
-            &pattern[last_slash + 1..],
-        )
-    } else {
-        (alloc::string::String::from(cwd()), pattern)
-    };
-    if let Ok(entries) = crate::fs::vfs::list_dir(&dir) {
-        for entry in &entries {
-            if glob_match(file_pattern, entry.name_str()) {
-                let mut full = dir.clone();
-                if !full.ends_with('/') {
-                    full.push('/');
-                }
-                full.push_str(entry.name_str());
-                results.push(full);
-            }
-        }
-    }
-    results
-}
-
 // ═══════════════════════════════════════════════
 // Service management command handlers
 // ═══════════════════════════════════════════════
@@ -4978,13 +4774,13 @@ fn cmd_which(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     // All commands are built-in shell commands
     let builtin = [
         "help", "clear", "cursor", "uptime", "frames", "aspace", "mem", "ps", "kill", "echo",
-        "version", "cpu", "timer", "gpio", "login", "su", "sudo", "passwd", "useradd", "userdel",
-        "groupadd", "groupdel", "id", "whoami", "hexdump", "yield", "test", "set", "export",
-        "unset", "env", "printenv", "history", "cat", "ls", "cd", "home", "pwd", "mkdir", "rm",
-        "mv", "chmod", "chown", "touch", "cp", "head", "tail", "wc", "du", "df", "free", "which",
-        "uname", "date", "find", "run", "svc", "runlevel", "reboot", "halt", "cc", "curl", "wget",
-        "pkg", "gh", "vi", "edit", "ed", "nano", "grep", "sort", "cut", "tr", "uniq", "seq", "yes",
-        "tee", "stat", "file", "ln", "basename", "dirname", "sleep", "man", "who", "userlist",
+        "version", "cpu", "timer", "login", "su", "sudo", "passwd", "useradd", "userdel",
+        "groupadd", "groupdel", "id", "whoami", "yield", "test", "set", "export", "unset", "env",
+        "printenv", "history", "cat", "ls", "cd", "home", "pwd", "mkdir", "rm", "mv", "chmod",
+        "chown", "touch", "cp", "head", "tail", "wc", "du", "df", "free", "which", "uname", "date",
+        "find", "run", "svc", "runlevel", "reboot", "halt", "cc", "curl", "wget", "pkg", "gh",
+        "vi", "edit", "ed", "nano", "grep", "sort", "cut", "tr", "uniq", "seq", "yes", "tee",
+        "stat", "file", "ln", "basename", "dirname", "sleep", "man", "who", "userlist",
     ];
     if builtin.contains(&args[1]) {
         crate::println!("{}: shell built-in command", args[1]);
@@ -5451,6 +5247,7 @@ fn cmd_ifconfig(_args: [&str; MAX_ARGS], argc: usize) -> i32 {
     0
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// ping - send ICMP echo requests
 fn cmd_ping(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     if argc < 2 {
@@ -6678,12 +6475,14 @@ fn cmd_userlist() -> i32 {
     0
 }
 
+#[cfg(test)]
 /// Command names accepted by the builtin dispatcher, mirrored here so the
 /// Help app can validate its command table without duplicating the match.
 pub(crate) fn is_command(name: &str) -> bool {
     COMMANDS.contains(&name)
 }
 
+#[cfg(test)]
 /// Command names the dispatcher accepts on this build. Kept in sync with
 /// the `run_builtin_out` match arms; every name here is a real command.
 const COMMANDS: &[&str] = &[
