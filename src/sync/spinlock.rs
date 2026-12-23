@@ -73,7 +73,7 @@ impl IrqSafeSpinlock {
     }
 
     pub fn lock(&self) -> IrqSafeSpinlockGuard<'_> {
-        let irq_state = disable_irqs_save();
+        let daif = crate::arch::cpu::irq_save();
 
         while self
             .locked
@@ -85,7 +85,7 @@ impl IrqSafeSpinlock {
 
         IrqSafeSpinlockGuard {
             spinlock: self,
-            irq_enabled: irq_state,
+            daif,
         }
     }
 }
@@ -98,23 +98,16 @@ impl Default for IrqSafeSpinlock {
 
 pub struct IrqSafeSpinlockGuard<'a> {
     spinlock: &'a IrqSafeSpinlock,
-    irq_enabled: bool,
+    /// Exception mask to restore on unlock.
+    daif: u64,
 }
 
 impl<'a> Drop for IrqSafeSpinlockGuard<'a> {
     fn drop(&mut self) {
         self.spinlock.locked.store(false, Ordering::Release);
 
-        if self.irq_enabled {
-            crate::arch::cpu::enable_irqs();
-        }
+        crate::arch::cpu::irq_restore(self.daif);
     }
-}
-
-/// Helper function to save IRQ state and disable IRQs
-fn disable_irqs_save() -> bool {
-    crate::arch::cpu::disable_irqs();
-    false
 }
 
 /// A generic spinlock wrapper that protects arbitrary data

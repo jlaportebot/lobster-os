@@ -78,10 +78,9 @@ impl Timer {
         let tick_interval = current_tick_interval();
         mmio_write32(TIMER_C1, current.wrapping_add(tick_interval));
 
-        // NOTE: GIC SPI 65 is NOT enabled here. Enabling it at boot made the
-        // first timer tick fire during MMU page-table setup (IRQs get unmasked
-        // by the console writer after every print), faulting the vector fetch.
-        // sched::enable() calls Timer::enable_irq_source() once boot is done.
+        // NOTE: GIC SPI 65 is NOT enabled here: a tick taken during MMU
+        // page-table setup faults the vector fetch. sched::enable() calls
+        // Timer::enable_irq_source() once boot is done.
         crate::println!("[timer] Using BCM2835 System Timer (1 MHz, SPI 65)");
     }
 
