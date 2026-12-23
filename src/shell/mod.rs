@@ -5895,6 +5895,7 @@ fn cmd_gh(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
 }
 
 /// `edit <path>`: open the path in the graphical editor.
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn cmd_edit(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
     {
