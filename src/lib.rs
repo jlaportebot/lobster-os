@@ -37,6 +37,7 @@ pub(crate) mod test_support;
 #[cfg(target_arch = "aarch64")]
 pub mod apps;
 pub mod clipboard;
+pub mod cmdline;
 #[cfg(target_arch = "aarch64")]
 pub mod display;
 #[cfg(target_arch = "aarch64")]

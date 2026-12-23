@@ -12,6 +12,7 @@ pub mod image_viewer;
 pub mod load;
 pub mod notes;
 pub mod process_manager;
+pub mod save;
 pub mod settings;
 pub mod setup_wizard;
 pub mod sysmon;

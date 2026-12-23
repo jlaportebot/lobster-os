@@ -29,6 +29,8 @@ pub struct Notes {
     /// Why the selected note cannot be edited; nothing is saved while set.
     problem: Option<alloc::string::String>,
     loaded: bool,
+    /// The user has been told that saving fails; cleared by the next success.
+    save_failed: bool,
 }
 
 impl Default for Notes {
@@ -47,6 +49,7 @@ impl Notes {
             content: alloc::string::String::new(),
             problem: None,
             loaded: false,
+            save_failed: false,
         }
     }
 
@@ -121,11 +124,25 @@ impl Notes {
             return;
         }
         let path = Self::note_path(self.ids[self.selected]);
-        match crate::fs::vfs::write_file(&path, self.content.as_bytes()) {
-            Ok(n) => crate::println!("[notes] saved {} bytes to {}", n, path),
-            Err(e) => crate::println!("[notes] save {} failed: {:?}", path, e),
+        let content = core::mem::take(&mut self.content);
+        if self.write_note(&path, content.as_bytes()) {
+            crate::println!("[notes] saved {} bytes to {}", content.len(), path);
         }
+        self.content = content;
         self.titles[self.selected] = title_of(&self.content);
+    }
+
+    /// Write a note file. Saving happens per keystroke, so a failure is
+    /// reported once until a write succeeds again.
+    fn write_note(&mut self, path: &str, data: &[u8]) -> bool {
+        let result = crate::fs::vfs::write_file(path, data);
+        if let Err(err) = &result {
+            if !self.save_failed {
+                crate::apps::save::report_failure("Notes", path, err);
+            }
+        }
+        self.save_failed = result.is_err();
+        !self.save_failed
     }
 
     pub fn new_note(&mut self) {
@@ -136,7 +153,7 @@ impl Notes {
         for id in 0..MAX_NOTE_FILES {
             if matches!(load_note(id), Ok(None)) {
                 let path = Self::note_path(id);
-                let _ = crate::fs::vfs::write_file(&path, b"New note\n");
+                self.write_note(&path, b"New note\n");
                 self.refresh();
                 if let Some(idx) = self.ids[..self.count].iter().position(|&n| n == id) {
                     self.select(idx);
@@ -417,5 +434,31 @@ mod tests {
         assert!(notes.problem.is_none(), "the new note is editable");
         notes.select(1);
         assert!(notes.problem.is_some());
+    }
+
+    #[test]
+    fn a_failed_save_is_shown_to_the_user() {
+        let _guard = crate::test_support::serial_guard();
+        crate::fs::vfs::init();
+        for dir in ["/sd", "/sd/home", "/sd/home/user", NOTES_DIR] {
+            crate::fs::vfs::create_dir(dir).unwrap();
+        }
+        let path = Notes::note_path(0);
+        crate::fs::vfs::write_file(&path, b"kept").unwrap();
+        let mut notes = Notes::new();
+        notes.refresh();
+        notes.select(0);
+        crate::fs::vfs::remove(&path).unwrap();
+        crate::fs::vfs::remove(NOTES_DIR).unwrap();
+        let before = crate::wm::notifications::total_posted();
+        notes.type_char('x');
+        notes.type_char('y');
+        assert_eq!(crate::wm::notifications::total_posted(), before + 1);
+        crate::fs::vfs::create_dir(NOTES_DIR).unwrap();
+        notes.type_char('z');
+        crate::fs::vfs::remove(&path).unwrap();
+        crate::fs::vfs::remove(NOTES_DIR).unwrap();
+        notes.type_char('w');
+        assert_eq!(crate::wm::notifications::total_posted(), before + 2);
     }
 }

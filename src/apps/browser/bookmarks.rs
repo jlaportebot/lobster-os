@@ -47,12 +47,11 @@ pub fn load() -> Result<Vec<String>, String> {
     Ok(parse_lines(&data))
 }
 
-/// Save the bookmarks; failures are logged, never fatal.
+/// Save the bookmarks; a failure is shown to the user, never fatal.
 pub fn save(items: &[String]) {
     let _ = crate::fs::vfs::create_dir(DIR);
-    if let Err(e) = crate::fs::vfs::write_file(BOOKMARKS_FILE, join_lines(items).as_bytes()) {
-        crate::println!("[browser] bookmark save failed: {:?}", e);
-    }
+    let text = join_lines(items);
+    crate::apps::save::write_or_notify("Browser", BOOKMARKS_FILE, text.as_bytes());
 }
 
 /// Persist the most recent history entries.
@@ -60,7 +59,8 @@ pub fn save_history(history: &History) {
     let entries = history.entries();
     let start = entries.len().saturating_sub(PERSISTED_HISTORY);
     let _ = crate::fs::vfs::create_dir(DIR);
-    let _ = crate::fs::vfs::write_file(HISTORY_FILE, join_lines(&entries[start..]).as_bytes());
+    let text = join_lines(&entries[start..]);
+    crate::apps::save::write_or_notify("Browser", HISTORY_FILE, text.as_bytes());
 }
 
 #[cfg(all(test, feature = "std"))]

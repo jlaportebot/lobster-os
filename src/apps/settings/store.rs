@@ -238,9 +238,7 @@ pub fn save() {
         return;
     }
     let text = serialize(&snapshot());
-    if crate::fs::vfs::write_file(PATH, text.as_bytes()).is_err() {
-        crate::println!("[settings] could not write {}", PATH);
-    }
+    crate::apps::save::write_or_notify("Settings", PATH, text.as_bytes());
 }
 
 /// Apply a parsed config to the live desktop.

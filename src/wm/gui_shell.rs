@@ -10,8 +10,9 @@
 use crate::sync::spinlock::Spinlock;
 use crate::wm::window;
 
-/// Most input the Terminal holds before Enter, all pasted lines together.
-const MAX_LINE: usize = 1024;
+/// Most input the Terminal holds before Enter, all pasted lines together: the
+/// shell's line limit, so no line it accepts is too long to run.
+const MAX_LINE: usize = crate::cmdline::MAX_CMD_LEN;
 /// Set-1 scancode of Enter.
 const SC_ENTER: u8 = 0x1C;
 /// Set-1 scancode of Backspace.
@@ -31,6 +32,34 @@ const ERASE_LAST: &str = "\u{8} \u{8}";
 /// Clear screen and home the cursor.
 const CLEAR_SCREEN: &str = "\x1B[2J\x1B[H";
 
+/// Whether a command line can hold `c`: printable ASCII only, which is what
+/// the line editor, the VT and its font carry.
+fn is_typable(c: char) -> bool {
+    (' '..='~').contains(&c)
+}
+
+/// Why pasted or typed text was not added to the line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PasteError {
+    /// It does not all fit.
+    TooLong,
+    /// It holds this character, which a command line cannot.
+    Unsupported(char),
+}
+
+impl core::fmt::Display for PasteError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::TooLong => write!(f, "Line is full ({MAX_LINE} characters); nothing added"),
+            Self::Unsupported(c) => write!(
+                f,
+                "Only ASCII works here: U+{:04X} refused, nothing added",
+                u32::from(*c)
+            ),
+        }
+    }
+}
+
 /// The input being typed: one command line, or several after a paste.
 pub struct LineBuffer {
     bytes: [u8; MAX_LINE],
@@ -49,7 +78,7 @@ impl LineBuffer {
     /// Append a printable ASCII character; false if the line is full or the
     /// character is not printable.
     pub fn push(&mut self, c: char) -> bool {
-        if !(' '..='~').contains(&c) || self.len == MAX_LINE {
+        if !is_typable(c) || self.len == MAX_LINE {
             return false;
         }
         self.bytes[self.len] = c as u8;
@@ -58,10 +87,12 @@ impl LineBuffer {
     }
 
     /// Append pasted text, line breaks included, and return what was added.
-    /// Characters a command line cannot hold are dropped and tabs become
-    /// spaces. `None`, leaving the input untouched, when it does not all fit:
-    /// a truncated command must never be run.
-    pub fn paste(&mut self, text: &str) -> Option<alloc::string::String> {
+    /// Tabs become spaces.
+    ///
+    /// # Errors
+    /// [`PasteError`], leaving the input untouched, when not all of the text
+    /// can be held: a changed command must never be run.
+    pub fn paste(&mut self, text: &str) -> Result<alloc::string::String, PasteError> {
         let added: alloc::string::String = text
             .replace("\r\n", "\n")
             .chars()
@@ -70,24 +101,24 @@ impl LineBuffer {
                 '\t' => ' ',
                 _ => c,
             })
-            .filter(|c| *c == '\n' || (' '..='~').contains(c))
             .collect();
+        if let Some(bad) = added.chars().find(|&c| c != '\n' && !is_typable(c)) {
+            return Err(PasteError::Unsupported(bad));
+        }
         let end = self
             .len
             .checked_add(added.len())
-            .filter(|&end| end <= MAX_LINE)?;
+            .filter(|&end| end <= MAX_LINE)
+            .ok_or(PasteError::TooLong)?;
         self.bytes[self.len..end].copy_from_slice(added.as_bytes());
         self.len = end;
-        Some(added)
+        Ok(added)
     }
 
-    /// Remove the last character; false if the line was already empty.
-    pub fn backspace(&mut self) -> bool {
-        if self.len == 0 {
-            return false;
-        }
-        self.len -= 1;
-        true
+    /// Remove and return the last character, if any.
+    pub fn backspace(&mut self) -> Option<char> {
+        self.len = self.len.checked_sub(1)?;
+        Some(char::from(self.bytes[self.len]))
     }
 
     /// The text typed so far.
@@ -140,9 +171,16 @@ fn echo(text: &str) {
     crate::console::with_terminal_mirror(|| crate::drivers::uart::Uart10::puts(text));
 }
 
-/// Print a fresh prompt for the shell's current directory.
-fn prompt() {
-    echo(&crate::shell::gui_prompt());
+/// A fresh prompt followed by what is already typed, as VT input. Every
+/// prompt is drawn from this, so that what is on screen is what Enter runs.
+pub fn prompt_with_line() -> alloc::string::String {
+    let typed = current_line().replace('\n', "\r\n");
+    alloc::format!("{}{typed}", crate::shell::gui_prompt())
+}
+
+/// Print [`prompt_with_line`] in the active Terminal tab.
+pub fn show_prompt() {
+    echo(&prompt_with_line());
 }
 
 /// Echo input text; a line break in it needs a carriage return on the VT.
@@ -154,31 +192,36 @@ fn echo_input(text: &str) {
 fn submit() {
     let input = LINE.lock().take();
     echo("\r\n");
-    for line in input.lines().filter(|line| !line.is_empty()) {
-        crate::console::with_terminal_mirror(|| crate::shell::execute_for_gui(line));
+    let mut lines = input.lines().filter(|line| !line.is_empty());
+    for line in lines.by_ref() {
+        if !crate::console::with_terminal_mirror(|| crate::shell::execute_for_gui(line)) {
+            break;
+        }
+    }
+    if lines.next().is_some() {
+        echo(crate::drivers::serial_input::REST_IGNORED);
     }
     if !crate::shell::foreground::holds_prompt() {
-        prompt();
+        show_prompt();
     }
 }
 
-/// Ctrl+C: interrupt the foreground job (its exit brings the prompt back);
-/// with no job, abandon the typed line and reprompt.
+/// Ctrl+C: abandon the typed line, then interrupt the foreground job (its
+/// exit brings the prompt back) or, with no job, reprompt.
 fn cancel_line() {
     echo("^C\r\n");
+    LINE.lock().clear();
     if crate::shell::foreground::is_active() {
         crate::shell::foreground::request_interrupt();
         return;
     }
-    LINE.lock().clear();
-    prompt();
+    show_prompt();
 }
 
 /// Ctrl+L: clear the screen and redraw the prompt and the typed text.
 fn clear_screen() {
     echo(CLEAR_SCREEN);
-    prompt();
-    echo_input(&current_line());
+    show_prompt();
 }
 
 /// Insert the clipboard at the cursor, the end of the typed input. Nothing
@@ -190,14 +233,12 @@ pub fn paste_into_line() -> bool {
     };
     let added = LINE.lock().paste(&clip);
     match added {
-        Some(text) if !text.is_empty() => {
+        Ok(text) => {
             echo_input(&text);
-            true
+            !text.is_empty()
         }
-        Some(_) => false,
-        None => {
-            let message = alloc::format!("Paste exceeds {MAX_LINE} characters");
-            crate::wm::notifications::error("Terminal", &message);
+        Err(err) => {
+            refuse(err);
             false
         }
     }
@@ -206,35 +247,50 @@ pub fn paste_into_line() -> bool {
 /// Backspace: remove the last character and take it off the screen.
 fn erase_last() {
     let mut line = LINE.lock();
-    let joins_lines = line.as_str().ends_with('\n');
-    if !line.backspace() {
+    let Some(removed) = line.backspace() else {
         return;
-    }
-    if !joins_lines {
-        drop(line);
-        echo(ERASE_LAST);
-        return;
-    }
-    let (column, is_first) = match line.as_str().rsplit_once('\n') {
-        Some((_, last)) => (last.len(), false),
-        None => (line.as_str().len(), true),
     };
+    let left = alloc::string::String::from(line.as_str());
     drop(line);
-    let prompt_width = if is_first {
-        crate::shell::gui_prompt().chars().count()
-    } else {
+    let prompt_width = if left.contains('\n') {
         0
+    } else {
+        crate::shell::gui_prompt().chars().count()
     };
-    cursor_up_to(column + prompt_width);
+    let cols = crate::apps::terminal::columns();
+    echo(&erase_echo(&left, removed, prompt_width, cols));
+}
+
+/// What takes `removed` off a VT `cols` wide, once `left` is what remains of
+/// the input. `prompt_width` is the prompt before the last line of `left`: the
+/// VT wraps long lines, and neither backspace nor cursor-up undoes a wrap.
+fn erase_echo(
+    left: &str,
+    removed: char,
+    prompt_width: usize,
+    cols: usize,
+) -> alloc::string::String {
+    let last_line = left.rsplit('\n').next().unwrap_or(left);
+    let width = prompt_width + last_line.len();
+    if removed == '\n' {
+        return cursor_up_to(width % cols);
+    }
+    if !(width + 1).is_multiple_of(cols) {
+        return alloc::string::String::from(ERASE_LAST);
+    }
+    // The character sits at the end of the row above; blanking it wraps the
+    // cursor forward again, so it moves up a second time.
+    let up = cursor_up_to(cols - 1);
+    alloc::format!("{up} {up}")
 }
 
 /// Move the VT cursor to `column` of the row above.
-fn cursor_up_to(column: usize) {
-    echo("\x1B[A\r");
+fn cursor_up_to(column: usize) -> alloc::string::String {
     // CSI 0 C still moves one column, so it is only sent for a real offset.
-    if column > 0 {
-        echo(&alloc::format!("\x1B[{column}C"));
+    if column == 0 {
+        return alloc::string::String::from("\x1B[A\r");
     }
+    alloc::format!("\x1B[A\r\x1B[{column}C")
 }
 
 /// Terminal-specific Ctrl combinations. Returns true if consumed.
@@ -247,6 +303,10 @@ fn handle_ctrl(scancode: u8) -> bool {
         cancel_line();
     } else if scancode == SC_L {
         clear_screen();
+    } else if scancode == SC_V {
+        // Ctrl+V and Ctrl+Shift+V. Consumed even when the paste is refused,
+        // or the Terminal would paste, and report, a second time.
+        paste_into_line();
     } else {
         return false;
     }
@@ -265,10 +325,6 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
         if shift && scancode == SC_C {
             crate::wm::clipboard::set_text(LINE.lock().as_str());
             return true;
-        }
-        // Ctrl+V and Ctrl+Shift+V both paste into the typed line.
-        if scancode == SC_V {
-            return paste_into_line();
         }
         if handle_ctrl(scancode) {
             return true;
@@ -290,11 +346,30 @@ fn type_char(ch: Option<char>) -> bool {
     if c.is_control() {
         return false;
     }
-    if LINE.lock().push(c) {
+    let added = LINE.lock().push(c);
+    if added {
         let mut buf = [0u8; 4];
         echo(c.encode_utf8(&mut buf));
+    } else if is_typable(c) {
+        refuse(PasteError::TooLong);
+    } else {
+        refuse(PasteError::Unsupported(c));
     }
     true
+}
+
+/// Tell the user why their text is not on the line.
+fn refuse(err: PasteError) {
+    crate::wm::notifications::error("Terminal", &alloc::format!("{err}"));
+}
+
+/// Replace the typed line, for tests of the code that redraws it.
+#[cfg(all(test, feature = "std"))]
+pub(crate) fn set_line_for_test(text: &str) {
+    LINE.lock().clear();
+    text.chars().for_each(|c| {
+        LINE.lock().push(c);
+    });
 }
 
 /// Current buffered line (for diagnostics).
@@ -322,10 +397,44 @@ mod tests {
         let mut line = LineBuffer::new();
         line.push('a');
         line.push('b');
-        assert!(line.backspace());
+        assert_eq!(line.backspace(), Some('b'));
         assert_eq!(line.as_str(), "a");
-        assert!(line.backspace());
-        assert!(!line.backspace());
+        assert_eq!(line.backspace(), Some('a'));
+        assert_eq!(line.backspace(), None);
+    }
+
+    /// The characters and cursor of a VT after `output`.
+    fn screen(output: &str) -> (alloc::string::String, usize, usize) {
+        let mut vt = crate::terminal::screen::ScreenBuffer::new();
+        let mut parser = crate::terminal::parser::Parser::new();
+        output.bytes().for_each(|b| parser.feed(b, &mut vt));
+        let text = vt.cells.iter().flatten().map(|cell| cell.ch).collect();
+        (text, vt.cursor_row, vt.cursor_col)
+    }
+
+    #[test]
+    fn erasing_over_wraps_and_line_breaks_leaves_no_trace() {
+        const PROMPT: &str = "lobster:/# ";
+        const COLS: usize = 80;
+        let typed = |input: &str| alloc::format!("{PROMPT}{}", input.replace('\n', "\r\n"));
+        // Wrapped lines, one that ends exactly at the last column, and breaks.
+        let filled = "f".repeat(COLS - PROMPT.len());
+        for start in [
+            alloc::format!("echo {}\nx\n\n{}\ny", "w".repeat(90), "z".repeat(COLS)),
+            alloc::format!("{filled}\n{}", "g".repeat(2 * COLS)),
+        ] {
+            let mut input = start;
+            let mut output = typed(&input);
+            while let Some(removed) = input.pop() {
+                let width = if input.contains('\n') {
+                    0
+                } else {
+                    PROMPT.len()
+                };
+                output += &erase_echo(&input, removed, width, COLS);
+                assert_eq!(screen(&output), screen(&typed(&input)), "after {input:?}");
+            }
+        }
     }
 
     #[test]
@@ -351,7 +460,7 @@ mod tests {
     fn paste_keeps_typed_text_and_holds_line_breaks() {
         let mut line = LineBuffer::new();
         line.push('a');
-        assert_eq!(line.paste("b\r\nc\td\n\x1b").as_deref(), Some("b\nc d\n"));
+        assert_eq!(line.paste("b\r\nc\td\n").as_deref(), Ok("b\nc d\n"));
         assert_eq!(line.as_str(), "ab\nc d\n");
     }
 
@@ -359,8 +468,19 @@ mod tests {
     fn a_paste_that_does_not_fit_changes_nothing() {
         let mut line = LineBuffer::new();
         line.push('a');
-        assert_eq!(line.paste(&"x".repeat(MAX_LINE)), None);
+        let long = "x".repeat(MAX_LINE);
+        assert_eq!(line.paste(&long), Err(PasteError::TooLong));
         assert_eq!(line.as_str(), "a");
+    }
+
+    #[test]
+    fn a_paste_with_unsupported_characters_is_refused_whole() {
+        let mut line = LineBuffer::new();
+        for (text, bad) in [("rm /sd/caf\u{e9}", '\u{e9}'), ("ls \x1b[A", '\x1b')] {
+            assert_eq!(line.paste(text), Err(PasteError::Unsupported(bad)));
+            assert_eq!(line.as_str(), "");
+        }
+        assert!(!line.push('\u{e9}'));
     }
 
     #[test]
@@ -369,5 +489,88 @@ mod tests {
         line.push('q');
         line.clear();
         assert_eq!(line.as_str(), "");
+    }
+
+    #[test]
+    fn ctrl_c_during_a_job_discards_the_hidden_text() {
+        let _guard = crate::test_support::serial_guard();
+        assert!(crate::sched::preempt::foreground_start(4242));
+        set_line_for_test("rm /sd/x");
+        cancel_line();
+        let left = current_line();
+        crate::sched::preempt::foreground_reset();
+        assert_eq!(left, "");
+    }
+
+    #[test]
+    fn a_fresh_prompt_shows_what_enter_will_run() {
+        let _guard = crate::test_support::serial_guard();
+        set_line_for_test("ls /sd");
+        crate::drivers::uart::fake::take_output();
+        show_prompt();
+        let shown = crate::drivers::uart::fake::take_output();
+        LINE.lock().clear();
+        assert!(shown.ends_with("# ls /sd"), "{shown:?}");
+    }
+
+    /// Paste `input` into an empty line, press Enter and return the output.
+    fn submit_pasted(input: &str) -> alloc::string::String {
+        LINE.lock().clear();
+        assert!(LINE.lock().paste(input).is_ok());
+        crate::drivers::uart::fake::take_output();
+        submit();
+        crate::drivers::uart::fake::take_output()
+    }
+
+    /// A line with more piped commands than the shell accepts.
+    const REFUSED_LINE: &str = "x|x|x|x|x|x|x|x|x";
+
+    #[test]
+    fn a_refused_line_drops_the_rest_of_the_paste_a_failed_one_does_not() {
+        let _guard = crate::test_support::serial_guard();
+        let out = submit_pasted(&alloc::format!("{REFUSED_LINE}\necho MARK"));
+        assert!(!out.contains("MARK"), "{out:?}");
+        assert!(
+            out.contains("rest of the pasted text was ignored"),
+            "{out:?}"
+        );
+        let out = submit_pasted("no-such-command\necho MARK");
+        assert!(out.contains("MARK"), "{out:?}");
+    }
+
+    #[test]
+    fn a_refused_serial_command_drops_what_is_waiting() {
+        let _guard = crate::test_support::serial_guard();
+        let wire = alloc::format!("{REFUSED_LINE}\necho MARK\n");
+        crate::drivers::uart::fake::set_input(wire.as_bytes());
+        crate::drivers::uart::fake::take_output();
+        for _ in 0..3 {
+            crate::shell::poll();
+        }
+        let out = crate::drivers::uart::fake::take_output();
+        assert!(out.contains("too many piped commands"), "{out:?}");
+        assert!(!out.contains("\nMARK"), "{out:?}");
+    }
+
+    #[test]
+    fn a_refused_paste_key_is_consumed() {
+        let _guard = crate::test_support::serial_guard();
+        LINE.lock().clear();
+        crate::wm::clipboard::set_text("caf\u{e9}");
+        let before = crate::wm::notifications::total_posted();
+        assert!(handle_ctrl(SC_V), "or the Terminal pastes it again");
+        assert_eq!(crate::wm::notifications::total_posted(), before + 1);
+    }
+
+    #[test]
+    fn a_password_command_is_refused_in_the_terminal() {
+        let _guard = crate::test_support::serial_guard();
+        for command in ["su", "login root", "passwd"] {
+            crate::drivers::uart::fake::set_input(b"pw\npw\n");
+            let out = submit_pasted(&alloc::format!("{command}\necho MARK"));
+            assert!(out.contains("serial console"), "{command}: {out:?}");
+            assert!(!out.contains("MARK"), "{command}: {out:?}");
+        }
+        crate::drivers::uart::fake::set_input(b"");
     }
 }

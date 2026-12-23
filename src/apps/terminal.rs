@@ -84,6 +84,8 @@ pub struct Terminal {
     /// tab's (screen, parser) is parked in `saved[idx]` and swapped in on switch.
     tab_count: usize,
     active_tab: usize,
+    /// What each inactive tab last showed as typed input.
+    shown_input: [String; MAX_TABS],
     saved: [Option<Box<(ScreenBuffer, Parser)>>; MAX_TABS],
     /// Font scale: 1 = 8x16 glyphs, 2 = 16x32
     font_scale: u32,
@@ -110,6 +112,7 @@ impl Terminal {
             tab_count: 1,
             active_tab: 0,
             saved: [None, None, None, None],
+            shown_input: Default::default(),
             font_scale: 1,
             #[cfg(feature = "qemu_raspi5b")]
             nl_filter: NlFilter::new(),
@@ -122,7 +125,8 @@ impl Terminal {
     fn print_banner(&mut self) {
         self.screen = ScreenBuffer::new();
         self.parser = Parser::new();
-        let banner = alloc::format!("{}{}", TERMINAL_BANNER, crate::shell::gui_prompt());
+        let prompt = crate::wm::gui_shell::prompt_with_line();
+        let banner = alloc::format!("{TERMINAL_BANNER}{prompt}");
         for byte in banner.bytes() {
             self.parser.feed(byte, &mut self.screen);
         }
@@ -138,12 +142,13 @@ impl Terminal {
         let banner = alloc::format!(
             "LobsterOS Terminal - tab {}\r\n{}",
             idx + 1,
-            crate::shell::gui_prompt()
+            crate::wm::gui_shell::prompt_with_line()
         );
         for b in banner.bytes() {
             tab.1.feed(b, &mut tab.0);
         }
         self.saved[idx] = Some(tab);
+        self.shown_input[idx] = crate::wm::gui_shell::current_line();
         self.tab_count += 1;
         self.switch_tab(idx);
         true
@@ -158,8 +163,22 @@ impl Terminal {
             core::mem::swap(&mut self.screen, &mut other.0);
             core::mem::swap(&mut self.parser, &mut other.1);
             self.saved[self.active_tab] = Some(other);
+            self.shown_input[self.active_tab] = crate::wm::gui_shell::current_line();
             self.active_tab = idx;
             self.scrollback_offset = 0;
+            self.redraw_stale_input();
+        }
+    }
+
+    /// The typed line is shared by all tabs: if it changed since this tab was
+    /// last shown, draw a new prompt with it.
+    fn redraw_stale_input(&mut self) {
+        if self.shown_input[self.active_tab] == crate::wm::gui_shell::current_line() {
+            return;
+        }
+        let prompt = alloc::format!("\r\n{}", crate::wm::gui_shell::prompt_with_line());
+        for byte in prompt.bytes() {
+            self.parser.feed(byte, &mut self.screen);
         }
     }
 
@@ -535,6 +554,11 @@ fn tab_btn_offset(i: usize) -> u32 {
     4 + i as u32 * (TAB_BTN_W + TAB_BTN_GAP)
 }
 
+/// Width of the VT screen in characters, where its lines wrap.
+pub fn columns() -> usize {
+    get_terminal().screen.cols
+}
+
 /// Set the terminal font scale (1 = 8x16, 2 = 16x32). Out-of-range values clamp.
 pub fn set_font_scale(scale: u32) {
     get_terminal().font_scale = scale.clamp(1, 2);
@@ -829,5 +853,17 @@ mod tests {
             on_wheel(0, 1);
         }
         assert_eq!(term.scrollback_offset, term.scrollback.len());
+    }
+
+    #[test]
+    fn switching_tabs_shows_the_line_that_enter_will_run() {
+        let _guard = crate::test_support::serial_guard();
+        let mut term = Terminal::new();
+        assert!(term.add_tab());
+        crate::wm::gui_shell::set_line_for_test("uptime");
+        term.switch_tab(0);
+        let row = term.screen.get_row_string(term.screen.cursor_row);
+        crate::wm::gui_shell::set_line_for_test("");
+        assert!(row.contains("# uptime"), "{row:?}");
     }
 }
