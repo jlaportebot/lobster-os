@@ -303,6 +303,10 @@ fn handle_ctrl(scancode: u8) -> bool {
         cancel_line();
     } else if scancode == SC_L {
         clear_screen();
+    } else if scancode == SC_V {
+        // Ctrl+V and Ctrl+Shift+V. Consumed even when the paste is refused,
+        // or the Terminal would paste, and report, a second time.
+        paste_into_line();
     } else {
         return false;
     }
@@ -321,10 +325,6 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
         if shift && scancode == SC_C {
             crate::wm::clipboard::set_text(LINE.lock().as_str());
             return true;
-        }
-        // Ctrl+V and Ctrl+Shift+V both paste into the typed line.
-        if scancode == SC_V {
-            return paste_into_line();
         }
         if handle_ctrl(scancode) {
             return true;
@@ -550,5 +550,15 @@ mod tests {
         let out = crate::drivers::uart::fake::take_output();
         assert!(out.contains("too many piped commands"), "{out:?}");
         assert!(!out.contains("\nMARK"), "{out:?}");
+    }
+
+    #[test]
+    fn a_refused_paste_key_is_consumed() {
+        let _guard = crate::test_support::serial_guard();
+        LINE.lock().clear();
+        crate::wm::clipboard::set_text("caf\u{e9}");
+        let before = crate::wm::notifications::total_posted();
+        assert!(handle_ctrl(SC_V), "or the Terminal pastes it again");
+        assert_eq!(crate::wm::notifications::total_posted(), before + 1);
     }
 }
