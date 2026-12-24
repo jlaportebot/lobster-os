@@ -107,10 +107,10 @@ const THEME_DARK: Theme = Theme {
     desktop_bg: 0xFF1A2A3A, // deep navy (lighter for visibility)
 
     // Window chrome
-    title_bar: 0xFF1B2838,
-    title_bar_unfocused: 0xFF2A3A4E,
-    title_text: 0xFFE0E0E0,
-    title_text_unfocused: 0xFF808080,
+    title_bar: 0xFF3A5078,
+    title_bar_unfocused: 0xFF20242E,
+    title_text: 0xFFFFFFFF,
+    title_text_unfocused: 0xFF737A8C,
     win_bg: 0xFF1E1E2E,
     win_border: 0xFF4A9EFF,
     win_border_unfocused: 0xFF3A4A5E,
@@ -174,7 +174,7 @@ const THEME_DARK: Theme = Theme {
     spacing_xl: 24,
 
     // Sizing
-    title_bar_height: 24,
+    title_bar_height: 32,
     border_width: 2,
     widget_height: 28,
     font_size: 16,
@@ -192,10 +192,10 @@ const THEME_LIGHT: Theme = Theme {
     desktop_bg: 0xFFF0F0F0,
 
     // Window chrome
-    title_bar: 0xFFE8E8E8,
-    title_bar_unfocused: 0xFFF0F0F0,
-    title_text: 0xFF333333,
-    title_text_unfocused: 0xFF999999,
+    title_bar: 0xFFC4D8F8,
+    title_bar_unfocused: 0xFFF4F4F4,
+    title_text: 0xFF0B1730,
+    title_text_unfocused: 0xFFA6A6A6,
     win_bg: 0xFFFFFFFF,
     win_border: 0xFF4A9EFF,
     win_border_unfocused: 0xFFCCCCCC,
@@ -259,7 +259,7 @@ const THEME_LIGHT: Theme = Theme {
     spacing_xl: 24,
 
     // Sizing
-    title_bar_height: 24,
+    title_bar_height: 32,
     border_width: 2,
     widget_height: 28,
     font_size: 16,

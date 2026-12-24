@@ -196,7 +196,8 @@ pub fn update_cursor_shape() {
         match crate::wm::window::resize_zone_at(cx, cy, x, y, w, h) {
             Some(zone) => shape = resize_cursor_for_zone(zone),
             None => {
-                let in_client = cx >= x + 2 && cy >= y + 26 && cx < x + w && cy < y + h;
+                let (left, top) = crate::wm::window_frame::client_origin(x, y);
+                let in_client = cx >= left && cy >= top && cx < x + w && cy < y + h;
                 let title = crate::wm::window::get_title(_id);
                 if in_client && (title == "Terminal" || title == "Editor" || title == "Notes") {
                     shape = crate::wm::cursor::CursorShape::IBeam;

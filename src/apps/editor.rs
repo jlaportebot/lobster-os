@@ -378,7 +378,7 @@ mod tabs {
     const CHAR_H: u32 = 16;
     const GUTTER: u32 = 40;
     const FRAME_BORDER: u32 = 2;
-    const FRAME_TITLE: u32 = 24;
+    const FRAME_TITLE: u32 = crate::wm::window_frame::TITLE_H;
     pub const APP_NAME: &str = "Editor";
     const MAX_PROMPT: usize = 120;
 

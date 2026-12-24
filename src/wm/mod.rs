@@ -42,6 +42,7 @@ pub mod scrollpos;
 pub mod shortcuts;
 pub mod start_menu;
 pub mod theme;
+pub mod title_bar;
 pub mod tray_popups;
 pub mod user_windows;
 pub mod wallpaper;
@@ -233,8 +234,8 @@ pub fn handle_shortcut(scancode: u8) {
         Shortcut::SnapLeft if focused != 0 => window::snap(focused, SnapPosition::Left),
         Shortcut::SnapRight if focused != 0 => window::snap(focused, SnapPosition::Right),
         Shortcut::Maximize if focused != 0 => window::snap(focused, SnapPosition::Full),
-        Shortcut::Minimize if focused != 0 => window::minimize(focused),
-        Shortcut::CloseWindow if focused != 0 => window::destroy(focused),
+        Shortcut::Minimize if focused != 0 => window::restore_or_minimize(focused),
+        Shortcut::CloseWindow if focused != 0 => window::request_close(focused),
         Shortcut::Workspace(index) => workspace::switch_to(index),
         _ => {}
     }

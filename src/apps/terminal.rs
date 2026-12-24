@@ -52,7 +52,7 @@ const TAB_BTN_W: u32 = 24;
 const TAB_BTN_GAP: u32 = 4;
 /// Window frame chrome (matches wm::window_frame: 2px border + 24px title)
 const FRAME_BORDER: u32 = 2;
-const FRAME_TITLE: u32 = 24;
+const FRAME_TITLE: u32 = crate::wm::window_frame::TITLE_H;
 
 /// Terminal emulator state
 pub struct Terminal {
