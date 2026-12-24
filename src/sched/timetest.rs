@@ -42,11 +42,14 @@ struct Slept {
     /// Order of the timer wake and microseconds from its interrupt to here;
     /// None when the deadline passed before the thread was off the CPU.
     wake: Option<(u64, u64)>,
+    /// Timer wakes this one sleep took.
+    timer_wakes: u64,
 }
 
 fn sleep_to(deadline: u64) -> Slept {
     let slot = thread::current().map_or(0, |tid| tid.slot());
     let before = arming::last_wake(slot).0;
+    let count = arming::wake_count(slot);
     // Nothing kills these threads.
     let _ = wait::sleep_until(deadline);
     let now = clock::ticks();
@@ -55,6 +58,7 @@ fn sleep_to(deadline: u64) -> Slept {
         late_us: micros(now.saturating_sub(deadline)),
         early: now < deadline,
         wake: (sequence != before).then(|| (sequence, micros(now - taken))),
+        timer_wakes: arming::wake_count(slot) - count,
     }
 }
 
@@ -144,6 +148,11 @@ fn judge_sleeps(all: &[Slept], limits: Limits) -> Outcome {
     );
     let early = all.iter().filter(|s| s.early).count();
     check(early == 0, "a sleep ended early")?;
+    let twice = all.iter().filter(|s| s.timer_wakes > 1).count();
+    check(
+        twice == 0,
+        &format!("{twice} sleeps were woken by the timer more than once"),
+    )?;
     check(woken * 2 > all.len(), "too few sleeps ended by the timer")?;
     check(within(worst, limits.late_us), &found)?;
     check(within(p99, limits.wake_p99_us), &found)?;

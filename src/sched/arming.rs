@@ -17,9 +17,10 @@ static LAST_COMPARE: AtomicU64 = AtomicU64::new(0);
 static FAULT: AtomicU64 = AtomicU64::new(0);
 
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
-/// By table slot: the order of the last timer wake, and its interrupt's time.
-static WOKEN: [[AtomicU64; 2]; MAX_THREADS] =
-    [const { [AtomicU64::new(0), AtomicU64::new(0)] }; MAX_THREADS];
+/// By table slot: the order of the last timer wake, its interrupt's time, and
+/// how many timer wakes the slot has had.
+static WOKEN: [[AtomicU64; 3]; MAX_THREADS] =
+    [const { [AtomicU64::new(0), AtomicU64::new(0), AtomicU64::new(0)] }; MAX_THREADS];
 
 /// Program the timer for `deadline`.
 pub(super) fn program(deadline: Option<u64>) {
@@ -71,9 +72,15 @@ pub(super) fn record_wake(slot: usize, taken: u64) {
     let sequence = SEQUENCE.fetch_add(1, Relaxed) + 1;
     WOKEN[slot][0].store(sequence, Relaxed);
     WOKEN[slot][1].store(taken, Relaxed);
+    WOKEN[slot][2].fetch_add(1, Relaxed);
 }
 
 /// Order and interrupt time of the last timer wake in `slot`.
 pub(super) fn last_wake(slot: usize) -> (u64, u64) {
     (WOKEN[slot][0].load(Relaxed), WOKEN[slot][1].load(Relaxed))
+}
+
+/// How many timer wakes `slot` has had.
+pub(super) fn wake_count(slot: usize) -> u64 {
+    WOKEN[slot][2].load(Relaxed)
 }
