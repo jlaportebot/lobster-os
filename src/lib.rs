@@ -65,8 +65,14 @@ pub mod wm;
 #[cfg(target_arch = "x86_64")]
 pub mod sched {
 
+    #[path = "policy.rs"]
+    pub mod policy;
+    #[path = "timerq.rs"]
+    pub mod timerq;
     #[path = "uaccess.rs"]
     pub mod uaccess;
+    #[path = "waitstate.rs"]
+    pub mod waitstate;
 
     pub const MAX_TASKS: usize = 32;
     pub const TICK_MS: u64 = 10;

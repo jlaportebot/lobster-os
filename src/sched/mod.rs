@@ -19,12 +19,15 @@ use core::arch::asm;
 pub mod dlinker;
 pub mod elf;
 pub mod init;
+pub mod policy;
 pub mod preempt;
 pub mod process;
 pub mod shared_lib;
 pub mod signal;
 pub mod syscall;
+pub mod timerq;
 pub mod uaccess;
+pub mod waitstate;
 
 /// Maximum number of concurrent tasks
 pub const MAX_TASKS: usize = 32;
