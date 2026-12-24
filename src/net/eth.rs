@@ -64,17 +64,22 @@ impl EthernetFrame {
             return 0;
         }
 
+        Self::write_header(dst, src, ether_type, out);
+        // Payload
+        out[HEADER_LEN..total_len].copy_from_slice(payload);
+
+        total_len
+    }
+
+    /// Write the header in front of a payload that is already in `out`.
+    /// `out` must hold at least [`HEADER_LEN`] bytes.
+    pub fn write_header(dst: &[u8; 6], src: &[u8; 6], ether_type: u16, out: &mut [u8]) {
         // Destination MAC
         out[0..6].copy_from_slice(dst);
         // Source MAC
         out[6..12].copy_from_slice(src);
         // EtherType (big-endian)
-        out[12] = (ether_type >> 8) as u8;
-        out[13] = (ether_type & 0xFF) as u8;
-        // Payload
-        out[14..total_len].copy_from_slice(payload);
-
-        total_len
+        out[12..HEADER_LEN].copy_from_slice(&ether_type.to_be_bytes());
     }
 }
 
