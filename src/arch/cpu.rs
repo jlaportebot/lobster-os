@@ -3,6 +3,14 @@
 //! This module contains ARM64-specific implementations. For other targets,
 //! stub implementations are provided.
 
+/// Core number from a raw `MPIDR_EL1`. The Pi 5 counts its cores in Aff1,
+/// QEMU's compatible machine in Aff0; the other field is zero on both. boot.S
+/// (`CORE_ID`) applies the same rule.
+#[must_use]
+pub const fn core_id_of(mpidr: u64) -> u64 {
+    ((mpidr >> 8) | mpidr) & 0xFF
+}
+
 #[cfg(target_arch = "aarch64")]
 mod arm64 {
     /// Read the current Exception Level (0-3)
@@ -21,12 +29,13 @@ mod arm64 {
         sp
     }
 
-    /// Read MPIDR (core ID)
+    /// Number of the core this runs on.
     #[inline]
-    pub fn mpidr() -> u64 {
-        let val: u64;
-        unsafe { core::arch::asm!("mrs {}, MPIDR_EL1", out(reg) val) }
-        val & 0xFF
+    pub fn core_id() -> u64 {
+        let mpidr: u64;
+        // SAFETY: MPIDR_EL1 is a read-only identification register.
+        unsafe { core::arch::asm!("mrs {}, MPIDR_EL1", out(reg) mpidr) }
+        super::core_id_of(mpidr)
     }
 
     /// Enable IRQs (unmask in DAIF)
@@ -172,9 +181,9 @@ mod stub {
         0
     }
 
-    /// Read MPIDR (core ID) - stub returns 0
+    /// Number of this core - stub returns 0
     #[inline]
-    pub fn mpidr() -> u64 {
+    pub fn core_id() -> u64 {
         0
     }
 
@@ -242,7 +251,14 @@ pub use stub::*;
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
-    use super::daif_masks_irqs;
+    use super::{core_id_of, daif_masks_irqs};
+
+    #[test]
+    fn the_core_number_comes_from_whichever_affinity_field_counts() {
+        assert_eq!(core_id_of(0x8000_0000), 0);
+        assert_eq!(core_id_of(0x8100_0300), 3);
+        assert_eq!(core_id_of(0x8000_0002), 2);
+    }
 
     #[test]
     fn only_the_i_bit_counts_as_irqs_masked() {

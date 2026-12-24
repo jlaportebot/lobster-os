@@ -41,8 +41,18 @@
     // Stack an IRQ or FIQ from EL1 must find free for its frame and handler.
     .equ IRQ_HEADROOM_BYTES, 8192
     .equ GIB_SHIFT,          30
+    // Cores the linker script reserves stacks for (smp::CORE_COUNT).
+    .equ CORE_COUNT,         4
     .equ PSTATE_EL1H_MASKED, 0x3C5
     .equ PSTATE_EL2H_MASKED, 0x3C9
+
+// This core's number: Aff0 or Aff1 of MPIDR_EL1, whichever the board counts in
+// (the other is zero). Rust: arch::cpu::core_id_of.
+.macro CORE_ID reg
+    mrs     \reg, MPIDR_EL1
+    orr     \reg, \reg, \reg, lsr #8
+    and     \reg, \reg, #0xFF
+.endm
 
 // Position-independent address of a symbol.
 .macro PIC_ADDR reg, symbol
@@ -57,9 +67,9 @@
 _boot:
     msr     DAIFSet, #0xF         // Mask IRQ, FIQ, SError, Debug
     mov     x20, x0               // DTB physical address
+    mov     x19, #0               // entry point: the boot core
     // Only core 0 boots; the others wait for secondary_entry.
-    mrs     x8, MPIDR_EL1
-    and     x8, x8, #0xFF
+    CORE_ID x8
     cbnz    x8, .Lpark
     b       .Ldrop_to_el1
 
@@ -111,9 +121,8 @@ _boot:
     bic     x8, x8, #(1 << 12)    // I
     msr     SCTLR_EL1, x8
     isb
-    mrs     x8, MPIDR_EL1
-    and     x21, x8, #0xFF        // core id
-    cbnz    x21, .Lmmu_on         // secondaries reuse core 0's boot tables
+    CORE_ID x21
+    cbnz    x19, .Lmmu_on         // secondaries reuse core 0's boot tables
     bl      .Lbuild_boot_tables
 
 .Lmmu_on:
@@ -137,7 +146,7 @@ _boot:
     orr     x8, x8, #(3 << 20)    // FP/SIMD at EL0 and EL1
     msr     CPACR_EL1, x8
     isb
-    cbnz    x21, .Lsecondary_high
+    cbnz    x19, .Lsecondary_high
 
     ldr     x8, =__bss_start
     ldr     x9, =__bss_end
@@ -258,10 +267,15 @@ __replace_ttbr1:
     ret
 
 // Entry for cores 1-3 (PSCI CPU_ON with the physical address of this symbol).
+// Coming in here, not the core number, is what skips the boot-core work.
     .global secondary_entry
     .type secondary_entry, function
 secondary_entry:
     msr     DAIFSet, #0xF
+    mov     x19, #1               // entry point: a secondary core
+    CORE_ID x8
+    cmp     x8, #CORE_COUNT
+    b.hs    .Lpark                // no stack was reserved for it
     b       .Ldrop_to_el1
 
     .pushsection .boot_tables, "aw", %nobits
@@ -436,8 +450,7 @@ exception_vector_table:
 // wild), halt on the emergency stack.
 .macro CHECK_KERNEL_SP
     PARK_X0_X1
-    mrs     x0, MPIDR_EL1
-    and     x0, x0, #0xFF
+    CORE_ID x0
     ldr     x1, =__stack_stride
     mul     x0, x0, x1
     adrp    x1, __stack_start
@@ -460,8 +473,7 @@ exception_vector_table:
 // was found in x5. It never returns. A fault raised while reporting lands here
 // again and reuses the stack, which the first report no longer needs.
 .macro HALT_ON_EMERGENCY_STACK handler
-    mrs     x0, MPIDR_EL1
-    and     x0, x0, #0xFF
+    CORE_ID x0
     add     x0, x0, #1
     ldr     x1, =__emergency_stride
     mul     x0, x0, x1

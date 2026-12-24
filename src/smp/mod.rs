@@ -8,7 +8,7 @@
 //! - Core-local timer interrupts
 //! - CPU online/offline state tracking
 //!
-//! BCM2712: 4x Cortex-A76, Affinity 0-3
+//! BCM2712: 4x Cortex-A76, numbered by [`cpu::core_id`]
 
 use crate::arch::cpu;
 #[cfg(target_arch = "aarch64")]
@@ -39,8 +39,6 @@ type IpiVector = u8;
 pub struct CoreLocal {
     /// Core ID (0-3)
     pub core_id: u64,
-    /// MPIDR affinity value
-    pub mpidr: u64,
     /// Is this core online and scheduling?
     pub online: bool,
     /// Currently running PID on this core
@@ -60,10 +58,9 @@ pub struct CoreLocal {
 }
 
 impl CoreLocal {
-    pub const fn new(core_id: u64, mpidr: u64) -> Self {
+    pub const fn new(core_id: u64) -> Self {
         Self {
             core_id,
-            mpidr,
             online: false,
             current_pid: 0,
             tick_count: 0,
@@ -79,20 +76,16 @@ impl CoreLocal {
 /// Per-core data array (one per physical core)
 /// Accessed via core_id index
 static mut CORE_LOCAL: [CoreLocal; CORE_COUNT] = [
-    CoreLocal::new(0, 0),
-    CoreLocal::new(1, 1),
-    CoreLocal::new(2, 2),
-    CoreLocal::new(3, 3),
+    CoreLocal::new(0),
+    CoreLocal::new(1),
+    CoreLocal::new(2),
+    CoreLocal::new(3),
 ];
-
-/// MPIDR affinity values for BCM2712 cores
-/// Core 0: affinity 0x00, Core 1: 0x01, Core 2: 0x02, Core 3: 0x03
-const MPIDR_AFFINITIES: [u64; CORE_COUNT] = [0x00, 0x01, 0x02, 0x03];
 
 /// Get the current core ID
 #[inline]
 pub fn current_core_id() -> u64 {
-    cpu::mpidr() & 0xFF
+    cpu::core_id()
 }
 
 /// Get a reference to the CoreLocal for the current core
@@ -146,10 +139,7 @@ pub fn init_core0() {
     unsafe {
         (*this_core()).online = true;
         (*this_core()).current_pid = 0;
-        println!(
-            "[smp] Core 0 initialized (MPIDR={:#x})",
-            (*this_core()).mpidr
-        );
+        println!("[smp] Core 0 initialized");
     }
 }
 
@@ -265,11 +255,6 @@ fn boot_secondary_core(core_id: u64) {
     // We don't need to write a separate spin-table entry point here
     // because the RPi5 firmware already routes cores to our boot.S vector.
 
-    // Mark core as "coming online" (will set online=true in secondary_core_init)
-    unsafe {
-        CORE_LOCAL[core_id as usize].mpidr = MPIDR_AFFINITIES[core_id as usize];
-    }
-
     println!(
         "[smp] Core {} boot vector written to {:#010x}",
         core_id, spin_table_addr
@@ -311,7 +296,6 @@ pub fn secondary_entry(core_id: u64) -> ! {
     unsafe {
         let cl = &mut CORE_LOCAL[core_id as usize];
         cl.core_id = core_id;
-        cl.mpidr = MPIDR_AFFINITIES[core_id as usize];
     }
 
     // Initialize GIC CPU interface for this core
@@ -351,7 +335,6 @@ pub fn secondary_entry(core_id: u64) -> ! {
     unsafe {
         let cl = &mut CORE_LOCAL[core_id as usize];
         cl.core_id = core_id;
-        cl.mpidr = MPIDR_AFFINITIES[core_id as usize];
     }
 
     // Initialize LAPIC CPU interface for this core

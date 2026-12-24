@@ -1806,7 +1806,7 @@ fn cmd_cpu(out: &ShellOut) {
     unsafe {
         core::arch::asm!("mrs {}, MPIDR_EL1", out(reg) mpidr);
     }
-    let core_id = mpidr & 0xFF;
+    let core_id = crate::arch::cpu::core_id();
     out.puts(&alloc::format!(
         "Core ID: {} (MPIDR={:#x})\r\n",
         core_id,
