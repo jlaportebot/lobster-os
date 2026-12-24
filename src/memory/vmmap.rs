@@ -67,6 +67,37 @@ pub fn ranges<M: TableMem>(mem: &mut M, root: u64) -> Vec<Range> {
     found
 }
 
+/// Attribute index of a descriptor (bits 4:2); 1 is Device in our MAIR.
+const ATTR_INDEX_SHIFT: u64 = 2;
+const ATTR_INDEX_MASK: u64 = 0b111;
+const ATTR_DEVICE: u64 = 1;
+
+/// Mappings under `root` of memory as Normal that some other mapping under it
+/// reaches as Device. The architecture forbids such pairs.
+pub fn device_normal_aliases<M: TableMem>(mem: &mut M, root: u64) -> usize {
+    let (mut device, mut normal) = (Vec::new(), Vec::new());
+    paging::update_leaves(mem, root, &mut |_, descriptor, level| {
+        let start = descriptor & paging::OUT_MASK;
+        let span = (start, start + paging::level_size(level));
+        if (descriptor >> ATTR_INDEX_SHIFT) & ATTR_INDEX_MASK == ATTR_DEVICE {
+            device.push(span);
+        } else {
+            normal.push(span);
+        }
+        descriptor
+    });
+    device.sort_unstable();
+    // Device leaves do not overlap one another, so only the last one starting
+    // below a Normal leaf's end can reach into it.
+    normal
+        .iter()
+        .filter(|&&(start, end)| {
+            let below = device.partition_point(|&(s, _)| s < end);
+            below > 0 && device[below - 1].1 > start
+        })
+        .count()
+}
+
 /// Start of the kernel half of the address space.
 const KERNEL_HALF: u64 = 0xFFFF_0000_0000_0000;
 
@@ -112,6 +143,9 @@ pub fn report() -> String {
         );
         out += &describe(&found, 0);
     }
+    let aliases =
+        device_normal_aliases(&mut super::mmu::KernelPool, super::mmu::kernel_root_phys());
+    out += &format!("vmmap: device/normal aliases={aliases}\r\n");
     out += &format!(
         "vmmap: writable+executable kernel={} total={write_exec}, TTBR0 kernel entries={kernel_entries}\r\n",
         write_exec_count(&kernel)
@@ -137,7 +171,7 @@ fn low_half_roots() -> Vec<(String, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::memory::kmap::{KERNEL_DATA, KERNEL_TEXT};
+    use crate::memory::kmap::{KERNEL_DATA, KERNEL_DEVICE, KERNEL_TEXT};
     use crate::memory::paging::model::Model;
 
     #[test]
@@ -157,6 +191,17 @@ mod tests {
             spans,
             vec![(0x1000, 0x3000), (0x3000, 0x4000), (0x5000, 0x6000)]
         );
+    }
+
+    #[test]
+    fn a_page_mapped_as_device_and_as_normal_is_counted() {
+        let mut m = Model::new();
+        let root = m.root();
+        paging::map_block(&mut m, root, 0, 0x20_0000, KERNEL_DEVICE).unwrap();
+        paging::set_page(&mut m, root, 0x40_0000, 0x40_0000 | KERNEL_DATA).unwrap();
+        assert_eq!(device_normal_aliases(&mut m, root), 0);
+        paging::set_page(&mut m, root, 0x40_1000, 0x3F_F000 | KERNEL_DATA).unwrap();
+        assert_eq!(device_normal_aliases(&mut m, root), 1);
     }
 
     #[test]

@@ -53,8 +53,6 @@ pub struct KernelLayout {
     pub guards: [u64; 8],
     /// End of the image and its stacks: everything below is mapped by page.
     pub image_end: u64,
-    /// Bytes of RAM.
-    pub ram_size: u64,
 }
 
 /// The descriptor attributes of the RAM page at `pa`, or None to leave it
@@ -71,16 +69,29 @@ fn ram_attrs(layout: &KernelLayout, pa: u64) -> Option<u64> {
     }
 }
 
-/// The linear map: pages over the image, 2 MiB blocks over the rest of RAM.
-fn map_ram<M: TableMem>(mem: &mut M, root: u64, layout: &KernelLayout) -> Option<()> {
+/// The linear map of the `ram` ranges and nothing else: pages over the image
+/// and at ragged ends, 2 MiB blocks elsewhere.
+fn map_ram<M: TableMem>(
+    mem: &mut M,
+    root: u64,
+    layout: &KernelLayout,
+    ram: &[PhysRange],
+) -> Option<()> {
     let paged_end = layout.image_end.next_multiple_of(BLOCK_2M);
-    for pa in (0..paged_end).step_by(PAGE_SIZE as usize) {
-        if let Some(attrs) = ram_attrs(layout, pa) {
-            paging::set_page(mem, root, PHYS_MAP_OFFSET + pa, pa | attrs)?;
+    for range in ram {
+        let mut pa = range.start;
+        while pa < range.end {
+            let va = PHYS_MAP_OFFSET + pa;
+            if pa >= paged_end && pa % BLOCK_2M == 0 && pa + BLOCK_2M <= range.end {
+                paging::map_block(mem, root, va, pa, KERNEL_DATA)?;
+                pa += BLOCK_2M;
+                continue;
+            }
+            if let Some(attrs) = ram_attrs(layout, pa) {
+                paging::set_page(mem, root, va, pa | attrs)?;
+            }
+            pa += PAGE_SIZE;
         }
-    }
-    for pa in (paged_end..layout.ram_size).step_by(BLOCK_2M as usize) {
-        paging::map_block(mem, root, PHYS_MAP_OFFSET + pa, pa, KERNEL_DATA)?;
     }
     Some(())
 }
@@ -91,9 +102,10 @@ pub fn build<M: TableMem>(
     mem: &mut M,
     root: u64,
     layout: &KernelLayout,
+    ram: &[PhysRange],
     devices: &[PhysRange],
 ) -> Option<()> {
-    map_ram(mem, root, layout)?;
+    map_ram(mem, root, layout, ram)?;
     for range in devices {
         for pa in (range.start..range.end).step_by(BLOCK_2M as usize) {
             paging::map_block(mem, root, DEVICE_MAP_START + pa, pa, KERNEL_DEVICE)?;
@@ -117,11 +129,21 @@ mod tests {
             end: 0x24_0000,
         },
         guards: [
-            0x2F_0000, 0x2F_5000, 0x2F_A000, 0x2F_F000, 0x30_0000, 0x70_1000, 0xB0_2000, 0xF0_3000,
+            0x25_0000, 0x25_5000, 0x25_A000, 0x25_F000, 0x30_0000, 0x70_1000, 0xB0_2000, 0xF0_3000,
         ],
         image_end: 0x130_4000,
-        ram_size: 0x400_0000,
     };
+    /// A hole below the image (secure firmware) and one above it.
+    const RAM: &[PhysRange] = &[
+        PhysRange {
+            start: 0x8_0000,
+            end: 0x200_1000,
+        },
+        PhysRange {
+            start: 0x280_0000,
+            end: 0x400_0000,
+        },
+    ];
     const DEVICES: &[PhysRange] = &[PhysRange {
         start: 0x7C00_0000,
         end: 0x7C20_0000,
@@ -130,7 +152,7 @@ mod tests {
     fn built() -> (Model, u64) {
         let mut m = Model::new();
         let root = m.root();
-        build(&mut m, root, &LAYOUT, DEVICES).unwrap();
+        build(&mut m, root, &LAYOUT, RAM, DEVICES).unwrap();
         (m, root)
     }
 
@@ -172,13 +194,19 @@ mod tests {
     #[test]
     fn ram_and_devices_are_mapped_where_the_address_layout_says() {
         let (m, root) = built();
-        for pa in [0, 0x7_F000, LAYOUT.ram_size - PAGE_SIZE] {
+        for pa in [0x8_0000, 0x200_0000, 0x280_0000, 0x3FF_F000] {
             assert!(
                 attrs_at(&m, root, PHYS_MAP_OFFSET + pa).is_some(),
                 "{pa:#x}"
             );
         }
-        assert!(attrs_at(&m, root, PHYS_MAP_OFFSET + LAYOUT.ram_size).is_none());
+        for hole in [0, 0x7_F000, 0x200_1000, 0x27F_F000, 0x400_0000, 0x7C00_0000] {
+            assert_eq!(
+                attrs_at(&m, root, PHYS_MAP_OFFSET + hole),
+                None,
+                "{hole:#x}"
+            );
+        }
         let device = attrs_at(&m, root, DEVICE_MAP_START + 0x7C00_0000).unwrap();
         assert_eq!(device & paging::OUT_MASK, 0x7C00_0000);
         assert_ne!(device & PXN, 0);

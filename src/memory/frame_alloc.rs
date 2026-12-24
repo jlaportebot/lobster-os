@@ -4,6 +4,7 @@
 //! Uses a simple bitmap allocator for early boot, will be upgraded
 //! to a buddy allocator in Phase 10.
 
+use crate::memory::kmap::PhysRange;
 use crate::memory::{PhysAddr, PAGE_SIZE};
 use crate::println;
 
@@ -15,8 +16,11 @@ const MAX_FRAMES: usize = (MAX_RAM / PAGE_SIZE) as usize; // 4M frames
 /// 2M bits = 256KB of bitmap storage
 static mut FRAME_BITMAP: [u64; (MAX_FRAMES + 63) / 64] = [0u64; (MAX_FRAMES + 63) / 64];
 
-/// Total number of frames available
+/// Frames of RAM
 static mut TOTAL_FRAMES: usize = 0;
+
+/// One past the highest frame of RAM; the bitmap has holes below it.
+static mut END_FRAME: usize = 0;
 
 /// Number of frames currently allocated
 static mut ALLOCATED_FRAMES: usize = 0;
@@ -100,45 +104,47 @@ pub fn first_allocatable_phys(kernel_end_phys: u64) -> u64 {
     kernel_end_phys + BOOT_STACK_RESERVE
 }
 
+/// The frame numbers of `range`, cut to what the bitmap can describe.
+fn frames_of(range: &PhysRange) -> core::ops::Range<usize> {
+    let frame = |pa: u64| ((pa / PAGE_SIZE) as usize).min(MAX_FRAMES);
+    frame(range.start)..frame(range.end)
+}
+
 /// Initialize the frame allocator
-/// `ram_size`: total physical RAM in bytes
+/// `ram`: the usable RAM ranges, page aligned, lowest first
 /// `kernel_end_phys`: end of the kernel image (the boot stacks follow it)
-pub unsafe fn init(ram_size: u64, kernel_end_phys: u64) {
-    TOTAL_FRAMES = (ram_size / PAGE_SIZE as u64) as usize;
-    let first_free = first_allocatable_phys(kernel_end_phys);
-    FIRST_FREE_FRAME = first_free.div_ceil(PAGE_SIZE) as usize;
+///
+/// # Safety
+/// Call once, before any other function of this module.
+pub unsafe fn init(ram: &[PhysRange], kernel_end_phys: u64) {
+    FIRST_FREE_FRAME = first_allocatable_phys(kernel_end_phys).div_ceil(PAGE_SIZE) as usize;
 
-    // Mark all frames as allocated initially
-    for i in 0..(TOTAL_FRAMES + 63) / 64 {
-        FRAME_BITMAP[i] = !0u64; // All 1s = all allocated
+    // Everything starts allocated; only RAM past the stacks is then freed, so
+    // holes are never handed out.
+    FRAME_BITMAP.fill(!0u64);
+    let mut total = 0;
+    let mut free = 0;
+    for range in ram {
+        let frames = frames_of(range);
+        total += frames.len();
+        END_FRAME = END_FRAME.max(frames.end);
+        for frame in frames.start.max(FIRST_FREE_FRAME)..frames.end {
+            FRAME_BITMAP[frame / 64] &= !(1u64 << (frame % 64));
+            free += 1;
+        }
     }
+    TOTAL_FRAMES = total;
+    ALLOCATED_FRAMES = total - free;
 
-    // Mark free frames (after kernel) as available
-    for frame in FIRST_FREE_FRAME..TOTAL_FRAMES {
-        let word = frame / 64;
-        let bit = frame % 64;
-        FRAME_BITMAP[word] &= !(1u64 << bit);
-    }
-
-    ALLOCATED_FRAMES = FIRST_FREE_FRAME;
-
-    let free_frames = TOTAL_FRAMES - ALLOCATED_FRAMES;
-    let free_kb = free_frames as u64 * PAGE_SIZE / 1024;
     println!(
         "[frame-alloc] {} total frames ({} MB RAM)",
-        TOTAL_FRAMES,
-        ram_size / (1024 * 1024)
+        total,
+        total as u64 * PAGE_SIZE / (1024 * 1024)
     );
     println!(
-        "[frame-alloc] Kernel uses {} frames ({} KB)",
-        ALLOCATED_FRAMES,
-        ALLOCATED_FRAMES as u64 * PAGE_SIZE / 1024
-    );
-    println!(
-        "[frame-alloc] {} free frames ({} KB / {} MB available)",
-        free_frames,
-        free_kb,
-        free_kb / 1024
+        "[frame-alloc] {} free frames ({} MB available)",
+        free,
+        free as u64 * PAGE_SIZE / (1024 * 1024)
     );
 }
 
@@ -175,14 +181,14 @@ pub fn allocate_frame() -> Option<PhysAddr> {
 
 unsafe fn allocate_frame_inner() -> Option<PhysAddr> {
     // Linear scan from FIRST_FREE_FRAME (fast enough for early boot)
-    for word_idx in (FIRST_FREE_FRAME / 64)..(TOTAL_FRAMES + 63) / 64 {
+    for word_idx in (FIRST_FREE_FRAME / 64)..END_FRAME.div_ceil(64) {
         let word = FRAME_BITMAP[word_idx];
         if word != !0u64 {
             // Find first zero bit (free frame)
             let bit = word.trailing_ones() as usize;
             if bit < 64 {
                 let frame = word_idx * 64 + bit;
-                if frame < TOTAL_FRAMES {
+                if frame < END_FRAME {
                     FRAME_BITMAP[word_idx] |= 1u64 << bit;
                     ALLOCATED_FRAMES += 1;
                     return Some(PhysAddr::new((frame as u64) * PAGE_SIZE));
@@ -226,7 +232,7 @@ unsafe fn allocate_contiguous_inner(count: usize) -> Option<PhysAddr> {
     let mut run_start: usize = 0;
     let mut run_length: usize = 0;
 
-    for frame in FIRST_FREE_FRAME..TOTAL_FRAMES {
+    for frame in FIRST_FREE_FRAME..END_FRAME {
         let word = frame / 64;
         let bit = frame % 64;
         let is_free = (FRAME_BITMAP[word] >> bit) & 1 == 0;
@@ -262,7 +268,7 @@ pub fn deallocate_frame(paddr: PhysAddr) {
 
 unsafe fn deallocate_frame_inner(paddr: PhysAddr) {
     let frame = (paddr.0 / PAGE_SIZE as u64) as usize;
-    if frame < FIRST_FREE_FRAME || frame >= TOTAL_FRAMES {
+    if frame < FIRST_FREE_FRAME || frame >= END_FRAME {
         return; // Can't free kernel or out-of-range frames
     }
     let word = frame / 64;

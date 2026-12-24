@@ -290,6 +290,20 @@ extern "C" {
     static __kernel_end: u64;
 }
 
+/// The usable RAM listed by the device tree mapped at `dtb`.
+#[cfg(target_arch = "aarch64")]
+fn usable_ram_of(dtb: u64) -> crate::memory::ramlist::RangeList {
+    use crate::memory::{devmap, ramlist};
+    // SAFETY: `dtb::parse` accepted the tree, so its header is readable.
+    let head = unsafe { core::slice::from_raw_parts(dtb as *const u8, 8) };
+    let size = ramlist::blob_size(head).expect("[boot] no device tree");
+    // SAFETY: the firmware placed `size` bytes of device tree here.
+    let blob = unsafe { core::slice::from_raw_parts(dtb as *const u8, size) };
+    let ram = ramlist::usable_ram(blob, devmap::WINDOWS).expect("[boot] bad device tree");
+    assert!(ram.end() != 0, "[boot] the device tree lists no usable RAM");
+    ram
+}
+
 /// Kernel initialization entry point — called by the binary
 /// This is the real kernel initialization for AArch64
 #[cfg(target_arch = "aarch64")]
@@ -349,23 +363,9 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         .expect("[boot] kernel image outside the linear map")
         .0;
     let kernel_size = kernel_end - kernel_phys_start;
-    // RAM size detection: DTB first, then feature-based defaults
-    // Pi 5 16GB variant reports full memory via DTB /memory/reg
-    #[cfg(feature = "qemu_raspi5b")]
-    let ram_size = 4 * 1024 * 1024 * 1024u64;
-    #[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-    let ram_size = 2 * 1024 * 1024 * 1024u64;
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    let ram_size = {
-        // Try DTB-detected memory first (supports 1/2/4/8/16GB variants)
-        let dtb_mem = crate::dtb::get_memory_size();
-        if dtb_mem > 0 {
-            dtb_mem
-        } else {
-            // Fallback: 8GB default for Pi 5
-            8 * 1024 * 1024 * 1024u64
-        }
-    };
+    // The RAM to map and allocate from, taken from the device tree once.
+    let ram = usable_ram_of(dtb.0);
+    let ram_size = ram.end();
 
     crate::println!(
         "[boot] Kernel: {:#010x}..{:#010x} ({} KB)",
@@ -376,14 +376,14 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // Initialize MMU (this will set up page tables and enable virtual memory)
     unsafe {
-        crate::memory::mmu::init(ram_size);
+        crate::memory::mmu::init(ram.as_slice());
 
         // Now running with virtual memory enabled!
         // Switch to high VA kernel addresses (the identity map is still there
         // for transition, but we'll use the direct phys map from now on)
 
         // Initialize frame allocator
-        crate::memory::frame_alloc::init(ram_size, kernel_end);
+        crate::memory::frame_alloc::init(ram.as_slice(), kernel_end);
 
         // Initialize heap
         crate::println!("[boot] About to init heap...");

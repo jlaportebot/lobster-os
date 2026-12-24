@@ -1,0 +1,30 @@
+/dts-v1/;
+
+/* A made-up board for the rules the two real trees do not exercise: a
+ * /memreserve/ entry, a reserved region that stays mapped and a partial page. */
+/memreserve/ 0x00100000 0x00002000;
+
+/ {
+	#address-cells = <0x01>;
+	#size-cells = <0x01>;
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00000000 0x00400800>;
+	};
+
+	reserved-memory {
+		ranges;
+		#address-cells = <0x01>;
+		#size-cells = <0x01>;
+
+		secret@200000 {
+			reg = <0x00200000 0x00001000>;
+			no-map;
+		};
+
+		shared@300000 {
+			reg = <0x00300000 0x00001000>;
+		};
+	};
+};

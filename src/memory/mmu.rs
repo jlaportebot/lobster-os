@@ -167,7 +167,7 @@ fn image_range(start: *const u8, end: *const u8) -> PhysRange {
 }
 
 /// Where the linker put the kernel.
-fn kernel_layout(ram_size: u64) -> KernelLayout {
+fn kernel_layout() -> KernelLayout {
     // SAFETY: only the addresses of the linker symbols are taken.
     unsafe {
         let stacks = image_range(&__stack_start, &__stack_end);
@@ -186,7 +186,6 @@ fn kernel_layout(ram_size: u64) -> KernelLayout {
                 }
             }),
             image_end: stacks.end,
-            ram_size,
         }
     }
 }
@@ -197,10 +196,10 @@ fn kernel_layout(ram_size: u64) -> KernelLayout {
 /// Call once, on core 0, with interrupts masked, while TTBR0 still holds the
 /// boot identity map and TTBR1 the boot tables.
 #[cfg(target_arch = "aarch64")]
-pub unsafe fn init(ram_size: u64) {
-    let layout = kernel_layout(ram_size);
+pub unsafe fn init(ram: &[PhysRange]) {
+    let layout = kernel_layout();
     let root = KernelPool.alloc_table().expect("[mmu] no kernel root");
-    kmap::build(&mut KernelPool, root, &layout, devmap::WINDOWS)
+    kmap::build(&mut KernelPool, root, &layout, ram, devmap::WINDOWS)
         .expect("[mmu] kernel tables do not fit");
     let empty = phys_of(core::ptr::addr_of!(__reserved_root));
     KERNEL_ROOT_PHYS.store(root, Ordering::Release);
@@ -215,16 +214,16 @@ pub unsafe fn init(ram_size: u64) {
     core::arch::asm!("msr TTBR0_EL1, {0}", "isb", "tlbi vmalle1is", "dsb ish", "isb", in(reg) empty);
 
     crate::klog::enable_capture();
-    println!(
-        "[mmu] TTBR1 {root:#x}: linear map of {} MB at {PHYS_MAP_OFFSET:#x}",
-        ram_size >> 20
-    );
+    println!("[mmu] TTBR1 {root:#x}: linear map at {PHYS_MAP_OFFSET:#x} of");
+    for range in ram {
+        println!("[mmu]   RAM {:#x}..{:#x}", range.start, range.end);
+    }
     println!("[mmu] TTBR0 {empty:#x}: empty");
 }
 
 /// Host builds have no MMU.
 #[cfg(not(target_arch = "aarch64"))]
-pub unsafe fn init(_ram_size: u64) {}
+pub unsafe fn init(_ram: &[PhysRange]) {}
 
 /// Physical address of the empty TTBR0 root.
 pub fn reserved_root_phys() -> u64 {
