@@ -4,6 +4,7 @@ mod disk;
 mod ext2_cut;
 mod ext2_disk;
 mod ext2_fs;
+mod ext2_old;
 mod files;
 mod fs;
 mod model;

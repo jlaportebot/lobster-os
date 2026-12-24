@@ -222,7 +222,12 @@ impl BlockDevice for TestDisk {
 
 fn scratch(tag: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let dir = PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/ext2-tests"));
+    // Images are short-lived and many: keep them in RAM where there is a place.
+    let shm = Path::new("/dev/shm");
+    let dir = match shm.is_dir() {
+        true => shm.join("lobster-ext2-tests"),
+        false => PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/target/ext2-tests")),
+    };
     std::fs::create_dir_all(&dir).expect("test image dir");
     let number = NEXT.fetch_add(1, Ordering::Relaxed);
     dir.join(format!("{tag}-{}-{number}", std::process::id()))

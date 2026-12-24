@@ -2,8 +2,10 @@
 
 use super::disk::TestClock;
 use super::ext2_disk::{debugfs, e2fsck, mke2fs, Image, TestDisk};
+use crate::fs::block_dev::BlockDevice;
 use crate::vfs::cache::PageCache;
 use crate::vfs::cred::Cred;
+use crate::vfs::ext2::store::Store;
 use crate::vfs::ext2::Ext2Fs;
 use crate::vfs::file::File;
 use crate::vfs::mount::MountFlags;
@@ -105,6 +107,11 @@ impl Volume {
     }
 
     pub fn unmount(self) -> Image {
+        self.unmount_image()
+    }
+
+    /// The image as a sync leaves it, checked; the volume stays mounted.
+    pub fn unmount_image(&self) -> Image {
         self.vfs.sync().expect("sync");
         let image = self.disk.image();
         let (code, report) = e2fsck(&image);
@@ -183,15 +190,14 @@ fn links_symlinks_and_device_nodes_keep_their_meaning() {
         .mknod(ctx, ctx.path("/null"), FileKind::CharDevice, 0o666, 0x103)
         .expect("mknod");
     let v = v.remount();
-    let stat = |p: &str| {
-        v.vfs
-            .stat(&v.root, v.root.path(p), false)
-            .expect("stat")
-    };
+    let stat = |p: &str| v.vfs.stat(&v.root, v.root.path(p), false).expect("stat");
     assert_eq!((stat("/a").nlink, stat("/a").ino), (2, stat("/b").ino));
     assert_eq!(stat("/null").rdev, 0x103);
     let read = |p: &str| v.vfs.readlink(&v.root, v.root.path(p)).expect("readlink");
-    assert_eq!((read("/short"), read("/long")), (b"a".to_vec(), long.into_bytes()));
+    assert_eq!(
+        (read("/short"), read("/long")),
+        (b"a".to_vec(), long.into_bytes())
+    );
     v.unlink("/a").expect("unlink");
     assert_eq!(v.get("/b").expect("get"), b"shared");
     for p in ["/b", "/short", "/long", "/null"] {
@@ -211,8 +217,12 @@ fn rename_moves_replaces_and_keeps_directory_counts() {
     v.put("/a/x", b"new").expect("put");
     v.put("/b/x", b"old").expect("put");
     v.rename("/a/x", "/b/x").expect("replace a file");
-    assert_eq!(v.rename("/a/moving", "/b/full"), Err(crate::vfs::types::Errno::ENOTEMPTY));
-    v.rename("/a/moving", "/b/empty").expect("replace a directory");
+    assert_eq!(
+        v.rename("/a/moving", "/b/full"),
+        Err(crate::vfs::types::Errno::ENOTEMPTY)
+    );
+    v.rename("/a/moving", "/b/empty")
+        .expect("replace a directory");
     let v = v.remount();
     assert_eq!(v.get("/b/x").expect("get"), b"new");
     assert_eq!(v.get("/b/empty/f").expect("get"), b"inside");
@@ -234,7 +244,10 @@ fn everything_is_returned_after_removal() {
     }
     let open = v.open("/dir0/f", O_RDONLY).expect("open");
     v.unlink("/dir0/f").expect("unlink");
-    assert!(super::fs::rest(&open) == pattern(300_000, 1), "still readable");
+    assert!(
+        super::fs::rest(&open) == pattern(300_000, 1),
+        "still readable"
+    );
     drop(open);
     for i in 0..5 {
         if i > 0 {
@@ -292,8 +305,7 @@ fn two_volumes_are_independent() {
 fn many_groups_are_used_and_counted() {
     let v = Volume::mount(mke2fs(32 << 10, &["-b", "1024", "-g", "512"]));
     for i in 0..40 {
-        v.put(&format!("/f{i}"), &pattern(400_000, i))
-            .expect("put");
+        v.put(&format!("/f{i}"), &pattern(400_000, i)).expect("put");
     }
     let v = v.remount();
     assert!(v.get("/f39").expect("get") == pattern(400_000, 39));
@@ -361,4 +373,36 @@ fn twenty_thousand_files_fit_in_one_directory() {
     v.put("/d/reuses the space", b"x").expect("put");
     let v = v.remount();
     assert_eq!(v.names("/d").expect("list").len(), FILES / 2 + 1);
+}
+
+#[test]
+fn the_metadata_cache_stays_bounded_while_only_reading() {
+    let disk = TestDisk::new(mke2fs(4096, &["-b", "1024"]));
+    let mut store = Store::new(disk, 0, 1024);
+    for block in 0..4000 {
+        store.block(block).expect("read");
+    }
+    assert!(store.cached() <= 512, "{}", store.cached());
+}
+
+#[test]
+fn a_sync_leaves_the_volume_dirty_while_a_removed_file_is_open() {
+    const STATE: usize = 58;
+    let v = Volume::mount(small("1024"));
+    let state = |v: &Volume| {
+        let mut sector = [0; 512];
+        v.disk.read_block(2, &mut sector).expect("superblock");
+        sector[STATE]
+    };
+    v.put("/f", b"data").expect("put");
+    v.vfs.sync().expect("sync");
+    assert_eq!(state(&v) & 1, 1, "clean");
+    let open = v.open("/f", O_RDONLY).expect("open");
+    v.unlink("/f").expect("unlink");
+    v.vfs.sync().expect("sync");
+    assert_eq!(state(&v) & 1, 0, "an orphan is allocated");
+    drop(open);
+    v.vfs.sync().expect("sync");
+    assert_eq!(state(&v) & 1, 1, "clean again");
+    v.unmount();
 }

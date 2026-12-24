@@ -255,7 +255,10 @@ impl Volume {
             Err(Errno::ENOENT) => false,
             Err(e) => return Err(e),
         };
-        self.disk.require_space(CREATE_BLOCKS)?;
+        // Only a new name may need a block.
+        if !exists {
+            self.disk.require_space(CREATE_BLOCKS)?;
+        }
         let source = self.entry(fs, old_dir, old, held)?;
         let victim = match exists {
             true => Some(self.entry(fs, new_dir, new, held)?),

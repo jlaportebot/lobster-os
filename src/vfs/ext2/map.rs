@@ -173,13 +173,11 @@ fn cut(
 pub fn unmap_from(disk: &mut Disk, raw: &mut RawInode, keep: u64) -> Result<Vec<u32>> {
     let ptrs = (disk.block_size() / 4) as u64;
     let mut freed = Vec::new();
-    let roots = (0..DIRECT)
-        .map(|i| (i as usize, 0, i))
-        .chain([
-            (IND_SLOT, 1, DIRECT),
-            (IND_SLOT + 1, 2, DIRECT + ptrs),
-            (IND_SLOT + 2, 3, DIRECT + ptrs + ptrs * ptrs),
-        ]);
+    let roots = (0..DIRECT).map(|i| (i as usize, 0, i)).chain([
+        (IND_SLOT, 1, DIRECT),
+        (IND_SLOT + 1, 2, DIRECT + ptrs),
+        (IND_SLOT + 2, 3, DIRECT + ptrs + ptrs * ptrs),
+    ]);
     for (slot, depth, base) in roots {
         if cut(disk, (raw.block(slot), depth, base), keep, &mut freed)? {
             raw.set_block(slot, 0);

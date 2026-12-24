@@ -281,7 +281,8 @@ impl Volume {
         // and the blocks can be used again.
         self.disk.store.barrier()?;
         self.free_after_barrier(&freed)?;
-        self.disk.free_inode(ino, inode.kind() == FileKind::Directory)?;
+        self.disk
+            .free_inode(ino, inode.kind() == FileKind::Directory)?;
         self.disk.store.commit()
     }
 
@@ -300,7 +301,8 @@ impl Volume {
         }
         node.raw.set_acl_block(0);
         let sectors = (disk.block_size() / 512) as u32;
-        node.raw.set_sectors(node.raw.sectors().saturating_sub(sectors));
+        node.raw
+            .set_sectors(node.raw.sectors().saturating_sub(sectors));
         if holders > 1 {
             disk.store
                 .edit(block, 4, 4, |out| put32(out, 0, holders - 1))?;

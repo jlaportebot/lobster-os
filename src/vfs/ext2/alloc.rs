@@ -62,7 +62,7 @@ impl Disk {
             // A bitmap that disagrees with what refers to it: do not go on.
             return Err(Errno::EIO);
         }
-        self.store.edit(block, at, 1, |byte| byte[0] ^= mask)
+        self.store.edit_map(block, at, |byte| *byte ^= mask)
     }
 
     pub fn free_blocks(&self) -> u64 {
@@ -193,7 +193,8 @@ impl Disk {
         if self.marked_dirty {
             return Ok(());
         }
-        self.sb.set_state(self.sb.state() & !super::layout::STATE_VALID);
+        self.sb
+            .set_state(self.sb.state() & !super::layout::STATE_VALID);
         self.write_superblock()?;
         self.store.commit()?;
         self.store.barrier()?;

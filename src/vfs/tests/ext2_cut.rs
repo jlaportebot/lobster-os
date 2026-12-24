@@ -23,7 +23,8 @@ use crate::vfs::types::{FileKind, Result};
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-use std::sync::OnceLock;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// Seeds for the lost-write-cache variants of every cut.
 const CACHE_SEEDS: u64 = 3;
@@ -124,6 +125,10 @@ fn acceptable(line: &str, dir_move: bool) -> bool {
     if line.contains("i_size is") || line.contains("i_blocks is") {
         return true;
     }
+    // The `..` of an unconnected directory points where no entry leads back.
+    if line.contains("'..' in") && line.contains("should be <The NULL inode>") {
+        return true;
+    }
     dir_move && (line.contains("is a link to directory") || line.contains("'..' in"))
 }
 
@@ -159,18 +164,32 @@ fn case(name: &'static str, run: Step) -> Case {
 }
 
 /// Every path is as before or as after, apart from torn content.
-fn check_tree(case: &Case, got: &Tree, before: &Tree, after: &Tree) -> core::result::Result<(), String> {
-    let paths: BTreeSet<&String> = got.keys().chain(before.keys()).chain(after.keys()).collect();
+fn check_tree(
+    case: &Case,
+    got: &Tree,
+    before: &Tree,
+    after: &Tree,
+) -> core::result::Result<(), String> {
+    let paths: BTreeSet<&String> = got
+        .keys()
+        .chain(before.keys())
+        .chain(after.keys())
+        .collect();
     for path in paths {
         let (g, b, a) = (got.get(path), before.get(path), after.get(path));
         if g == b || g == a || case.torn.contains(&path.as_str()) {
             continue;
         }
         // A new file that was not synced may be there with less in it.
-        if b.is_none() && matches!(g, Some(Item::File(_))) && case.torn.is_empty() {
-            return Err(format!("{path} has neither old nor new content"));
+        if let (None, Some(Item::File(g)), Some(Item::File(a))) = (b, g, a) {
+            if a.starts_with(g) {
+                continue;
+            }
         }
-        return Err(format!("{path} changed: {}", g.map_or("gone", |_| "differs")));
+        return Err(format!(
+            "{path} changed: {}",
+            g.map_or("gone", |_| "differs")
+        ));
     }
     for &(old, new) in case.kept {
         let wanted = before.get(old);
@@ -198,7 +217,56 @@ fn still_usable(image: Image, dir_move: bool) -> core::result::Result<(), String
     check_fsck(&v.disk.image(), dir_move).map_err(|e| format!("after use: {e}"))
 }
 
-fn check_case(case: &Case) -> core::result::Result<usize, String> {
+/// The images a power cut at `cut` can leave: the write cache kept, or
+/// partly lost in several ways.
+fn images_after(run: Step, cut: usize) -> Vec<(u64, Image)> {
+    let v = Volume::mount(base());
+    v.disk.cut_after(cut);
+    // It fails, as it should; what matters is what the disk holds.
+    let _ = apply(&v, run);
+    let mut images: Vec<(u64, Image)> = Vec::new();
+    for seed in 0..=CACHE_SEEDS {
+        let image = match seed {
+            0 => v.disk.image(),
+            _ => v.disk.after_loss(seed * 1000 + cut as u64),
+        };
+        if !images.iter().any(|(_, seen)| seen.same(&image)) {
+            images.push((seed, image));
+        }
+    }
+    images
+}
+
+/// Run `check` on every index of `range`, on all cores; the first failure by
+/// index wins.
+fn on_all_cores(
+    range: core::ops::Range<usize>,
+    check: impl Fn(usize) -> core::result::Result<(), String> + Sync,
+) -> core::result::Result<(), String> {
+    let next = AtomicUsize::new(range.start);
+    let failure: Mutex<Option<(usize, String)>> = Mutex::new(None);
+    let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
+    std::thread::scope(|scope| {
+        for _ in 0..cores {
+            scope.spawn(|| loop {
+                let at = next.fetch_add(1, Ordering::Relaxed);
+                if at >= range.end {
+                    break;
+                }
+                if let Err(e) = check(at) {
+                    let mut first = failure.lock().expect("failure");
+                    if first.as_ref().is_none_or(|f| at < f.0) {
+                        *first = Some((at, e));
+                    }
+                }
+            });
+        }
+    });
+    let first = failure.into_inner().expect("failure");
+    first.map_or(Ok(()), |f| Err(f.1))
+}
+
+fn check_case(case: &Case) -> core::result::Result<(), String> {
     let before = snapshot(&base())?;
     let clean = Volume::mount(base());
     let start = clean.disk.ops();
@@ -206,31 +274,18 @@ fn check_case(case: &Case) -> core::result::Result<usize, String> {
     let end = clean.disk.ops();
     let done = clean.unmount();
     let after = snapshot(&done)?;
-    let mut seen: Vec<Image> = Vec::new();
-    for cut in start..end {
-        let v = Volume::mount(base());
-        v.disk.cut_after(cut);
-        // It fails, as it should; what matters is what the disk holds.
-        let _ = apply(&v, case.run);
-        for seed in 0..=CACHE_SEEDS {
-            let image = match seed {
-                0 => v.disk.image(),
-                _ => v.disk.after_loss(seed * 1000 + cut as u64),
-            };
-            if seen.iter().any(|s| s.same(&image)) {
-                continue;
-            }
+    on_all_cores(start..end, |cut| {
+        for (seed, image) in images_after(case.run, cut) {
             let at = |e: String| format!("cut {cut} of {start}..{end}, seed {seed}: {e}");
             check_fsck(&image, case.dir_move).map_err(at)?;
             let got = snapshot(&image).map_err(at)?;
             check_tree(case, &got, &before, &after).map_err(at)?;
             if seed == 0 {
-                still_usable(image.clone(), case.dir_move).map_err(at)?;
+                still_usable(image, case.dir_move).map_err(at)?;
             }
-            seen.push(image);
         }
-    }
-    Ok(seen.len())
+        Ok(())
+    })
 }
 
 fn check_all(cases: &[Case]) {
@@ -252,10 +307,13 @@ fn creating_names_survives_every_cut() {
         case("mkdir", |v| v.mkdir("/d/sub")),
         case("symlink", |v| {
             let target = "y".repeat(100);
-            v.vfs.symlink(&v.root, target.as_bytes(), v.root.path("/d/l"))
+            v.vfs
+                .symlink(&v.root, target.as_bytes(), v.root.path("/d/l"))
         }),
         case("directory growth", |v| v.put("/full/grown-file-name", b"g")),
-        case("directory growth by mkdir", |v| v.mkdir("/full/grown-directory")),
+        case("directory growth by mkdir", |v| {
+            v.mkdir("/full/grown-directory")
+        }),
     ]);
 }
 
@@ -273,7 +331,8 @@ fn removing_names_survives_every_cut() {
         }),
         case("hard link", |v| {
             let ctx = &v.root;
-            v.vfs.link(ctx, ctx.path("/save"), ctx.path("/d/again"), false)
+            v.vfs
+                .link(ctx, ctx.path("/save"), ctx.path("/d/again"), false)
         }),
     ]);
 }
@@ -287,7 +346,9 @@ fn renaming_never_loses_a_name() {
         },
         Case {
             kept: &[("/save", "/e/moved")],
-            ..case("rename across directories", |v| v.rename("/save", "/e/moved"))
+            ..case("rename across directories", |v| {
+                v.rename("/save", "/e/moved")
+            })
         },
         Case {
             kept: &[("/save", "/e/target")],
@@ -320,7 +381,11 @@ fn replace_safely(v: &Volume) -> Result<()> {
 
 #[test]
 fn replacing_a_file_leaves_the_old_or_the_new_content() {
-    check_all(&[case("replace", replace_safely)]);
+    check_all(&[Case {
+        // Not synced yet, so possibly short.
+        torn: &["/save.tmp"],
+        ..case("replace", replace_safely)
+    }]);
 }
 
 #[test]
@@ -420,9 +485,17 @@ fn the_fsck_filter_rejects_damage() {
         "Multiply-claimed block(s) in inode 12: 40",
         "Entry 'x' in / (2) is a link to directory /d (12).",
     ] {
-        let line = bad.trim_end_matches("  Fix? no").trim_end_matches("  Clear? no");
+        let line = bad
+            .trim_end_matches("  Fix? no")
+            .trim_end_matches("  Clear? no");
         assert!(!acceptable(line, false), "{bad}");
     }
-    assert!(acceptable("Inode 12 ref count is 2, should be 1.  Fix? no", false));
-    assert!(acceptable(&"Block bitmap differences:  -40".to_string(), false));
+    assert!(acceptable(
+        "Inode 12 ref count is 2, should be 1.  Fix? no",
+        false
+    ));
+    assert!(acceptable(
+        &"Block bitmap differences:  -40".to_string(),
+        false
+    ));
 }

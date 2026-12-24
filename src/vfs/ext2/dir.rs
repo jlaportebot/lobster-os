@@ -81,11 +81,15 @@ fn parse(block: &[u8], pos: usize, prev: Option<usize>) -> Result<Record<'_>> {
     })
 }
 
-/// The records of one block; stops after the first malformed one.
+/// The records of one block; stops after the first malformed one. A tail of
+/// zeroes, as the previous driver could leave, ends the block.
 pub fn records(block: &[u8]) -> impl Iterator<Item = Result<Record<'_>>> {
     let mut at = Some((0, None));
     core::iter::from_fn(move || {
         let (pos, prev) = at?;
+        if pos > 0 && block[pos..].iter().all(|&b| b == 0) {
+            return None;
+        }
         let record = parse(block, pos, prev);
         at = match &record {
             Ok(r) if pos + r.len < block.len() => Some((pos + r.len, Some(pos))),

@@ -169,8 +169,7 @@ fn check_geometry(sb: &SuperBlock, sectors: u64) -> Result<usize> {
     let inode_size = sb.inode_size();
     let groups_ok = (1..=per_group_max).contains(&sb.blocks_per_group())
         && (1..=per_group_max).contains(&sb.inodes_per_group());
-    let inodes_ok =
-        inode_size >= INODE_LEN && inode_size <= size && inode_size.is_power_of_two();
+    let inodes_ok = inode_size >= INODE_LEN && inode_size <= size && inode_size.is_power_of_two();
     let extent_ok = sb.blocks_count() > sb.first_data_block()
         && u64::from(sb.blocks_count()) * (size / SECTOR) as u64 <= sectors
         && sb.first_data_block() == u32::from(size == 1024);
@@ -193,7 +192,10 @@ fn read_groups(store: &mut Store, sb: &SuperBlock) -> Result<Vec<GroupDesc>> {
     for group in 0..count {
         let block = store.block(table + (group / per_block) as u32)?;
         let desc = GroupDesc::read(&block[group % per_block * DESC_LEN..]);
-        let last = desc.block_bitmap.max(desc.inode_bitmap).max(desc.inode_table);
+        let last = desc
+            .block_bitmap
+            .max(desc.inode_bitmap)
+            .max(desc.inode_table);
         if last >= sb.blocks_count() {
             return Err(Errno::EINVAL);
         }
@@ -291,7 +293,16 @@ impl FileSystem for Ext2Fs {
             // Nothing was ever changed on a read-only device.
             Err(_) if !volume.disk.marked_dirty => Ok(()),
             Err(_) => Err(Errno::EIO),
-            Ok(()) => volume.disk.mark_clean(self.shared.clean_state),
+            Ok(()) => {
+                // A file removed but still open is freed at its last close;
+                // until then the volume needs a check.
+                let orphans = volume.nodes.values().any(|node| node.raw.links() == 0);
+                let state = match orphans {
+                    true => self.shared.clean_state & !STATE_VALID,
+                    false => self.shared.clean_state,
+                };
+                volume.disk.mark_clean(state)
+            }
         }
     }
 }

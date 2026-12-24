@@ -260,6 +260,16 @@ impl RawInode {
         if attr.kind == FileKind::Regular {
             put32(data, 108, (attr.size >> 32) as u32);
         }
+        if matches!(attr.kind, FileKind::CharDevice | FileKind::BlockDevice) {
+            // Old 8:8 numbers live in the first pointer, larger ones in the second.
+            let dev = attr.rdev as u32;
+            let (old, new) = match u16::try_from(dev) {
+                Ok(_) => (dev, 0),
+                Err(_) => (0, dev),
+            };
+            put32(data, 40, old);
+            put32(data, 44, new);
+        }
         put32(data, 8, (attr.atime / NANOS) as u32);
         put32(data, 12, (attr.ctime / NANOS) as u32);
         put32(data, 16, (attr.mtime / NANOS) as u32);
