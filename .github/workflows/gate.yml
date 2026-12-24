@@ -1,0 +1,125 @@
+name: Gate
+
+# The one check every change passes, on work branches and on master:
+# lints of both builds, all host tests, the kernel images, and the desktop
+# booted end to end in the emulator (GUI harness).
+# campaign tools and contributors download the "kernel8" artifact from here.
+on:
+  push:
+    branches: [master, 'feature/**', 'fix/**', 'test/**', 'build/**']
+  pull_request:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push of the same work branch replaces the run; master runs all finish.
+concurrency:
+  group: gate-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+
+env:
+  # Pinned: a new stable release must not fail CI with lints nobody saw locally.
+  RUST_VERSION: 1.95.0
+  # Fewer tests than this means a module dropped out of the test build unnoticed.
+  MIN_HOST_TESTS: 1100
+
+jobs:
+  lint:
+    # aarch64 like the Pi 5: on x86_64 lib.rs replaces most modules by stubs.
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy, rustfmt
+          target: aarch64-unknown-none
+      - run: cargo fmt --all -- --check
+      - name: Clippy, hardware build
+        run: cargo clippy --target aarch64-unknown-none --release -- -D warnings
+      - name: Clippy, emulator build
+        if: always()
+        run: cargo clippy --target aarch64-unknown-none --release --features qemu_raspi5b -- -D warnings
+
+  host-tests:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - name: File system tools, the oracles of the disk tests
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs dosfstools mtools
+      - name: All host tests
+        env:
+          RUSTFLAGS: ''
+        run: |
+          set -o pipefail
+          cargo test --features std --target aarch64-unknown-linux-gnu --lib 2>&1 | tee test.log
+          passed=$(sed -n 's/^test result: ok\. \([0-9]*\) passed.*/\1/p' test.log)
+          echo "host tests passed: ${passed:-0}" | tee -a "$GITHUB_STEP_SUMMARY"
+          [ "${passed:-0}" -ge "$MIN_HOST_TESTS" ]
+
+  x86-check:
+    # The stubbed build that contributors on x86_64 get.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs
+      - run: cargo test --features std --target x86_64-unknown-linux-gnu --lib
+
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          target: aarch64-unknown-none
+      - name: Hardware build
+        run: cargo build --release --target aarch64-unknown-none
+      - name: Emulator build
+        run: EMULATOR_REPO=/nonexistent tools/install-kernel.sh
+      - run: git rev-parse HEAD > build/COMMIT
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel8
+          path: |
+            build/kernel8.img
+            build/kernel8.elf
+            build/COMMIT
+          retention-days: 7
+
+  gui-harness:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          target: aarch64-unknown-none
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs python3-pil
+      - uses: actions/checkout@v4
+        with:
+          repository: jlaportebot/pi5-emulator
+          path: emulator
+      - name: Boot the desktop and run the GUI harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: tools/ci-gui-harness.sh --emulator emulator --out gui-harness-out --platform linux-aarch64
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gui-harness
+          path: gui-harness-out/harness/
+          retention-days: 7

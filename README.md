@@ -69,8 +69,8 @@ cargo clippy --target aarch64-unknown-none --release --features qemu_raspi5b -- 
 cargo fmt --check
 ```
 
-The GUI harness (`tools/gui_test_vm.py` in pi5-emulator) runs on every push to master through
-`.github/workflows/gui-harness.yml`.
+The GUI harness (`tools/gui_test_vm.py` in pi5-emulator) runs on every push through
+`.github/workflows/gate.yml`.
 
 ## Keyboard shortcuts
 
