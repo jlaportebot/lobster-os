@@ -374,7 +374,6 @@ pub fn create(x: u32, y: u32, w: u32, h: u32, title: &str) -> Option<u32> {
 
 /// Destroy a window by ID
 pub fn destroy(id: u32) {
-    #[cfg(feature = "qemu_raspi5b")]
     crate::wm::scene::release_window(id);
     // Clear hit regions for this window
     crate::wm::hit_region::on_window_destroyed(id);
@@ -463,10 +462,8 @@ pub fn focused_id() -> u32 {
 
 /// Move a window to a new position
 pub fn move_window(id: u32, x: u32, y: u32) {
-    // With the scene compositor a move only recomposes (update_layer damages
-    // the old and new extents); surfaces are position-independent.
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    crate::wm::dirty::mark();
+    // A move only recomposes (update_layer damages the old and new extents);
+    // surfaces are position-independent, so no app has to draw again.
     let mut windows = WINDOWS.lock();
 
     for i in 0..MAX_WINDOWS {
@@ -714,7 +711,6 @@ fn handle_keypress(scancode: u8) {
         return;
     }
     // Editor: tabs / save-as / find / typing when its window is focused
-    #[cfg(feature = "qemu_raspi5b")]
     if crate::apps::editor::handle_key(scancode) {
         return;
     }
@@ -889,7 +885,6 @@ fn close_from_title_bar(win_id: u32) {
     };
     // Deactivate the app's user windows now (not at reap), or the WM would
     // keep re-drawing the dead app's pixels every dirty cycle.
-    #[cfg(feature = "qemu_raspi5b")]
     crate::wm::scene::damage_window(win_id);
     crate::wm::user_windows::close_all_for_pid(owner_pid);
     crate::sched::kill(owner_pid);
@@ -1043,8 +1038,6 @@ fn set_snap_preview(next: Option<(u32, u32, u32, u32)>) {
     for (x, y, w, h) in [*current, next].into_iter().flatten() {
         crate::wm::scene::damage(crate::wm::scene::Rect::from_xywh(x, y, w, h));
     }
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    compositor::mark_full_redraw();
     *current = next;
 }
 

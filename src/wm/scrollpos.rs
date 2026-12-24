@@ -41,15 +41,8 @@ pub fn offset_for(name: &str) -> Option<i32> {
     }
 }
 
-/// Editor's first visible line. Host builds use the real editor; QEMU
-/// builds use the stub, which does not track a render-time scroll offset.
-#[cfg(not(feature = "qemu_raspi5b"))]
+/// Editor's first visible line.
 fn editor_scrollpos() -> Option<i32> {
     let _ = window::find_by_title(crate::apps::editor::APP_NAME)?;
     Some(crate::apps::editor::get_editor().top as i32)
-}
-
-#[cfg(feature = "qemu_raspi5b")]
-fn editor_scrollpos() -> Option<i32> {
-    None
 }

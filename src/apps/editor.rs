@@ -1,6 +1,6 @@
 //! Text Editor for LobsterOS
 
-mod editor_stub {
+mod document {
     use crate::fs::vfs::VfsError;
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -259,7 +259,7 @@ mod editor_stub {
     }
 
     pub fn init() {
-        crate::println!("[editor] Text editor initialized (qemu stub)");
+        crate::println!("[editor] Text editor initialized");
     }
 
     /// The active buffer of the tabbed editor.
@@ -356,12 +356,12 @@ mod editor_stub {
     }
 }
 
-pub use editor_stub::*;
+pub use document::*;
 
-/// Multi-buffer tabbed editor (QEMU direct-FB path): up to MAX_BUFS buffers,
+/// Multi-buffer tabbed editor: up to MAX_BUFS buffers,
 /// a tab strip, inline save-as / find prompt, and keyboard + click routing.
 mod tabs {
-    use super::editor_stub::{Editor, OpenError};
+    use super::document::{Editor, OpenError};
     use crate::wm::hit_region::{self, HitKind};
     use alloc::string::String;
     use alloc::vec::Vec;
@@ -1027,4 +1027,6 @@ mod tabs {
     }
 }
 
-pub use tabs::{feed_key, handle_click, handle_key, open_file, render_to_windows, MAX_BUFS};
+pub use tabs::{
+    feed_key, handle_click, handle_key, open_file, render_to_windows, APP_NAME, MAX_BUFS,
+};
