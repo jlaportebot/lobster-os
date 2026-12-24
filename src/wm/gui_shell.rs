@@ -359,8 +359,11 @@ fn recall(is_older: bool) {
     for _ in 0..typed.len() {
         erase_last();
     }
-    for c in line.chars() {
-        type_char(Some(c));
+    // Pasted, not typed: a draft of several lines keeps its line breaks.
+    let added = LINE.lock().paste(&line);
+    match added {
+        Ok(text) => echo_input(&text),
+        Err(err) => refuse(err),
     }
 }
 
@@ -678,5 +681,39 @@ mod tests {
         let is_refused = foreground::started_in_terminal(7);
         foreground::set_gui_executing(false);
         assert!(is_refused);
+    }
+
+    #[test]
+    fn up_then_down_gives_back_a_draft_of_several_lines() {
+        let _guard = crate::test_support::serial_guard();
+        history::clear_for_test();
+        submit_pasted("echo one");
+        assert!(LINE.lock().paste("ls /tmp\nrm -r x").is_ok());
+        recall(true);
+        assert_eq!(current_line(), "echo one");
+        recall(false);
+        assert_eq!(current_line(), "ls /tmp\nrm -r x");
+        LINE.lock().clear();
+    }
+
+    #[test]
+    fn up_and_down_leave_a_cut_serial_line_refused() {
+        let _guard = crate::test_support::serial_guard();
+        history::clear_for_test();
+        submit_pasted("echo one");
+        let mut long = b"echo ".to_vec();
+        long.resize(crate::cmdline::MAX_CMD_LEN + 1, b'x');
+        for line in [long, b"echo caf\xc3\xa9".to_vec()] {
+            let wire = [line.as_slice(), b"\x1b[A\x1b[B\n"].concat();
+            crate::drivers::uart::fake::set_input(&wire);
+            crate::drivers::uart::fake::take_output();
+            for _ in 0..3 {
+                crate::shell::poll();
+            }
+            let out = crate::drivers::uart::fake::take_output();
+            assert!(!out.contains("echo one"), "{out:?}");
+            assert!(!out.contains("\nxx") && !out.contains("\ncaf"), "{out:?}");
+        }
+        assert_eq!(history::entries(), ["echo one"]);
     }
 }

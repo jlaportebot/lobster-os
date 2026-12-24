@@ -331,6 +331,11 @@ unsafe fn take_escape(byte: u8) -> bool {
 
 /// Replace the typed line with the one before or after it in the history.
 unsafe fn recall(is_older: bool) {
+    // Replacing a line that will be refused would forget why, and what is left
+    // of it would then run.
+    if input().is_refused() {
+        return;
+    }
     let typed = alloc::string::String::from(input().as_str());
     let Some(line) = history::step(&mut RECALL.lock(), is_older, &typed) else {
         return;
