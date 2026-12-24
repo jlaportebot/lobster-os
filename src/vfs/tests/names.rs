@@ -2,6 +2,7 @@
 //! permissions, and mounts.
 
 use super::fs::Tree;
+use crate::vfs::inode::RenameMode;
 use crate::vfs::mount::MountFlags;
 use crate::vfs::open::flags::*;
 use crate::vfs::types::{Errno, FileKind, NAME_MAX, PATH_MAX};
@@ -55,6 +56,50 @@ fn long_names_and_paths_are_refused() {
     let path = "./".repeat(PATH_MAX / 2);
     assert_eq!(t.stat(&path).map(drop), Err(Errno::ENAMETOOLONG));
     assert!(t.stat(&path[..PATH_MAX - 2]).is_ok());
+}
+
+#[test]
+fn relative_paths_start_at_the_given_directory() {
+    let t = Tree::new();
+    t.mkdir("/d");
+    t.put("/d/f", b"x");
+    let dir = t.open("/d", O_RDONLY).expect("open");
+    let mut ctx = t.user(0);
+    ctx.cwd = dir.location().expect("location").clone();
+    assert!(t.vfs.stat(&ctx, ctx.path("f"), true).is_ok());
+    assert_eq!(t.vfs.path_of(&ctx, &ctx.cwd).expect("path"), b"/d");
+    t.vfs
+        .rename(
+            &t.root,
+            t.root.path("/d"),
+            t.root.path("/e"),
+            RenameMode::Replace,
+        )
+        .expect("rename");
+    assert_eq!(t.vfs.path_of(&ctx, &ctx.cwd).expect("path"), b"/e");
+    assert!(t.vfs.stat(&ctx, ctx.path("f"), true).is_ok());
+}
+
+#[test]
+fn directory_link_counts_follow_their_subdirectories() {
+    let t = Tree::new();
+    let nlink = |path: &str| t.stat(path).expect("stat").nlink;
+    t.mkdir("/d");
+    assert_eq!((nlink("/"), nlink("/d")), (3, 2));
+    t.mkdir("/d/e");
+    t.put("/d/f", b"");
+    assert_eq!(nlink("/d"), 3);
+    t.vfs
+        .rename(
+            &t.root,
+            t.root.path("/d/e"),
+            t.root.path("/e"),
+            RenameMode::Replace,
+        )
+        .expect("rename");
+    assert_eq!((nlink("/"), nlink("/d")), (4, 2));
+    t.vfs.rmdir(&t.root, t.root.path("/e")).expect("rmdir");
+    assert_eq!(nlink("/"), 3);
 }
 
 #[test]
@@ -130,6 +175,63 @@ fn every_directory_on_the_way_needs_search_permission() {
     assert_eq!(stat("/d/none"), Err(Errno::EACCES));
     let made = t.vfs.mkdir(&user, user.path("/x"), 0o777);
     assert_eq!(made, Err(Errno::EACCES));
+}
+
+#[test]
+fn a_sticky_directory_protects_other_peoples_files() {
+    let t = Tree::new();
+    t.mkdir("/tmp");
+    t.vfs
+        .chmod(&t.root, t.root.path("/tmp"), 0o1777)
+        .expect("chmod");
+    let (ann, bob) = (t.user(1), t.user(2));
+    let flags = O_WRONLY | O_CREAT;
+    t.vfs
+        .open(&ann, ann.path("/tmp/a"), flags, 0o666)
+        .expect("create");
+    let removed = t.vfs.unlink(&bob, bob.path("/tmp/a"));
+    assert_eq!(removed, Err(Errno::EPERM));
+    let moved = t.vfs.rename(
+        &bob,
+        bob.path("/tmp/a"),
+        bob.path("/tmp/b"),
+        RenameMode::Replace,
+    );
+    assert_eq!(moved, Err(Errno::EPERM));
+    assert_eq!(t.vfs.unlink(&ann, ann.path("/tmp/a")), Ok(()));
+}
+
+#[test]
+fn mounts_cover_a_directory_and_dot_dot_leaves_them() {
+    let t = Tree::new();
+    t.mkdir("/m");
+    t.put("/m/under", b"u");
+    let flags = MountFlags::default();
+    t.vfs
+        .mount(&t.root, t.root.path("/m"), t.volume(), flags)
+        .expect("mount");
+    assert_eq!(t.stat("/m/under").map(drop), Err(Errno::ENOENT));
+    t.put("/m/f", b"x");
+    assert_eq!(
+        t.stat("/m/..").expect("..").ino,
+        t.stat("/").expect("/").ino
+    );
+    assert_ne!(t.stat("/m").expect("m").dev, t.stat("/").expect("/").dev);
+    let dir = t.open("/m", O_RDONLY).expect("open");
+    let at = dir.location().expect("location");
+    assert_eq!(t.vfs.path_of(&t.root, at).expect("path"), b"/m");
+    assert_eq!(t.vfs.rmdir(&t.root, t.root.path("/m")), Err(Errno::EBUSY));
+    let across = t.vfs.rename(
+        &t.root,
+        t.root.path("/m/f"),
+        t.root.path("/f"),
+        RenameMode::Replace,
+    );
+    assert_eq!(across, Err(Errno::EXDEV));
+    let link = t
+        .vfs
+        .link(&t.root, t.root.path("/m/f"), t.root.path("/f"), false);
+    assert_eq!(link, Err(Errno::EXDEV));
 }
 
 #[test]

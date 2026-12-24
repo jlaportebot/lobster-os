@@ -37,6 +37,7 @@ pub mod open;
 pub mod page;
 pub mod pageio;
 pub mod path;
+pub mod rename;
 pub mod tmpfs;
 pub mod types;
 pub mod wait;

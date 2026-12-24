@@ -5,4 +5,5 @@ mod files;
 mod fs;
 mod names;
 mod pagecache;
+mod rename;
 mod tmpfs;
