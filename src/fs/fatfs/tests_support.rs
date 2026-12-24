@@ -1,12 +1,9 @@
-//! Test-only helpers shared by the `fatfs` unit tests: an in-RAM block device,
-//! a self-contained formatter that lays out a minimal valid FAT32 volume (the
-//! same geometry as `mkfs.fat -F 32 -S 512 -s 1 -n LOBSTER`) and a loader for
-//! the small committed sparse fixtures.
+//! Test-only helpers shared by the `fatfs` unit tests: a self-contained
+//! formatter that lays out a minimal valid FAT32 volume in RAM (the same
+//! geometry as `mkfs.fat -F 32 -S 512 -s 1 -n LOBSTER`).
 
 use alloc::vec;
 use alloc::vec::Vec;
-
-use super::FatError;
 
 /// Bytes in a formatted test volume (FAT32 needs >= 65525 clusters).
 pub(super) const FAT32_IMAGE_BYTES: usize = 34 * 1024 * 1024;
@@ -22,12 +19,6 @@ pub(super) const ROOT_CLUSTER: u32 = 2;
 
 /// Minimum cluster count that makes a volume FAT32.
 pub(super) const FAT32_MIN_CLUSTERS: usize = 65525;
-
-/// Magic at the start of a sparse fixture file.
-pub(super) const FIXTURE_MAGIC: &[u8; 7] = b"FATFX01";
-
-/// Length of a sparse fixture header (magic + sizes + chunk list length).
-pub(super) const FIXTURE_HEADER_LEN: usize = 7 + 8 + 4 + 4;
 
 /// Sectors in one device block.
 const BLOCK: usize = 512;
@@ -141,38 +132,4 @@ pub(super) fn formatted_image() -> Vec<u8> {
     let mut image = vec![0u8; FAT32_IMAGE_BYTES];
     format_fat32(&mut image);
     image
-}
-
-/// Load a sparse committed fixture (header + chunk list) into a full image.
-pub(super) fn expand_fixture(fixture: &[u8]) -> Result<Vec<u8>, FatError> {
-    assert_eq!(&fixture[..7], FIXTURE_MAGIC, "fixture magic");
-    let total = usize::try_from(u64::from_le_bytes(
-        fixture[8..16]
-            .try_into()
-            .map_err(|_| FatError::Corrupt("fixture size"))?,
-    ))
-    .map_err(|_| FatError::Corrupt("fixture size"))?;
-    let chunk = u32::from_le_bytes(
-        fixture[16..20]
-            .try_into()
-            .map_err(|_| FatError::Corrupt("fixture chunk"))?,
-    ) as usize;
-    let count = u32::from_le_bytes(
-        fixture[20..24]
-            .try_into()
-            .map_err(|_| FatError::Corrupt("fixture count"))?,
-    ) as usize;
-    let mut image = vec![0u8; total];
-    let mut pos = FIXTURE_HEADER_LEN;
-    for _ in 0..count {
-        let index = u32::from_le_bytes(
-            fixture[pos..pos + 4]
-                .try_into()
-                .map_err(|_| FatError::Corrupt("fixture index"))?,
-        ) as usize;
-        image[index * chunk..(index + 1) * chunk]
-            .copy_from_slice(&fixture[pos + 4..pos + 4 + chunk]);
-        pos += 4 + chunk;
-    }
-    Ok(image)
 }

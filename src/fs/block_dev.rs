@@ -73,10 +73,10 @@ pub trait BlockDevice {
     fn read_only(&self) -> bool {
         false
     }
-    /// Flush/write-back cache (no-op by default)
-    fn flush(&self) -> Result<(), BlockError> {
-        Ok(())
-    }
+    /// Write barrier: every write that completed before this call is durable
+    /// before any write issued after it. Filesystems order their updates with
+    /// it, so there is deliberately no default.
+    fn flush(&self) -> Result<(), BlockError>;
 }
 
 // ─── MBR Partition Table ────────────────────────────────────────────
@@ -522,6 +522,12 @@ impl BlockDevice for PartitionBlockDevice {
 
     fn device_type(&self) -> &str {
         "partition"
+    }
+
+    fn flush(&self) -> Result<(), BlockError> {
+        get_device(self.parent_index)
+            .ok_or(BlockError::NoMedia)?
+            .flush()
     }
 }
 

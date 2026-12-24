@@ -21,6 +21,10 @@
 use crate::arch::cpu;
 #[cfg(target_arch = "aarch64")]
 use crate::arch::gic::Gic;
+pub use crate::drivers::emmc_status::EmmcError;
+use crate::drivers::emmc_status::{
+    card_ready, check_interrupts, check_r1, data_phase, lines_idle, wait_for, DataPort,
+};
 use crate::fs::block_dev::{BlockDevice, BlockError};
 #[cfg(target_arch = "aarch64")]
 use crate::memory::devmap::{mmio, EMMC2_PHYS};
@@ -174,26 +178,20 @@ fn cmd_flags(cmd: u32) -> u32 {
 
 // ─── Error type ─────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum EmmcError {
-    Timeout,
-    CrcError,
-    BadResponse,
-    DataError,
-    CardNotReady,
-    UnsupportedCard,
-    InvalidArgument,
-    Busy,
-    WriteProtected,
-}
-
 impl From<EmmcError> for BlockError {
     fn from(e: EmmcError) -> Self {
         match e {
             EmmcError::Timeout => BlockError::Timeout,
-            EmmcError::DataError => BlockError::ReadError,
             _ => BlockError::ReadError,
         }
+    }
+}
+
+/// The block layer's name for a failed write or barrier.
+fn write_failure(e: EmmcError) -> BlockError {
+    match e {
+        EmmcError::Timeout => BlockError::Timeout,
+        _ => BlockError::WriteError,
     }
 }
 
@@ -352,7 +350,9 @@ unsafe fn controller_reset() {
 
     // Enable all interrupt sources
     reg_write(IRPTMASK, 0xFFFFFFFF);
-    reg_write(IRPTEN, 0xFFFFFFFF);
+    // No interrupt signals: the driver polls, and a handler would clear the
+    // status bits (errors included) before the polling loop saw them.
+    reg_write(IRPTEN, 0);
 
     crate::println!("[emmc] Controller reset complete, clock: {} Hz", INITFREQ);
 }
@@ -422,6 +422,27 @@ unsafe fn clear_interrupts() {
     reg_write(INTERRUPT, reg_read(INTERRUPT));
 }
 
+/// Time limit for a command response.
+const COMMAND_TIMEOUT_US: u64 = 100_000;
+
+/// A check for `wait_for` that turns true `us` microseconds from now.
+fn deadline(us: u64) -> impl FnMut() -> bool {
+    let end = crate::arch::timer::Timer::system_time_us().saturating_add(us);
+    move || crate::arch::timer::Timer::system_time_us() > end
+}
+
+/// Wait for the command just issued. Only the command-done bit is cleared, so
+/// that data events that are already pending are not lost.
+unsafe fn wait_command_done() -> Result<(), EmmcError> {
+    wait_for(deadline(COMMAND_TIMEOUT_US), || {
+        let irpts = reg_read(INTERRUPT);
+        check_interrupts(irpts)?;
+        Ok((irpts & CMDDONE != 0).then_some(()))
+    })?;
+    reg_write(INTERRUPT, CMDDONE);
+    Ok(())
+}
+
 /// Send an SD command and wait for response
 unsafe fn send_command(cmd: u32, arg: u32) -> Result<[u32; 4], EmmcError> {
     if !wait_idle() {
@@ -435,31 +456,9 @@ unsafe fn send_command(cmd: u32, arg: u32) -> Result<[u32; 4], EmmcError> {
     reg_write(ARG1, arg);
     reg_write(CMDTM, cmdtm);
 
-    // Wait for CMDDONE or error
-    let mut timeout = 2_000_000u64;
-    loop {
-        let irpts = reg_read(INTERRUPT);
-        if (irpts & CMDDONE) != 0 {
-            reg_write(INTERRUPT, CMDDONE);
-            break;
-        }
-        if (irpts & (CTOERR | CCRCERR | CENDERR | CBADERR)) != 0 {
-            let err_bits = irpts & (CTOERR | CCRCERR | CENDERR | CBADERR);
-            reg_write(INTERRUPT, err_bits);
-            if (irpts & CTOERR) != 0 {
-                return Err(EmmcError::Timeout);
-            }
-            if (irpts & CCRCERR) != 0 {
-                return Err(EmmcError::CrcError);
-            }
-            return Err(EmmcError::BadResponse);
-        }
-        if timeout == 0 {
-            reg_write(INTERRUPT, reg_read(INTERRUPT));
-            return Err(EmmcError::Timeout);
-        }
-        timeout -= 1;
-        cpu::nop();
+    if let Err(error) = wait_command_done() {
+        reg_write(INTERRUPT, reg_read(INTERRUPT));
+        return Err(error);
     }
 
     // Read response
@@ -702,108 +701,145 @@ fn parse_csd(csd: &[u32; 4], high_capacity: bool) -> (u64, u64, u32) {
 
 // ─── Block Read/Write Operations ────────────────────────────────────
 
-/// Read a single 512-byte block from the SD card
-pub unsafe fn read_block(block: u64, buf: &mut [u8; 512]) -> Result<(), EmmcError> {
-    if !EMMC.initialized {
-        return Err(EmmcError::CardNotReady);
+/// Bytes in one transfer block.
+const BLOCK_BYTES: usize = 512;
+/// Blocks one command can move: the block count register has 16 bits.
+const MAX_TRANSFER_BLOCKS: usize = 0xFFFF;
+/// Time limit per block of data. The SD specification allows a write 500 ms.
+const DATA_TIMEOUT_US: u64 = 1_000_000;
+/// Time limit for the card to finish programming.
+const CARD_READY_TIMEOUT_US: u64 = 1_000_000;
+
+/// Memory side of a transfer, and with it the direction.
+enum Buffer<'a> {
+    Read(&'a mut [u8]),
+    Write(&'a [u8]),
+}
+
+impl Buffer<'_> {
+    fn blocks(&self) -> usize {
+        match self {
+            Buffer::Read(b) => b.len() / BLOCK_BYTES,
+            Buffer::Write(b) => b.len() / BLOCK_BYTES,
+        }
     }
 
+    /// The command and the interrupt that paces its data.
+    fn command(&self) -> (u32, u32) {
+        let single = self.blocks() == 1;
+        match self {
+            Buffer::Read(_) if single => (CMD17_READ_SINGLE_BLOCK, READRDY),
+            Buffer::Read(_) => (CMD18_READ_MULTIPLE_BLOCK, READRDY),
+            Buffer::Write(_) if single => (CMD24_WRITE_SINGLE_BLOCK, WRITERDY),
+            Buffer::Write(_) => (CMD25_WRITE_MULTIPLE_BLOCK, WRITERDY),
+        }
+    }
+}
+
+impl DataPort for Buffer<'_> {
+    fn interrupts(&mut self) -> u32 {
+        // SAFETY: a read of the mapped controller's interrupt register.
+        unsafe { reg_read(INTERRUPT) }
+    }
+
+    fn acknowledge(&mut self, bits: u32) {
+        // SAFETY: the register clears the bits written and nothing else.
+        unsafe { reg_write(INTERRUPT, bits) }
+    }
+
+    fn move_block(&mut self, index: usize) {
+        let at = index * BLOCK_BYTES..(index + 1) * BLOCK_BYTES;
+        match self {
+            Buffer::Read(b) => b[at].chunks_exact_mut(4).for_each(|word| {
+                // SAFETY: the controller reported a block in its buffer.
+                word.copy_from_slice(&unsafe { reg_read(DATA) }.to_le_bytes());
+            }),
+            Buffer::Write(b) => b[at].chunks_exact(4).for_each(|word| {
+                let word = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+                // SAFETY: the controller asked for a block.
+                unsafe { reg_write(DATA, word) }
+            }),
+        }
+    }
+}
+
+/// What the command argument is for `block`: SDHC cards count blocks, older
+/// ones bytes.
+unsafe fn card_address(block: u64) -> Result<u32, EmmcError> {
+    let scale = match EMMC.card_info.high_capacity {
+        true => 1,
+        false => BLOCK_BYTES as u64,
+    };
+    block
+        .checked_mul(scale)
+        .and_then(|a| u32::try_from(a).ok())
+        .ok_or(EmmcError::InvalidArgument)
+}
+
+/// Run one data command of at most `MAX_TRANSFER_BLOCKS` blocks.
+unsafe fn transfer(block: u64, buffer: &mut Buffer<'_>) -> Result<(), EmmcError> {
+    let addr = card_address(block)?;
     if !wait_idle() {
         return Err(EmmcError::Busy);
     }
-
-    // Set block size and count
-    reg_write(BLKSIZCNT, 512 | (1 << 16));
-
-    // For HC cards, use block address; for SC cards, use byte address
-    let addr = if EMMC.card_info.high_capacity {
-        block as u32
-    } else {
-        (block * 512) as u32
-    };
-
+    let count = buffer.blocks();
+    let (command, ready) = buffer.command();
+    let mut cmdtm = (command << INDEXSHIFT) | cmd_flags(command);
+    if count > 1 {
+        cmdtm |= AUTOCMD12;
+    }
+    reg_write(BLKSIZCNT, BLOCK_BYTES as u32 | ((count as u32) << 16));
     clear_interrupts();
-
-    let flags = cmd_flags(CMD17_READ_SINGLE_BLOCK) | ISDATA | CARD2HOST;
-    let cmdtm = (CMD17_READ_SINGLE_BLOCK << INDEXSHIFT) | flags;
     reg_write(ARG1, addr);
     reg_write(CMDTM, cmdtm);
-
-    // Wait for CMDDONE
-    let mut timeout = 2_000_000u64;
-    loop {
-        let irpts = reg_read(INTERRUPT);
-        if (irpts & CMDDONE) != 0 {
-            reg_write(INTERRUPT, CMDDONE);
-            break;
-        }
-        if (irpts & (CTOERR | CCRCERR | CENDERR | CBADERR)) != 0 {
-            reg_write(INTERRUPT, irpts & (CTOERR | CCRCERR | CENDERR | CBADERR));
-            return Err(EmmcError::BadResponse);
-        }
-        if timeout == 0 {
-            return Err(EmmcError::Timeout);
-        }
-        timeout -= 1;
-        cpu::nop();
+    let result = complete_transfer(buffer, count, ready);
+    if let Err(error) = result {
+        crate::println!("[emmc] ERROR: transfer at block {}: {:?}", block, error);
+        abort_transfer();
     }
+    clear_interrupts();
+    result
+}
 
-    // Read data from FIFO
-    let mut bytes_read = 0usize;
-    timeout = 5_000_000u64;
-    while bytes_read < 512 {
-        let irpts = reg_read(INTERRUPT);
-        if (irpts & READRDY) != 0 {
-            reg_write(INTERRUPT, READRDY);
-            // Read up to 128 words (512 bytes) per interrupt
-            let words = (512 - bytes_read) / 4;
-            for _ in 0..words.min(128) {
-                let word = reg_read(DATA);
-                let start = bytes_read;
-                buf[start] = (word & 0xFF) as u8;
-                if start + 1 < 512 {
-                    buf[start + 1] = ((word >> 8) & 0xFF) as u8;
-                }
-                if start + 2 < 512 {
-                    buf[start + 2] = ((word >> 16) & 0xFF) as u8;
-                }
-                if start + 3 < 512 {
-                    buf[start + 3] = ((word >> 24) & 0xFF) as u8;
-                }
-                bytes_read += 4;
-            }
-        }
-        if (irpts & DATADONE) != 0 {
-            reg_write(INTERRUPT, DATADONE);
-            break;
-        }
-        if (irpts & (DTOERR | DCRCERR | DENDERR)) != 0 {
-            reg_write(INTERRUPT, irpts & (DTOERR | DCRCERR | DENDERR));
-            return Err(EmmcError::DataError);
-        }
-        if timeout == 0 {
-            crate::println!(
-                "[emmc] ERROR: data read timeout, {} of 512 bytes",
-                bytes_read
-            );
-            return Err(EmmcError::Timeout);
-        }
-        timeout -= 1;
-        cpu::nop();
+/// Response, data and busy phases of the command just issued.
+unsafe fn complete_transfer(
+    buffer: &mut Buffer<'_>,
+    count: usize,
+    ready: u32,
+) -> Result<(), EmmcError> {
+    wait_command_done()?;
+    check_r1(reg_read(RESP0))?;
+    data_phase(
+        buffer,
+        count,
+        ready,
+        deadline(DATA_TIMEOUT_US * count as u64),
+    )?;
+    // The auto CMD12 and the card's busy signal follow the data.
+    wait_for(deadline(DATA_TIMEOUT_US), || {
+        check_interrupts(reg_read(INTERRUPT))?;
+        Ok(lines_idle(reg_read(STATUS)))
+    })
+}
+
+/// Reset the command and data circuits and stop the card, so that the next
+/// command starts clean. The transfer's own error is what the caller reports.
+unsafe fn abort_transfer() {
+    reg_write(CONTROL1, reg_read(CONTROL1) | SRSTDATA | SRSTCMD);
+    let reset = wait_for(deadline(COMMAND_TIMEOUT_US), || {
+        Ok((reg_read(CONTROL1) & (SRSTDATA | SRSTCMD) == 0).then_some(()))
+    });
+    let stop = send_command(CMD12_STOP_TRANSMISSION, 0);
+    // Reading the status clears the card's error bits.
+    let status = send_command(CMD13_SEND_STATUS, EMMC.rca << 16);
+    if reset.is_err() || stop.is_err() || status.is_err() {
+        crate::println!("[emmc] WARNING: could not fully stop the failed transfer");
     }
+}
 
-    // Wait for DATADONE
-    timeout = 1_000_000u64;
-    while (reg_read(INTERRUPT) & DATADONE) == 0 {
-        if timeout == 0 {
-            break;
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-    reg_write(INTERRUPT, reg_read(INTERRUPT));
-
-    Ok(())
+/// Read a single 512-byte block from the SD card
+pub unsafe fn read_block(block: u64, buf: &mut [u8; 512]) -> Result<(), EmmcError> {
+    read_blocks(block, buf, 1)
 }
 
 /// Read multiple contiguous blocks from the SD card
@@ -811,246 +847,25 @@ pub unsafe fn read_blocks(start_block: u64, buf: &mut [u8], count: usize) -> Res
     if !EMMC.initialized {
         return Err(EmmcError::CardNotReady);
     }
-    if buf.len() < count * 512 {
-        return Err(EmmcError::InvalidArgument);
+    let bytes = count
+        .checked_mul(BLOCK_BYTES)
+        .and_then(|n| buf.get_mut(..n))
+        .ok_or(EmmcError::InvalidArgument)?;
+    let mut block = start_block;
+    for part in bytes.chunks_mut(MAX_TRANSFER_BLOCKS * BLOCK_BYTES) {
+        transfer(block, &mut Buffer::Read(part))?;
+        block += (part.len() / BLOCK_BYTES) as u64;
     }
-
-    if count == 1 {
-        let mut block_buf = [0u8; 512];
-        read_block(start_block, &mut block_buf)?;
-        buf[..512].copy_from_slice(&block_buf);
-        return Ok(());
-    }
-
-    if !wait_idle() {
-        return Err(EmmcError::Busy);
-    }
-
-    // Set block size and count
-    reg_write(BLKSIZCNT, 512 | ((count as u32) << 16));
-
-    let addr = if EMMC.card_info.high_capacity {
-        start_block as u32
-    } else {
-        (start_block * 512) as u32
-    };
-
-    clear_interrupts();
-
-    let flags = cmd_flags(CMD18_READ_MULTIPLE_BLOCK)
-        | ISDATA
-        | CARD2HOST
-        | MULTIBLOCK
-        | BLKCNTEN
-        | AUTOCMD12;
-    let cmdtm = (CMD18_READ_MULTIPLE_BLOCK << INDEXSHIFT) | flags;
-    reg_write(ARG1, addr);
-    reg_write(CMDTM, cmdtm);
-
-    // Wait for CMDDONE
-    let mut timeout = 2_000_000u64;
-    loop {
-        let irpts = reg_read(INTERRUPT);
-        if (irpts & CMDDONE) != 0 {
-            reg_write(INTERRUPT, CMDDONE);
-            break;
-        }
-        if (irpts & (CTOERR | CCRCERR | CENDERR | CBADERR)) != 0 {
-            reg_write(INTERRUPT, irpts);
-            return Err(EmmcError::BadResponse);
-        }
-        if timeout == 0 {
-            return Err(EmmcError::Timeout);
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-
-    // Read data from FIFO
-    let total_bytes = count * 512;
-    let mut bytes_read = 0usize;
-    timeout = 5_000_000u64 * count as u64;
-    while bytes_read < total_bytes {
-        let irpts = reg_read(INTERRUPT);
-        if (irpts & READRDY) != 0 {
-            reg_write(INTERRUPT, READRDY);
-            let remaining = total_bytes - bytes_read;
-            let words = remaining / 4;
-            for _ in 0..words.min(64) {
-                if bytes_read + 4 > total_bytes {
-                    break;
-                }
-                let word = reg_read(DATA);
-                let start = bytes_read;
-                buf[start] = (word & 0xFF) as u8;
-                if start + 1 < total_bytes {
-                    buf[start + 1] = ((word >> 8) & 0xFF) as u8;
-                }
-                if start + 2 < total_bytes {
-                    buf[start + 2] = ((word >> 16) & 0xFF) as u8;
-                }
-                if start + 3 < total_bytes {
-                    buf[start + 3] = ((word >> 24) & 0xFF) as u8;
-                }
-                bytes_read += 4;
-            }
-        }
-        if (irpts & DATADONE) != 0 {
-            reg_write(INTERRUPT, DATADONE);
-            break;
-        }
-        if (irpts & (DTOERR | DCRCERR | DENDERR)) != 0 {
-            reg_write(INTERRUPT, irpts);
-            return Err(EmmcError::DataError);
-        }
-        if timeout == 0 {
-            crate::println!(
-                "[emmc] ERROR: multi-read timeout, {} of {} bytes",
-                bytes_read,
-                total_bytes
-            );
-            // Send CMD12 to stop transmission
-            let _ = send_command(CMD12_STOP_TRANSMISSION, 0);
-            return Err(EmmcError::Timeout);
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-
-    // Wait for DATADONE
-    timeout = 1_000_000u64;
-    while (reg_read(INTERRUPT) & DATADONE) == 0 {
-        if timeout == 0 {
-            break;
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-    reg_write(INTERRUPT, reg_read(INTERRUPT));
-
     Ok(())
 }
 
 /// Write a single 512-byte block to the SD card
 pub unsafe fn write_block(block: u64, buf: &[u8; 512]) -> Result<(), EmmcError> {
-    if !EMMC.initialized {
-        return Err(EmmcError::CardNotReady);
-    }
-    if EMMC.write_protected {
-        return Err(EmmcError::WriteProtected);
-    }
-
-    if !wait_idle() {
-        return Err(EmmcError::Busy);
-    }
-
-    // Set block size and count
-    reg_write(BLKSIZCNT, 512 | (1 << 16));
-
-    let addr = if EMMC.card_info.high_capacity {
-        block as u32
-    } else {
-        (block * 512) as u32
-    };
-
-    clear_interrupts();
-
-    let flags = cmd_flags(CMD24_WRITE_SINGLE_BLOCK) | ISDATA | HOST2CARD;
-    let cmdtm = (CMD24_WRITE_SINGLE_BLOCK << INDEXSHIFT) | flags;
-    reg_write(ARG1, addr);
-    reg_write(CMDTM, cmdtm);
-
-    // Wait for CMDDONE
-    let mut timeout = 2_000_000u64;
-    loop {
-        let irpts = reg_read(INTERRUPT);
-        if (irpts & CMDDONE) != 0 {
-            reg_write(INTERRUPT, CMDDONE);
-            break;
-        }
-        if (irpts & (CTOERR | CCRCERR | CENDERR | CBADERR)) != 0 {
-            reg_write(INTERRUPT, irpts);
-            return Err(EmmcError::BadResponse);
-        }
-        if timeout == 0 {
-            return Err(EmmcError::Timeout);
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-
-    // Write data to FIFO
-    let mut bytes_written = 0usize;
-    timeout = 5_000_000u64;
-    while bytes_written < 512 {
-        let irpts = reg_read(INTERRUPT);
-        if (irpts & WRITERDY) != 0 {
-            reg_write(INTERRUPT, WRITERDY);
-            // Write up to 128 words per interrupt
-            for _ in 0..128 {
-                if bytes_written >= 512 {
-                    break;
-                }
-                let mut word = 0u32;
-                word |= buf[bytes_written] as u32;
-                if bytes_written + 1 < 512 {
-                    word |= (buf[bytes_written + 1] as u32) << 8;
-                }
-                if bytes_written + 2 < 512 {
-                    word |= (buf[bytes_written + 2] as u32) << 16;
-                }
-                if bytes_written + 3 < 512 {
-                    word |= (buf[bytes_written + 3] as u32) << 24;
-                }
-                reg_write(DATA, word);
-                bytes_written += 4;
-            }
-        }
-        if (irpts & DATADONE) != 0 {
-            reg_write(INTERRUPT, DATADONE);
-            break;
-        }
-        if (irpts & (DTOERR | DCRCERR | DENDERR)) != 0 {
-            reg_write(INTERRUPT, irpts);
-            return Err(EmmcError::DataError);
-        }
-        if timeout == 0 {
-            return Err(EmmcError::Timeout);
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-
-    // Wait for DATADONE (write completion)
-    timeout = 5_000_000u64; // Longer timeout for write completion
-    while (reg_read(INTERRUPT) & DATADONE) == 0 {
-        if timeout == 0 {
-            break;
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-    reg_write(INTERRUPT, reg_read(INTERRUPT));
-
-    // Wait for card to finish writing (check DATINHIBIT / WRITE transcription)
-    timeout = 5_000_000u64;
-    loop {
-        let status = reg_read(STATUS);
-        if (status & (WRITETRANS | DATINHIBIT)) == 0 {
-            break;
-        }
-        if timeout == 0 {
-            crate::println!("[emmc] WARNING: write completion wait timeout");
-            break;
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-
-    Ok(())
+    write_blocks(block, buf, 1)
 }
 
-/// Write multiple contiguous blocks to the SD card
+/// Write multiple contiguous blocks to the SD card. Returns only after the
+/// card has programmed them, so every write reports its own failure.
 pub unsafe fn write_blocks(start_block: u64, buf: &[u8], count: usize) -> Result<(), EmmcError> {
     if !EMMC.initialized {
         return Err(EmmcError::CardNotReady);
@@ -1058,130 +873,32 @@ pub unsafe fn write_blocks(start_block: u64, buf: &[u8], count: usize) -> Result
     if EMMC.write_protected {
         return Err(EmmcError::WriteProtected);
     }
-    if buf.len() < count * 512 {
-        return Err(EmmcError::InvalidArgument);
+    let bytes = count
+        .checked_mul(BLOCK_BYTES)
+        .and_then(|n| buf.get(..n))
+        .ok_or(EmmcError::InvalidArgument)?;
+    let mut block = start_block;
+    for part in bytes.chunks(MAX_TRANSFER_BLOCKS * BLOCK_BYTES) {
+        transfer(block, &mut Buffer::Write(part))?;
+        wait_card_ready()?;
+        block += (part.len() / BLOCK_BYTES) as u64;
     }
-
-    if count == 1 {
-        let mut block_buf = [0u8; 512];
-        block_buf.copy_from_slice(&buf[..512]);
-        return write_block(start_block, &block_buf);
-    }
-
-    if !wait_idle() {
-        return Err(EmmcError::Busy);
-    }
-
-    // Set block size and count
-    reg_write(BLKSIZCNT, 512 | ((count as u32) << 16));
-
-    let addr = if EMMC.card_info.high_capacity {
-        start_block as u32
-    } else {
-        (start_block * 512) as u32
-    };
-
-    clear_interrupts();
-
-    let flags = cmd_flags(CMD25_WRITE_MULTIPLE_BLOCK)
-        | ISDATA
-        | HOST2CARD
-        | MULTIBLOCK
-        | BLKCNTEN
-        | AUTOCMD12;
-    let cmdtm = (CMD25_WRITE_MULTIPLE_BLOCK << INDEXSHIFT) | flags;
-    reg_write(ARG1, addr);
-    reg_write(CMDTM, cmdtm);
-
-    // Wait for CMDDONE
-    let mut timeout = 2_000_000u64;
-    loop {
-        let irpts = reg_read(INTERRUPT);
-        if (irpts & CMDDONE) != 0 {
-            reg_write(INTERRUPT, CMDDONE);
-            break;
-        }
-        if (irpts & (CTOERR | CCRCERR | CENDERR | CBADERR)) != 0 {
-            reg_write(INTERRUPT, irpts);
-            return Err(EmmcError::BadResponse);
-        }
-        if timeout == 0 {
-            return Err(EmmcError::Timeout);
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-
-    // Write data to FIFO
-    let total_bytes = count * 512;
-    let mut bytes_written = 0usize;
-    timeout = 5_000_000u64 * count as u64;
-    while bytes_written < total_bytes {
-        let irpts = reg_read(INTERRUPT);
-        if (irpts & WRITERDY) != 0 {
-            reg_write(INTERRUPT, WRITERDY);
-            for _ in 0..64 {
-                if bytes_written + 4 > total_bytes {
-                    break;
-                }
-                let mut word = 0u32;
-                word |= buf[bytes_written] as u32;
-                if bytes_written + 1 < total_bytes {
-                    word |= (buf[bytes_written + 1] as u32) << 8;
-                }
-                if bytes_written + 2 < total_bytes {
-                    word |= (buf[bytes_written + 2] as u32) << 16;
-                }
-                if bytes_written + 3 < total_bytes {
-                    word |= (buf[bytes_written + 3] as u32) << 24;
-                }
-                reg_write(DATA, word);
-                bytes_written += 4;
-            }
-        }
-        if (irpts & DATADONE) != 0 {
-            reg_write(INTERRUPT, DATADONE);
-            break;
-        }
-        if (irpts & (DTOERR | DCRCERR | DENDERR)) != 0 {
-            reg_write(INTERRUPT, irpts);
-            let _ = send_command(CMD12_STOP_TRANSMISSION, 0);
-            return Err(EmmcError::DataError);
-        }
-        if timeout == 0 {
-            let _ = send_command(CMD12_STOP_TRANSMISSION, 0);
-            return Err(EmmcError::Timeout);
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-
-    // Wait for DATADONE
-    timeout = 5_000_000u64;
-    while (reg_read(INTERRUPT) & DATADONE) == 0 {
-        if timeout == 0 {
-            break;
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-    reg_write(INTERRUPT, reg_read(INTERRUPT));
-
-    // Wait for write completion
-    timeout = 5_000_000u64;
-    loop {
-        let status = reg_read(STATUS);
-        if (status & (WRITETRANS | DATINHIBIT)) == 0 {
-            break;
-        }
-        if timeout == 0 {
-            break;
-        }
-        timeout -= 1;
-        cpu::nop();
-    }
-
     Ok(())
+}
+
+/// Wait until the card has programmed everything it accepted, and report any
+/// error it recorded while doing so.
+unsafe fn wait_card_ready() -> Result<(), EmmcError> {
+    if !EMMC.initialized {
+        return Err(EmmcError::CardNotReady);
+    }
+    wait_for(deadline(CARD_READY_TIMEOUT_US), || {
+        let state = card_ready(send_command(CMD13_SEND_STATUS, EMMC.rca << 16)?[0])?;
+        if state.is_none() {
+            delay_ms(1);
+        }
+        Ok(state)
+    })
 }
 
 // ─── GPIO/Pinmux Configuration ──────────────────────────────────────
@@ -1243,7 +960,8 @@ impl BlockDevice for EmmcBlockDevice {
     }
 
     fn write_block(&self, block: u64, buf: &[u8; 512]) -> Result<(), BlockError> {
-        unsafe { write_block(block, buf).map_err(|e| e.into()) }
+        // SAFETY: single-threaded access to the controller.
+        unsafe { write_block(block, buf).map_err(write_failure) }
     }
 
     fn block_size(&self) -> usize {
@@ -1272,7 +990,8 @@ impl BlockDevice for EmmcBlockDevice {
     }
 
     fn write_blocks(&self, start_block: u64, buf: &[u8], count: usize) -> Result<(), BlockError> {
-        unsafe { write_blocks(start_block, buf, count).map_err(|e| e.into()) }
+        // SAFETY: single-threaded access to the controller.
+        unsafe { write_blocks(start_block, buf, count).map_err(write_failure) }
     }
 
     fn device_type(&self) -> &str {
@@ -1284,8 +1003,11 @@ impl BlockDevice for EmmcBlockDevice {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        // eMMC has no write-back cache in our driver; no-op
-        Ok(())
+        // The card's optional write cache is never enabled by this driver, so
+        // written data is durable once the card has finished programming.
+        // SAFETY: same single-threaded access to the controller as the block
+        // transfers above.
+        unsafe { wait_card_ready().map_err(write_failure) }
     }
 }
 
