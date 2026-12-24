@@ -1,0 +1,227 @@
+//! The page cache: one LRU over the pages of all disk-backed inodes with a
+//! byte limit, the list of dirty inodes, and write-back.
+//!
+//! Pages themselves live in their inode's mapping. The cache lock is a leaf:
+//! it is never held while another lock is taken.
+
+use crate::sync::spinlock::Spinlock;
+use crate::vfs::inode::Inode;
+use crate::vfs::page::{FrameSource, Page, PageCounts, PAGE_SIZE};
+use crate::vfs::types::{Clock, Errno, Result};
+use alloc::boxed::Box;
+use alloc::collections::BTreeMap;
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
+
+/// Default limit: this fraction of the memory free at start-up.
+const FREE_MEMORY_DIVISOR: u64 = 4;
+/// Writers start writing back above this share of the limit, in percent.
+const DIRTY_PERCENT: u64 = 20;
+/// Write-back by share stops once dirty pages are below this, in percent.
+const BACKGROUND_PERCENT: u64 = 10;
+/// Dirty pages older than this are written back by [`PageCache::writeback_expired`].
+pub const DIRTY_EXPIRE_NS: u64 = 30_000_000_000;
+/// Pages given up at once when the frame source runs dry.
+const RECLAIM_BATCH: u64 = 32;
+
+struct CacheState {
+    /// Oldest first: stamp to (inode, page index).
+    lru: BTreeMap<u64, (Weak<Inode>, u64)>,
+    next_stamp: u64,
+    /// Inodes with dirty pages. The reference keeps them, and their data,
+    /// alive until written back.
+    dirty: BTreeMap<(u64, u64), (u64, Arc<Inode>)>,
+}
+
+/// The page cache shared by the disk-backed file systems.
+pub struct PageCache {
+    frames: Box<dyn FrameSource>,
+    clock: Arc<dyn Clock>,
+    limit_pages: u64,
+    pub(crate) counts: Arc<PageCounts>,
+    state: Spinlock<CacheState>,
+}
+
+impl PageCache {
+    /// A cache limited to a quarter of the free memory.
+    pub fn new(frames: Box<dyn FrameSource>, clock: Arc<dyn Clock>) -> Arc<Self> {
+        let limit = frames.free_bytes() / FREE_MEMORY_DIVISOR;
+        Self::with_limit(frames, clock, limit)
+    }
+
+    /// A cache holding at most `limit_bytes` of clean and dirty pages.
+    pub fn with_limit(
+        frames: Box<dyn FrameSource>,
+        clock: Arc<dyn Clock>,
+        limit_bytes: u64,
+    ) -> Arc<Self> {
+        Arc::new(PageCache {
+            frames,
+            clock,
+            limit_pages: (limit_bytes / PAGE_SIZE as u64).max(1),
+            counts: Arc::new(PageCounts::default()),
+            state: Spinlock::new(CacheState {
+                lru: BTreeMap::new(),
+                next_stamp: 1,
+                dirty: BTreeMap::new(),
+            }),
+        })
+    }
+
+    pub fn now(&self) -> u64 {
+        self.clock.now_ns()
+    }
+
+    /// Pages of disk-backed inodes currently held.
+    pub fn resident_pages(&self) -> u64 {
+        self.counts.resident.load(Ordering::Relaxed)
+    }
+
+    pub fn dirty_pages(&self) -> u64 {
+        self.counts.dirty.load(Ordering::Relaxed)
+    }
+
+    /// Entries in the LRU list; equals the resident pages that are cached.
+    pub fn listed_pages(&self) -> usize {
+        self.state.lock().lru.len()
+    }
+
+    /// A zeroed page counted against `counts`, evicting clean pages if the
+    /// frame source is empty.
+    pub(crate) fn alloc_page(&self, counts: Arc<PageCounts>) -> Result<Page> {
+        let frame = match self.frames.alloc() {
+            Some(frame) => frame,
+            None => {
+                self.evict_until(self.resident_pages().saturating_sub(RECLAIM_BATCH));
+                self.frames.alloc().ok_or(Errno::ENOMEM)?
+            }
+        };
+        counts.resident.fetch_add(1, Ordering::Relaxed);
+        Ok(Page::new(frame, counts))
+    }
+
+    /// Mark `page` of `inode` most recently used.
+    pub(crate) fn touch(&self, inode: &Inode, index: u64, page: &Page) {
+        let mut state = self.state.lock();
+        let stamp = state.next_stamp;
+        state.next_stamp += 1;
+        let old = page.stamp.swap(stamp, Ordering::Relaxed);
+        state.lru.remove(&old);
+        state.lru.insert(stamp, (inode.me.clone(), index));
+    }
+
+    /// Take pages that left their mapping off the LRU list.
+    pub(crate) fn forget<'a>(&self, pages: impl Iterator<Item = &'a Arc<Page>>) {
+        let mut state = self.state.lock();
+        for page in pages {
+            state.lru.remove(&page.stamp.swap(0, Ordering::Relaxed));
+        }
+    }
+
+    /// Note that `inode` has dirty pages. The caller holds its I/O lock.
+    pub(crate) fn add_dirty(&self, inode: &Inode) {
+        let Some(strong) = inode.me.upgrade() else {
+            return;
+        };
+        let now = self.now();
+        let mut state = self.state.lock();
+        state
+            .dirty
+            .entry((inode.dev(), inode.ino()))
+            .or_insert((now, strong));
+    }
+
+    /// Note that `inode` has no dirty pages left.
+    pub(crate) fn remove_dirty(&self, inode: &Inode) {
+        let entry = self.state.lock().dirty.remove(&(inode.dev(), inode.ino()));
+        // Dropped here, with the lock released: it may be the last reference.
+        drop(entry);
+    }
+
+    /// Dirty inodes, the longest dirty first; `dev` limits them to one volume.
+    fn dirty_inodes(&self, dev: Option<u64>) -> Vec<Arc<Inode>> {
+        let mut found: Vec<(u64, Arc<Inode>)> = self
+            .state
+            .lock()
+            .dirty
+            .iter()
+            .filter(|((d, _), _)| dev.is_none_or(|wanted| wanted == *d))
+            .map(|(_, (since, inode))| (*since, inode.clone()))
+            .collect();
+        found.sort_by_key(|(since, _)| *since);
+        found.into_iter().map(|(_, inode)| inode).collect()
+    }
+
+    /// Evict clean, unpinned pages, oldest first, until at most `target`
+    /// pages are resident or every listed page has been looked at.
+    pub(crate) fn evict_until(&self, target: u64) {
+        let mut budget = self.listed_pages();
+        while budget > 0 && self.resident_pages() > target {
+            budget -= 1;
+            let Some((stamp, (weak, index))) = self.state.lock().lru.pop_first() else {
+                return;
+            };
+            if let Some(inode) = weak.upgrade() {
+                if !inode.drop_clean_page(index, stamp) {
+                    self.keep_page(&inode, index, stamp);
+                }
+            }
+        }
+    }
+
+    /// Put a page that could not be evicted back at the young end.
+    fn keep_page(&self, inode: &Inode, index: u64, stamp: u64) {
+        let page = inode.mapping.pages.lock().get(&index).cloned();
+        if let Some(page) = page.filter(|p| p.stamp.load(Ordering::Relaxed) == stamp) {
+            self.touch(inode, index, &page);
+        }
+    }
+
+    /// Keep the cache within its limits. Call with no inode I/O lock held:
+    /// it writes other inodes back.
+    pub fn balance(&self) {
+        let share = |percent: u64| self.limit_pages * percent / 100;
+        if self.dirty_pages() > share(DIRTY_PERCENT) {
+            self.write_down_to(share(BACKGROUND_PERCENT));
+        }
+        self.evict_until(self.limit_pages);
+        if self.resident_pages() > self.limit_pages {
+            self.write_down_to(0);
+            self.evict_until(self.limit_pages);
+        }
+    }
+
+    /// Write inodes back until at most `target` pages are dirty. Failures are
+    /// recorded on the inode and reported by its `fsync`.
+    fn write_down_to(&self, target: u64) {
+        for inode in self.dirty_inodes(None) {
+            if self.dirty_pages() <= target {
+                return;
+            }
+            inode.writeback(u64::MAX);
+        }
+    }
+
+    /// Write back the pages that have been dirty for [`DIRTY_EXPIRE_NS`].
+    pub fn writeback_expired(&self) {
+        let Some(cutoff) = self.now().checked_sub(DIRTY_EXPIRE_NS) else {
+            return;
+        };
+        for inode in self.dirty_inodes(None) {
+            inode.writeback(cutoff);
+        }
+    }
+
+    /// Write back every dirty page of volume `dev`.
+    ///
+    /// # Errors
+    /// The first write-back that failed; the pages stay dirty.
+    pub fn sync_dev(&self, dev: u64) -> Result<()> {
+        let mut first = Ok(());
+        for inode in self.dirty_inodes(Some(dev)) {
+            first = first.and(inode.fsync());
+        }
+        first
+    }
+}
