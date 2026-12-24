@@ -7,6 +7,7 @@
 //! - Crash log to syslog
 
 use crate::arch::cpu;
+use crate::memory::devmap::{mmio, PANIC_TIMER_PHYS, PANIC_WATCHDOG_PHYS};
 use crate::println;
 use core::arch::asm;
 
@@ -100,7 +101,7 @@ pub fn dump_state() {
 fn delay_ms(ms: u32) {
     // Use the system timer — approximately 1MHz on Pi 5
     unsafe {
-        let timer_base: u64 = 0x10_3000_0000;
+        let timer_base: u64 = mmio(PANIC_TIMER_PHYS);
         let start = core::ptr::read_volatile((timer_base + 0x08) as *const u64);
         let target = start + (ms as u64) * 1000;
         loop {
@@ -140,7 +141,7 @@ pub fn reboot() -> ! {
     unsafe {
         // BCM2712 watchdog reset:
         // Write to the PMIC watchdog to trigger immediate reset
-        let pmic_base: u64 = 0x10_0000_0000;
+        let pmic_base: u64 = mmio(PANIC_WATCHDOG_PHYS);
 
         // Use PSCI system reset if available (preferred on Pi 5)
         // PSCI SYSTEM_RESET = 0x84000009

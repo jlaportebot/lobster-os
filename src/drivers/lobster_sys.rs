@@ -6,7 +6,8 @@
 //! was configured with. Register layout: `hw/misc/lobster_sys.c` in the
 //! QEMU fork.
 
-const SYS_BASE: u64 = 0x7D50_0000;
+use crate::memory::devmap::{mmio, LOBSTER_SYS_PHYS};
+const SYS_BASE: u64 = mmio(LOBSTER_SYS_PHYS);
 
 const REG_MAGIC: u64 = 0x00;
 const REG_VERSION: u64 = 0x04;

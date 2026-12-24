@@ -8,11 +8,11 @@
 //! and reads the response (HTTP body or compiled ELF binary).
 
 use crate::drivers::uart::Uart10;
+use crate::memory::devmap::{mmio, LOBSTER_NET_PHYS};
 use crate::net::fetch::{classify, Completion, DeviceState, FetchError};
 use alloc::vec;
 
-/// MMIO base address for the lobster-net device
-const LOBSTER_NET_BASE: u64 = 0x7D00_9000;
+const LOBSTER_NET_BASE: u64 = mmio(LOBSTER_NET_PHYS);
 
 /// Register offsets
 const LOBSTER_NET_MAGIC: u64 = 0x00; // 0x4C4E4554 ("LNET")

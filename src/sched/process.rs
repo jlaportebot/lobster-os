@@ -16,6 +16,7 @@ use crate::memory::process_vmem::{
 use crate::memory::{PhysAddr, PAGE_SIZE};
 use crate::println;
 use crate::sched::elf;
+use crate::sched::uaccess::mapping_range;
 use crate::sched::{self, find_task_index, get_next_pid, Task, TaskState, TrapFrame, TASK_TABLE};
 
 /// Error codes for process operations
@@ -118,7 +119,7 @@ pub fn fork() -> i64 {
     };
 
     // Allocate kernel stack for child
-    if let Some((kern_sp, kern_base)) = alloc_kernel_stack() {
+    if let Some((kern_sp, kern_base)) = crate::sched::alloc_kernel_stack() {
         child_task.kernel_sp = kern_sp;
         child_task.kernel_stack_base = kern_base;
     } else {
@@ -486,17 +487,12 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
         return -1;
     }
 
-    // Calculate page-aligned length
-    let len_pages = (len + PAGE_SIZE as usize - 1) / PAGE_SIZE as usize;
-    let len_aligned = (len_pages as u64) * PAGE_SIZE;
-
-    // Determine address
-    let map_addr = if addr == 0 {
-        // Use heap area
-        USER_HEAP_START
-    } else {
-        addr & !(PAGE_SIZE - 1)
+    // Address 0 asks the kernel to choose: the heap area.
+    let hint = if addr == 0 { USER_HEAP_START } else { addr };
+    let Some((map_addr, len_pages)) = mapping_range(hint, len) else {
+        return -1;
     };
+    let len_aligned = (len_pages as u64) * PAGE_SIZE;
 
     // Allocate frames and map them
     let prot_flags = if prot & 1 != 0 && prot & 2 != 0 {
@@ -555,14 +551,18 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
 
 /// Unmap memory
 pub fn munmap(addr: u64, len: usize) -> i64 {
+    if len == 0 {
+        return EINVAL;
+    }
     let pid = sched::current_pid();
     let task_idx = match find_task_index(pid) {
         Some(idx) => idx,
         None => return -1,
     };
 
-    let page_addr = addr & !(PAGE_SIZE - 1);
-    let len_pages = (len + PAGE_SIZE as usize - 1) / PAGE_SIZE as usize;
+    let Some((page_addr, len_pages)) = mapping_range(addr, len) else {
+        return -1;
+    };
 
     unsafe {
         let task = TASK_TABLE[task_idx].as_mut().unwrap();
@@ -672,30 +672,12 @@ pub fn mmap_shm(ttbr0: u64, base_phys: u64, size_pages: usize, writable: bool) -
     Some(map_addr)
 }
 
-/// Allocate a kernel stack
-fn alloc_kernel_stack() -> Option<(u64, u64)> {
-    use crate::memory::frame_alloc;
-    use crate::memory::{phys_to_virt, PAGE_SIZE};
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    const KERN_STACK_PAGES: usize = 8;
-    const KERN_STACK_SIZE: usize = KERN_STACK_PAGES * PAGE_SIZE as usize;
-
-    let base_phys = frame_alloc::allocate_contiguous(KERN_STACK_PAGES)?;
-    let base_virt = phys_to_virt(PhysAddr::new(base_phys.0)).0;
-
-    // Map all pages
-    for i in 0..KERN_STACK_PAGES {
-        let offset = (i as u64) * PAGE_SIZE;
-        unsafe {
-            crate::memory::vmem::map_kernel_page(
-                base_virt + offset,
-                base_phys.0 + offset,
-                crate::memory::vmem::PTE_KERNEL_DATA,
-            );
-        }
+    #[test]
+    fn unmapping_nothing_is_an_invalid_argument() {
+        assert_eq!(munmap(0x40_0000, 0), EINVAL);
     }
-
-    // Stack pointer is at the top (grows downward)
-    let sp = base_virt + KERN_STACK_SIZE as u64;
-    Some((sp, base_virt))
 }

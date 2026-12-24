@@ -15,15 +15,11 @@
 //!
 //! No_std compatible — uses only core.
 
+use crate::drivers::mailbox::bus_address;
+use crate::memory::devmap::{mmio, MAILBOX_PHYS};
 use crate::println;
 
-// ─── Mailbox Interface ──────────────────────────────────────────
-#[cfg(not(any(feature = "qemu", feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0x10_7C00_B880;
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0xFE_00_B880; // BCM2711 (QEMU raspi4b)
-#[cfg(feature = "qemu_raspi5b")]
-const MAILBOX_BASE: u64 = 0x7C00_B880; // BCM2711-style at peri_base (0x7C000000) + 0xB880 (QEMU raspi5b)
+const MAILBOX_BASE: u64 = mmio(MAILBOX_PHYS);
 
 const MAILBOX_READ: u64 = MAILBOX_BASE;
 const MAILBOX_STATUS: u64 = MAILBOX_BASE + 0x18;
@@ -322,11 +318,14 @@ unsafe fn write_reg(addr: u64, val: u32) {
 /// Send a property message via the mailbox and wait for response
 /// Returns true on success
 unsafe fn send_property_message(_size: usize) -> bool {
-    let buf_ptr = &PROPERTY_BUFFER as *const _ as u32;
+    let buf_virt = &PROPERTY_BUFFER as *const _ as usize;
+    let Some(buf_ptr) = bus_address(buf_virt as u64) else {
+        return false;
+    };
     let buf_len = core::mem::size_of_val(&PROPERTY_BUFFER);
 
     // The firmware reads the request from RAM, so flush the CPU's copy first.
-    crate::memory::cache::clean_dcache_range(buf_ptr as usize, buf_len);
+    crate::memory::cache::clean_dcache_range(buf_virt, buf_len);
 
     // Wait for mailbox to not be full
     while read_reg(MAILBOX_STATUS) & MAILBOX_STATUS_FULL != 0 {
@@ -349,7 +348,7 @@ unsafe fn send_property_message(_size: usize) -> bool {
             // Check if it's our response (same address)
             if data == buf_ptr {
                 // The firmware wrote the reply to RAM; drop stale cached lines.
-                crate::memory::cache::invalidate_dcache_range(buf_ptr as usize, buf_len);
+                crate::memory::cache::invalidate_dcache_range(buf_virt, buf_len);
                 // Check response code: bit 31 = success
                 return PROPERTY_BUFFER[1] & 0x80000000 != 0;
             }

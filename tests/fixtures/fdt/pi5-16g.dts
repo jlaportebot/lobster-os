@@ -1,0 +1,42 @@
+/dts-v1/;
+
+/* The memory description of the Raspberry Pi 5 (16 GB) this kernel is built
+ * on, as its firmware fills it in (/proc/device-tree). Nothing else of the
+ * board's tree is here. */
+/ {
+	#address-cells = <0x02>;
+	#size-cells = <0x02>;
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00 0x00000000 0x00 0x3fc00000>,
+		      <0x00 0x40000000 0x00 0xc0000000>,
+		      <0x01 0x00000000 0x03 0x00000000>;
+	};
+
+	reserved-memory {
+		ranges;
+		#address-cells = <0x02>;
+		#size-cells = <0x02>;
+
+		atf@0 {
+			reg = <0x00 0x00 0x00 0x80000>;
+			no-map;
+		};
+
+		linux,cma {
+			size = <0x4000000>;
+			reusable;
+		};
+
+		nvram@0 {
+			reg = <0x00 0x3fd23740 0x00 0x3e>;
+			no-map;
+		};
+
+		nvram@1 {
+			reg = <0x00 0x00 0x00 0x00>;
+			no-map;
+		};
+	};
+};

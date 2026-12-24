@@ -13,23 +13,13 @@
 
 use crate::arch::cpu::delay_us;
 use crate::memory::cache;
+use crate::memory::devmap::{mmio, XHCI_PHYS};
 use crate::memory::frame_alloc::allocate_contiguous;
 use crate::memory::{phys_to_virt, PhysAddr, VirtAddr, PAGE_SIZE};
 use crate::println;
 use core::ptr::{read_volatile, write_volatile};
 
 // ─── BCM2712 xHCI Memory Map ──────────────────────────────────────────
-
-/// xHCI controller base physical address
-/// Real Pi 5: 0x0001_00C5_0000 (48-bit SCB bus)
-/// QEMU raspi5b: 0x7C20_0000 (peri base 0x7C000000 + XHCI offset 0x200000)
-#[cfg(not(feature = "qemu_raspi5b"))]
-const XHCI_BASE_PHYS: u64 = 0x0001_00C5_0000;
-#[cfg(feature = "qemu_raspi5b")]
-const XHCI_BASE_PHYS: u64 = 0x7C20_0000;
-
-/// USB PHY base
-const USB_PHY_BASE_PHYS: u64 = 0x0001_00C5_1000;
 
 /// xHCI IRQ — GIC SPI 48
 pub const XHCI_IRQ: u32 = 48;
@@ -460,8 +450,7 @@ fn ring_doorbell(base: VirtAddr, slot_id: u8, target: u32) {
 /// Initialize the xHCI controller
 pub fn init() -> Result<(), &'static str> {
     // Map xHCI base address
-    // For now, assume identity mapping or use phys_to_virt
-    let base = phys_to_virt(PhysAddr(XHCI_BASE_PHYS));
+    let base = VirtAddr(mmio(XHCI_PHYS));
     unsafe {
         XHCI_BASE = base;
     }

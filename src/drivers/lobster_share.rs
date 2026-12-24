@@ -10,7 +10,8 @@
 //!
 //! Paths are jailed to the share root by the device (no `..`, no leading /).
 
-const SHARE_BASE: u64 = 0x7D30_0000;
+use crate::memory::devmap::{mmio, LOBSTER_SHARE_PHYS};
+const SHARE_BASE: u64 = mmio(LOBSTER_SHARE_PHYS);
 
 const REG_MAGIC: u64 = 0x00; // "LSHR"
 const REG_OP: u64 = 0x08;

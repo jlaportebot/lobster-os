@@ -10,12 +10,9 @@
 //! microSD card, minus the SDHCI emulation overhead.
 
 use crate::fs::block_dev::{BlockDevice, BlockError};
+use crate::memory::devmap::{mmio, LOBSTER_DISK_PHYS};
 
-/// MMIO base of the lobster-disk device (QEMU raspi5b)
-#[cfg(feature = "qemu_raspi5b")]
-const LBST_DISK_BASE: u64 = 0x7D20_0000;
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-const LBST_DISK_BASE: u64 = 0x7D20_0000;
+const LBST_DISK_BASE: u64 = mmio(LOBSTER_DISK_PHYS);
 
 /// Register offsets
 const REG_MAGIC: u64 = 0x00; // read: 0x4C44524B ("LDRK")

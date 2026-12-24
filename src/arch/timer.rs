@@ -4,16 +4,10 @@
 //! as it's more reliable than the ARM generic timer whose frequency may not
 //! be set correctly by all firmware versions.
 
+use crate::memory::devmap::{mmio, SYSTEM_TIMER_PHYS};
 use core::sync::atomic::{AtomicU64, Ordering};
 
-/// System timer base (BCM2835-style, 1 MHz)
-/// System timer base address
-#[cfg(not(feature = "qemu_raspi5b"))]
-const SYSTEM_TIMER_BASE: u64 = 0x10_7C00_3000; // BCM2712
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-const SYSTEM_TIMER_BASE: u64 = 0xFE00_3000; // BCM2711 (QEMU raspi4b)
-#[cfg(feature = "qemu_raspi5b")]
-const SYSTEM_TIMER_BASE: u64 = 0x7C00_3000; // BCM2711-style (QEMU raspi5b)
+const SYSTEM_TIMER_BASE: u64 = mmio(SYSTEM_TIMER_PHYS);
 const TIMER_CS: u64 = SYSTEM_TIMER_BASE;
 const TIMER_CLO: u64 = SYSTEM_TIMER_BASE + 0x04;
 const TIMER_CHI: u64 = SYSTEM_TIMER_BASE + 0x08;

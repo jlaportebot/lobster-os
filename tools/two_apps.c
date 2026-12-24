@@ -17,7 +17,7 @@
 #define LINE_BUF_SIZE 96
 #define SECRET_LEN 16
 #define A_SLEEP_MS 6000
-#define FRAME_PROBE_ADDRESS 0x01000000UL /* identity-mapped RAM, EL1 only */
+#define FRAME_PROBE_ADDRESS 0x01000000UL /* low RAM address this process never mapped */
 
 static char secret[SECRET_LEN];
 

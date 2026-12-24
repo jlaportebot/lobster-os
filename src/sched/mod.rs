@@ -460,35 +460,43 @@ pub fn is_enabled() -> bool {
     unsafe { SCHEDULER_ENABLED }
 }
 
-/// Allocate a kernel stack (multiple pages)
-fn alloc_kernel_stack() -> Option<(u64, u64)> {
-    let base_phys = frame_alloc::allocate_contiguous(KERN_STACK_PAGES)?;
-    let base_virt = phys_to_virt(PhysAddr::new(base_phys.0)).0;
-    // Map all pages
-    for i in 0..KERN_STACK_PAGES {
-        let offset = (i as u64) * PAGE_SIZE;
-        unsafe {
-            crate::memory::vmem::map_kernel_page(
-                base_virt + offset,
-                base_phys.0 + offset,
-                crate::memory::vmem::PTE_KERNEL_DATA,
-            );
-        }
+/// Allocate a kernel stack with an unmapped guard page below it.
+/// Returns the initial stack pointer and the lowest usable address.
+pub(crate) fn alloc_kernel_stack() -> Option<(u64, u64)> {
+    let guard_phys = frame_alloc::allocate_contiguous(KERN_STACK_PAGES + 1)?;
+    let guard_virt = phys_to_virt(guard_phys).0;
+    // SAFETY: the frames were just allocated, so nothing uses this page.
+    unsafe { crate::memory::vmem::unmap_kernel_page(guard_virt) };
+    let base = guard_virt + PAGE_SIZE;
+    Some((base + KERN_STACK_SIZE as u64, base))
+}
+
+/// Give a kernel stack and its guard page back to the frame allocator.
+fn free_kernel_stack(base: u64) {
+    let guard_virt = base - PAGE_SIZE;
+    let Some(guard_phys) = crate::memory::virt_to_phys(VirtAddr::new(guard_virt)) else {
+        return;
+    };
+    // SAFETY: restores the linear mapping the guard page had before.
+    unsafe {
+        crate::memory::vmem::map_kernel_page(
+            guard_virt,
+            guard_phys.0,
+            crate::memory::vmem::PTE_KERNEL_DATA,
+        );
     }
-    // Stack pointer is at the top (grows downward)
-    let sp = base_virt + KERN_STACK_SIZE as u64;
-    Some((sp, base_virt))
+    for page in 0..=KERN_STACK_PAGES as u64 {
+        frame_alloc::deallocate_frame(PhysAddr::new(guard_phys.0 + page * PAGE_SIZE));
+    }
 }
 
 /// Allocate a user stack.
 ///
-/// The ELF loader already maps a 1 MB user stack at 0x7ef00000..0x7f000000
-/// in the user's page table. We just need to return the top of that range
+/// The ELF loader already maps the user stack below `USER_STACK_TOP`. We just need to return the top of that range
 /// as the initial stack pointer.
 fn alloc_user_stack() -> Option<(u64, u64)> {
-    const USER_STACK_TOP: u64 = 0x7f000000; // exclusive top
-    const USER_STACK_BASE: u64 = 0x7ef00000; // inclusive base
-    Some((USER_STACK_TOP, USER_STACK_BASE))
+    use crate::memory::{USER_STACK_SIZE, USER_STACK_TOP};
+    Some((USER_STACK_TOP, USER_STACK_TOP - USER_STACK_SIZE))
 }
 
 /// Initialize the scheduler
@@ -1345,12 +1353,21 @@ pub unsafe fn run_and_wait(pid: u64) -> i64 {
     code
 }
 
+/// Registers the trampoline saves: x19-x30, then SP.
+const CALLEE_SAVE_WORDS: usize = 13;
+
+/// Written by the trampoline on entry and read back on cooperative exit. A
+/// static of its own because kernel text is not writable.
+#[cfg(target_arch = "aarch64")]
+static mut KERNEL_CALLEE_SAVE: [u64; CALLEE_SAVE_WORDS] = [0; CALLEE_SAVE_WORDS];
+
 #[cfg(target_arch = "aarch64")]
 #[unsafe(naked)]
 unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
     core::arch::naked_asm!(
         // Stash callee-saved regs + lr into statics.
-        "ldr x18, =KERNEL_CALLEE_SAVE",
+        "adrp x18, {save}",
+        "add x18, x18, :lo12:{save}",
         "stp x19, x20, [x18, #0]",
         "stp x21, x22, [x18, #16]",
         "stp x23, x24, [x18, #32]",
@@ -1361,7 +1378,8 @@ unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
         "str x1, [x18, #96]", // save SP
         "bl run_and_wait_body",
         // Normal return path (body found no task etc.): restore and return.
-        "ldr x18, =KERNEL_CALLEE_SAVE",
+        "adrp x18, {save}",
+        "add x18, x18, :lo12:{save}",
         "ldp x19, x20, [x18, #0]",
         "ldp x21, x22, [x18, #16]",
         "ldp x23, x24, [x18, #32]",
@@ -1373,7 +1391,8 @@ unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
         // exit code in x0. Restore regs/SP and return to the caller.
         ".global COOP_RESUME_ADDR",
         "COOP_RESUME_ADDR:",
-        "ldr x18, =KERNEL_CALLEE_SAVE",
+        "adrp x18, {save}",
+        "add x18, x18, :lo12:{save}",
         "ldp x19, x20, [x18, #0]",
         "ldp x21, x22, [x18, #16]",
         "ldp x23, x24, [x18, #32]",
@@ -1383,9 +1402,7 @@ unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
         "ldr x1, [x18, #96]",
         "mov sp, x1",
         "ret",
-        ".align 3",
-        "KERNEL_CALLEE_SAVE:",
-        ".zero 104",
+        save = sym KERNEL_CALLEE_SAVE,
     )
 }
 
@@ -1849,12 +1866,7 @@ fn release_task_resources(task: &Task) {
     if task.is_user && task.ttbr0_phys != 0 {
         free_user_address_space(task);
     }
-    for page in 0..KERN_STACK_PAGES {
-        let vaddr = task.kernel_stack_base + (page as u64) * PAGE_SIZE;
-        if let Some(paddr) = crate::memory::vmem::translate_va(VirtAddr::new(vaddr)) {
-            frame_alloc::deallocate_frame(paddr);
-        }
-    }
+    free_kernel_stack(task.kernel_stack_base);
 }
 
 /// Q4: free a user task's data frames (stack, code, heap) by walking its

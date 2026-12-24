@@ -11,11 +11,11 @@
 use crate::arch::cpu::{disable_irqs, wfe};
 #[cfg(target_arch = "aarch64")]
 use crate::arch::timer::Timer;
-use crate::drivers::mailbox;
+use crate::drivers::mailbox::{self, PropertyMessage};
+use crate::memory::devmap::{mmio, PM_PHYS};
 use crate::println;
 
-/// Power management base address
-const PM_BASE: u64 = 0x10_7C10_0000;
+const PM_BASE: u64 = mmio(PM_PHYS);
 
 /// Power management registers
 const PM_RSTC: u64 = PM_BASE + 0x1C;
@@ -88,7 +88,8 @@ fn get_current_frequency() -> u32 {
     const TAG_GET_CLOCK_RATE: u32 = 0x00030002;
     const CLOCK_ARM: u32 = 3;
 
-    let mut buf = [0u32; 8];
+    let mut message = PropertyMessage([0u32; 8]);
+    let buf = &mut message.0;
     buf[0] = 32; // buffer size
     buf[1] = 0; // request
     buf[2] = TAG_GET_CLOCK_RATE;
@@ -98,7 +99,7 @@ fn get_current_frequency() -> u32 {
     buf[6] = 0;
     buf[7] = 0; // end tag
 
-    if mailbox::property_call(&mut buf) {
+    if mailbox::property_call(buf) {
         let rate_hz = buf[6];
         (rate_hz / 1_000_000) as u32
     } else {
@@ -116,7 +117,8 @@ pub fn set_frequency(mhz: u32) -> Result<(), &'static str> {
     const TAG_SET_CLOCK_RATE: u32 = 0x00038002;
     const CLOCK_ARM: u32 = 3;
 
-    let mut buf = [0u32; 8];
+    let mut message = PropertyMessage([0u32; 8]);
+    let buf = &mut message.0;
     buf[0] = 32;
     buf[1] = 0;
     buf[2] = TAG_SET_CLOCK_RATE;
@@ -126,7 +128,7 @@ pub fn set_frequency(mhz: u32) -> Result<(), &'static str> {
     buf[6] = mhz * 1_000_000;
     buf[7] = 0;
 
-    if mailbox::property_call(&mut buf) {
+    if mailbox::property_call(buf) {
         unsafe {
             POWER_STATE.current_frequency_mhz = mhz;
         }
@@ -283,7 +285,8 @@ pub fn rtc_set_wake_alarm(seconds_from_now: u64) {
 
     let wake_time = Timer::system_time_us() / 1_000_000 + seconds_from_now;
 
-    let mut buf = [0u32; 8];
+    let mut message = PropertyMessage([0u32; 8]);
+    let buf = &mut message.0;
     buf[0] = 32;
     buf[1] = 0;
     buf[2] = TAG_SET_WAKE_TIME;
@@ -293,7 +296,7 @@ pub fn rtc_set_wake_alarm(seconds_from_now: u64) {
     buf[6] = (wake_time >> 32) as u32;
     buf[7] = 0;
 
-    if mailbox::property_call(&mut buf) {
+    if mailbox::property_call(buf) {
         println!(
             "[power] RTC wake alarm set for {} seconds",
             seconds_from_now
@@ -347,7 +350,8 @@ pub fn shutdown() -> ! {
     // Try to shutdown via mailbox
     const TAG_SET_POWER_STATE: u32 = 0x00028001;
 
-    let mut buf = [0u32; 8];
+    let mut message = PropertyMessage([0u32; 8]);
+    let buf = &mut message.0;
     buf[0] = 32;
     buf[1] = 0;
     buf[2] = TAG_SET_POWER_STATE;
@@ -357,7 +361,7 @@ pub fn shutdown() -> ! {
     buf[6] = 0; // state: off
     buf[7] = 0;
 
-    mailbox::property_call(&mut buf);
+    mailbox::property_call(buf);
 
     loop {
         wfe();
