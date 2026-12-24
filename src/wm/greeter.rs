@@ -33,15 +33,15 @@ pub fn run() {
             feed(event);
         }
         if changed || lock::take_redraw() {
-            compositor::restore_software_cursor(&info);
+            cursor::restore_software_cursor(&info);
             if lock::is_active() {
                 lock::draw(&info);
             }
-            compositor::draw_software_cursor(&info);
+            cursor::draw_software_cursor(&info);
         }
         core::hint::spin_loop();
     }
-    compositor::restore_software_cursor(&info);
+    cursor::restore_software_cursor(&info);
     let (cx, cy) = input::cursor_pos();
     input::set_cursor_pos(cx, cy);
 }

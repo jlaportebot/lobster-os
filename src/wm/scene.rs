@@ -14,6 +14,10 @@ use crate::display::fb::{self, FramebufferInfo};
 use crate::display::graphics;
 use crate::wm::{compositor, window};
 
+/// Tint and strength of the drag-to-edge snap preview.
+const SNAP_PREVIEW_COLOR: u32 = 0x007ACC;
+const SNAP_PREVIEW_ALPHA: u8 = 90;
+
 const MAX_DAMAGE_RECTS: usize = 8;
 /// Drop shadow: offset and darkness of the two strips beside each window.
 const SHADOW_OFFSET: u32 = 6;
@@ -215,6 +219,12 @@ fn window_extent(x: u32, y: u32, w: u32, h: u32) -> Rect {
     Rect::from_xywh(x, y, w + SHADOW_OFFSET, h + SHADOW_OFFSET)
 }
 
+/// Damage the screen area of a window at `bounds`, shadow included.
+pub fn damage_window_area(bounds: Rect) {
+    let (w, h) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    damage(window_extent(bounds.x0, bounds.y0, w, h));
+}
+
 /// Damage the area a window occupies (call before and after moving it).
 pub fn damage_window(window_id: u32) {
     if let Some((x, y, w, h)) = window::get_info(window_id) {
@@ -329,7 +339,7 @@ fn draw_windows(scene: &Scene, target: &FramebufferInfo) {
         x1: target.clip_x1,
         y1: target.clip_y1,
     };
-    for layer in compositor::visible_layers_bottom_to_top() {
+    for layer in compositor::visible_layers_bottom_to_top().iter() {
         if !window_extent(layer.x, layer.y, layer.w, layer.h).intersects(&clip) {
             continue;
         }
@@ -339,6 +349,15 @@ fn draw_windows(scene: &Scene, target: &FramebufferInfo) {
         draw_shadow(target, layer.x, layer.y, surface.width, surface.height);
         blit_surface(target, surface, layer.x, layer.y);
     }
+}
+
+/// Blend the drag-to-edge snap preview, if one is showing, between the
+/// windows and the shell overlays.
+fn draw_snap_preview(target: &FramebufferInfo) {
+    let Some((x, y, w, h)) = window::snap_preview() else {
+        return;
+    };
+    graphics::blend_rect(target, x, y, w, h, SNAP_PREVIEW_COLOR, SNAP_PREVIEW_ALPHA);
 }
 
 /// Shell layers drawn above the windows.
@@ -395,7 +414,7 @@ pub fn compose() -> bool {
             crate::wm::wallpaper::paint_into(&target);
             crate::wm::desktop_icons::draw(&target);
             draw_windows(scene, &target);
-            compositor::draw_snap_preview(&target);
+            draw_snap_preview(&target);
             draw_overlays(&target);
         }
         fb::set_render_target(None);

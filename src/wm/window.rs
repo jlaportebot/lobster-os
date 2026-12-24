@@ -32,25 +32,6 @@ pub enum WinState {
     Maximized,
 }
 
-/// Wrapper for raw pointer that implements Send (content buffer is only accessed with lock held)
-pub struct ContentPtr(*mut u32);
-unsafe impl Send for ContentPtr {}
-unsafe impl Sync for ContentPtr {}
-
-impl ContentPtr {
-    /// Get the raw pointer
-    pub fn as_ptr(&self) -> *mut u32 {
-        self.0
-    }
-}
-
-impl Clone for ContentPtr {
-    fn clone(&self) -> Self {
-        *self
-    }
-}
-impl Copy for ContentPtr {}
-
 /// Window structure
 #[derive(Clone, Copy)]
 pub struct Window {
@@ -69,9 +50,6 @@ pub struct Window {
     pub client_y: u32,
     pub client_w: u32,
     pub client_h: u32,
-    /// Content buffer (pixel data for the client area)
-    pub content: ContentPtr,
-    pub content_size: usize,
     /// Associated terminal widget ID (if this window hosts a terminal)
     pub terminal_widget_id: Option<crate::wm::widget::WidgetId>,
 }
@@ -92,20 +70,8 @@ impl Window {
         client_y: 0,
         client_w: 0,
         client_h: 0,
-        content: ContentPtr(core::ptr::null_mut()),
-        content_size: 0,
         terminal_widget_id: None,
     };
-
-    /// Get the content pointer as *mut u32
-    pub fn content_ptr(&self) -> *mut u32 {
-        self.content.0
-    }
-
-    /// Set the content pointer
-    pub fn set_content_ptr(&mut self, ptr: *mut u32) {
-        self.content = ContentPtr(ptr);
-    }
 
     /// Get the title as a string slice
     pub fn title_str(&self) -> &str {
@@ -383,38 +349,6 @@ pub fn create(x: u32, y: u32, w: u32, h: u32, title: &str) -> Option<u32> {
             win.client_w = w.saturating_sub(2 * BORDER_W);
             win.client_h = h.saturating_sub(TITLE_BAR_H + BORDER_W);
 
-            // Allocate content buffer for client area
-            // On QEMU, skip content buffer allocation to avoid O(n²) heap expansion.
-            // Apps will render directly to framebuffer via their render methods in wm::tick().
-            let content_pixels = (win.client_w * win.client_h) as usize;
-            win.content_size = content_pixels * 4;
-            let content_ptr = if content_pixels > 0 {
-                #[cfg(not(feature = "qemu_raspi5b"))]
-                {
-                    let layout =
-                        core::alloc::Layout::from_size_align(win.content_size, 16).unwrap();
-                    let ptr = unsafe { crate::memory::heap::heap_alloc(layout) };
-                    if !ptr.is_null() {
-                        unsafe { core::ptr::write_bytes(ptr, 0, win.content_size) };
-                        ptr as *mut u32
-                    } else {
-                        core::ptr::null_mut()
-                    }
-                }
-                #[cfg(feature = "qemu_raspi5b")]
-                {
-                    // No content buffer - apps render directly
-                    core::ptr::null_mut()
-                }
-            } else {
-                core::ptr::null_mut()
-            };
-            win.set_content_ptr(content_ptr);
-
-            // Save these before move
-            let layer_content_ptr = win.content_ptr();
-            let layer_content_size = win.content_size;
-
             windows[i] = win;
             *win_count += 1;
 
@@ -422,7 +356,7 @@ pub fn create(x: u32, y: u32, w: u32, h: u32, title: &str) -> Option<u32> {
             drop(windows);
             drop(win_count);
             drop(next_win_id);
-            compositor::add_layer(id, x, y, w, h, id, layer_content_ptr, layer_content_size);
+            compositor::add_layer(id, x, y, w, h);
 
             // Focus the new window
             focus(id);
@@ -459,16 +393,6 @@ pub fn destroy(id: u32) {
     };
 
     let Some(i) = win_idx else { return };
-
-    // Free content buffer
-    {
-        let windows = WINDOWS.lock();
-        let content_ptr = windows[i].content_ptr();
-        if !content_ptr.is_null() && windows[i].content_size > 0 {
-            let layout = core::alloc::Layout::from_size_align(windows[i].content_size, 16).unwrap();
-            unsafe { crate::memory::heap::heap_free(content_ptr as *mut u8, layout) };
-        }
-    }
 
     // Remove from compositor
     compositor::remove_layer(id);
@@ -579,62 +503,22 @@ fn set_geometry(id: u32, x: u32, y: u32, w: u32, h: u32) {
     };
     let is_resized = (win.w, win.h) != (w, h);
     if is_resized {
-        free_content(win);
         win.w = w;
         win.h = h;
         win.client_w = w.saturating_sub(2 * BORDER_W);
         win.client_h = h.saturating_sub(TITLE_BAR_H + BORDER_W);
-        alloc_content(win);
     }
     win.x = x;
     win.y = y;
     win.client_x = x + BORDER_W;
     win.client_y = y + TITLE_BAR_H;
     drop(windows);
-    // A move only recomposes on the scene path; surfaces do not depend on
-    // position, so only a new size needs the apps to draw again.
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    crate::wm::dirty::mark();
+    // Surfaces do not depend on position: only a new size needs the apps to
+    // draw again.
     compositor::update_layer(id, x, y, w, h);
     if is_resized {
         crate::wm::dirty::mark();
     }
-}
-
-/// Free a window's content buffer; it no longer fits after a resize.
-fn free_content(win: &mut Window) {
-    let old_ptr = win.content_ptr();
-    if old_ptr.is_null() || win.content_size == 0 {
-        return;
-    }
-    let Ok(layout) = core::alloc::Layout::from_size_align(win.content_size, 16) else {
-        return;
-    };
-    // SAFETY: the pointer came from the kernel heap with this size and
-    // alignment, and is cleared below so it cannot be freed or read again.
-    unsafe { crate::memory::heap::heap_free(old_ptr as *mut u8, layout) };
-    win.set_content_ptr(core::ptr::null_mut());
-}
-
-/// Allocate a zeroed content buffer for a window's current client size. A
-/// window the heap cannot serve is left without one.
-fn alloc_content(win: &mut Window) {
-    let content_pixels = (win.client_w * win.client_h) as usize;
-    win.content_size = content_pixels * 4;
-    if content_pixels == 0 {
-        return;
-    }
-    let Ok(layout) = core::alloc::Layout::from_size_align(win.content_size, 16) else {
-        return;
-    };
-    // SAFETY: the layout has a non-zero size.
-    let ptr = unsafe { crate::memory::heap::heap_alloc(layout) };
-    if ptr.is_null() {
-        return;
-    }
-    // SAFETY: `ptr` is a fresh allocation of exactly `content_size` bytes.
-    unsafe { core::ptr::write_bytes(ptr, 0, win.content_size) };
-    win.set_content_ptr(ptr as *mut u32);
 }
 
 /// Minimize a window
@@ -1437,14 +1321,14 @@ mod tests {
     #[test]
     fn cursor_hotspot_offsets_glyph_origin() {
         let _guard = crate::test_support::serial_guard();
-        crate::wm::compositor::set_cursor_shape(crate::wm::compositor::CursorShape::Arrow);
+        crate::wm::cursor::set_cursor_shape(crate::wm::cursor::CursorShape::Arrow);
         // Arrow hotspot (1,1): origin = pointer − hotspot
-        assert_eq!(crate::wm::compositor::cursor_origin(10, 10), (9, 9));
+        assert_eq!(crate::wm::cursor::cursor_origin(10, 10), (9, 9));
         // Pointer at (0,0): origin clamps to (0,0), still shows part of glyph
-        assert_eq!(crate::wm::compositor::cursor_origin(0, 0), (0, 0));
+        assert_eq!(crate::wm::cursor::cursor_origin(0, 0), (0, 0));
         // I-beam hotspot (7,8)
-        crate::wm::compositor::set_cursor_shape(crate::wm::compositor::CursorShape::IBeam);
-        assert_eq!(crate::wm::compositor::cursor_origin(10, 10), (3, 2));
+        crate::wm::cursor::set_cursor_shape(crate::wm::cursor::CursorShape::IBeam);
+        assert_eq!(crate::wm::cursor::cursor_origin(10, 10), (3, 2));
     }
 
     #[test]

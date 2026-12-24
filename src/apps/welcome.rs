@@ -54,7 +54,6 @@ pub fn init() {
 }
 
 /// Layout of the welcome content inside the client area (client-local).
-#[cfg(any(test, feature = "qemu_raspi5b"))]
 mod layout {
     /// Padding around the content.
     pub const PAD: u32 = 24;
@@ -94,7 +93,6 @@ mod layout {
     }
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 mod view {
     use super::{layout, window, WELCOME_TITLE};
     use crate::display::fb::FramebufferInfo;
@@ -232,7 +230,6 @@ mod view {
     }
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 pub use view::render_to_windows;
 
 #[cfg(all(test, feature = "std"))]
