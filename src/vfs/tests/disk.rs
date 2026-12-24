@@ -37,6 +37,10 @@ pub struct Device {
 struct DiskFile(Arc<Spinlock<Device>>);
 
 impl InodeOps for DiskFile {
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+
     fn read_page(&self, _inode: &Inode, index: u64, data: &mut PageData) -> Result<()> {
         let mut device = self.0.lock();
         if device.fail_reads {

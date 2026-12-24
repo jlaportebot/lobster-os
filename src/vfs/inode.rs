@@ -17,6 +17,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::any::Any;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Sectors of 512 bytes in one page, for `st_blocks`.
@@ -102,7 +103,10 @@ pub const FIRST_COOKIE: u64 = 2;
 
 /// Operations on an inode. The defaults are the answers of an inode that is
 /// not of the kind the operation needs.
-pub trait InodeOps: Send + Sync {
+pub trait InodeOps: Send + Sync + 'static {
+    /// The implementation itself, for a file system that needs its own state
+    /// back from a second inode (the other directory of a rename).
+    fn as_any(&self) -> &dyn Any;
     fn lookup(&self, _dir: &Inode, _name: &[u8]) -> Result<Arc<Inode>> {
         Err(Errno::ENOTDIR)
     }
