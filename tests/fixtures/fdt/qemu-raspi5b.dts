@@ -1,0 +1,24 @@
+/dts-v1/;
+
+/* The memory description of the tree the QEMU raspi5b machine hands to the
+ * kernel (dumped from guest memory at boot). */
+/ {
+	#address-cells = <0x02>;
+	#size-cells = <0x01>;
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x00 0x00 0x3c000000>;
+	};
+
+	reserved-memory {
+		ranges;
+		#address-cells = <0x02>;
+		#size-cells = <0x01>;
+
+		atf@0 {
+			reg = <0x00 0x00 0x80000>;
+			no-map;
+		};
+	};
+};

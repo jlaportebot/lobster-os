@@ -19,15 +19,6 @@ impl Uart10 {
         }
     }
 
-    /// Initialize UART with virtual base address (called after MMU is enabled)
-    /// This updates the MMIO base to use virtual addresses
-    pub unsafe fn init_virtual(uart_virt_base: u64) {
-        #[cfg(target_arch = "aarch64")]
-        {
-            aarch64_uart::init_virtual(uart_virt_base);
-        }
-    }
-
     /// Write a single byte
     #[inline]
     pub fn putc(c: u8) {
@@ -182,29 +173,10 @@ pub mod fake {
 mod aarch64_uart {
     // use crate::println;  // unused
 
-    /// UART physical base address — differs between real Pi 5 and QEMU
-    #[cfg(all(not(feature = "qemu"), not(feature = "qemu_raspi5b")))]
-    const UART10_PHYS_BASE: u64 = 0x10_7D00_1000; // BCM2712 UART10 (real Pi 5)
-    #[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-    const UART10_PHYS_BASE: u64 = 0xFE_201_000; // BCM2711 PL011 (QEMU raspi4b)
-    #[cfg(feature = "qemu_raspi5b")]
-    const UART10_PHYS_BASE: u64 = 0x7D00_1000; // BCM2711-style UART10 (QEMU raspi5b)
+    use crate::memory::devmap::{mmio, UART_PHYS};
 
-    /// Virtual base address (set after MMU enable)
-    pub(crate) static mut UART_VIRT_BASE: u64 = 0;
-    pub(crate) static mut MMIO_USE_VIRT: bool = false;
-
-    /// Get the current MMIO base (physical before MMU, virtual after)
-    #[inline]
-    fn mmio_base() -> u64 {
-        unsafe {
-            if MMIO_USE_VIRT && UART_VIRT_BASE != 0 {
-                UART_VIRT_BASE
-            } else {
-                UART10_PHYS_BASE
-            }
-        }
-    }
+    /// PL011 register block.
+    const UART_BASE: u64 = mmio(UART_PHYS);
 
     // PL011 Register offsets (relative to base)
     const UART_DR_OFF: u64 = 0x000;
@@ -220,7 +192,7 @@ mod aarch64_uart {
     /// Get register address using current base (physical or virtual)
     #[inline]
     fn reg_addr(offset: u64) -> u64 {
-        mmio_base() + offset
+        UART_BASE + offset
     }
 
     // Flag Register bits
@@ -311,12 +283,6 @@ mod aarch64_uart {
         for byte in s.bytes() {
             putc_aarch64(byte);
         }
-    }
-
-    /// Initialize UART with virtual base address (called after MMU is enabled)
-    pub(crate) unsafe fn init_virtual(uart_virt_base: u64) {
-        UART_VIRT_BASE = uart_virt_base;
-        MMIO_USE_VIRT = true;
     }
 
     /// Read 32-bit MMIO register

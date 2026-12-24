@@ -7,19 +7,34 @@
 //! that process's page table page by page, so a bad pointer is `-EFAULT`
 //! instead of a kernel data abort.
 
-use crate::memory::process_vmem::{USER_ADDR_LIMIT, USER_CODE_START};
+use crate::memory::{USER_WINDOW_END, USER_WINDOW_START};
 
 /// True when `[ptr, ptr + len)` lies entirely inside the EL0 window
-/// `USER_CODE_START..USER_ADDR_LIMIT`. The kernel image (linked at 0x80000)
-/// and its heap and stacks are identity-mapped low, below that window, so a
-/// bare "below the top of the low half" check would let EL0 name kernel
-/// memory. Overflow-safe; the empty range is accepted anywhere in the window.
+/// `USER_WINDOW_START..USER_WINDOW_END`. The kernel lives in the other half of
+/// the address space, above it. Overflow-safe; the empty range is accepted
+/// anywhere in the window.
 #[must_use]
 pub fn range_in_user_window(ptr: u64, len: u64) -> bool {
     match ptr.checked_add(len) {
-        Some(end) => ptr >= USER_CODE_START && end <= USER_ADDR_LIMIT,
+        Some(end) => ptr >= USER_WINDOW_START && end <= USER_WINDOW_END,
         None => false,
     }
+}
+
+/// The page range a mapping call may act on for `[addr, addr + len)`: the
+/// first page it touches and the page count, or None when it is empty or any of
+/// it is outside the EL0 window.
+#[must_use]
+pub fn mapping_range(addr: u64, len: usize) -> Option<(u64, usize)> {
+    if len == 0 {
+        return None;
+    }
+    let start = addr & !(PAGE - 1);
+    let end = addr
+        .checked_add(len as u64)?
+        .checked_next_multiple_of(PAGE)?;
+    let bytes = end - start;
+    range_in_user_window(start, bytes).then_some((start, (bytes / PAGE) as usize))
 }
 
 /// `-EFAULT` as returned to EL0 (two's complement of 14).
@@ -318,50 +333,73 @@ pub fn is_user_va(va: u64) -> bool {
 mod tests {
     use super::*;
 
-    static SOME_KERNEL_STATIC: u64 = 0;
-
     #[test]
     fn kernel_text_address_is_rejected() {
-        assert!(!range_in_user_window(0x8_0000, 64));
-        assert!(!is_user_va(0x8_0000));
+        let text = crate::memory::KERNEL_IMAGE_START;
+        assert!(!range_in_user_window(text, 64));
+        assert!(!is_user_va(text));
     }
 
     #[test]
-    fn address_of_a_kernel_static_is_rejected() {
-        let addr = core::ptr::addr_of!(SOME_KERNEL_STATIC) as u64;
-        let inside = (USER_CODE_START..USER_ADDR_LIMIT).contains(&addr);
-        assert_eq!(range_in_user_window(addr, 8), inside);
-        assert!(!range_in_user_window(0x0100_0000, 8));
-        assert!(
-            !range_in_user_window(crate::memory::HEAP_START, 8),
-            "kernel heap"
-        );
+    fn kernel_data_heap_and_device_addresses_are_rejected() {
+        for kernel in [
+            crate::memory::PHYS_MAP_OFFSET + 0x10_0000,
+            crate::memory::HEAP_START,
+            crate::memory::DEVICE_MAP_START,
+            USER_WINDOW_END,
+        ] {
+            assert!(!range_in_user_window(kernel, 8), "{kernel:#x}");
+        }
+    }
+
+    #[test]
+    fn a_mapping_call_cannot_reach_outside_the_window() {
+        for addr in [0, 0x1000, 0xFFFF_8000_0008_0000, USER_WINDOW_END] {
+            assert_eq!(mapping_range(addr, 0x1000), None, "{addr:#x}");
+        }
+        assert_eq!(mapping_range(USER_WINDOW_END - 0x1000, 0x2000), None);
+        assert_eq!(mapping_range(0x40_0000, usize::MAX), None);
+        assert_eq!(mapping_range(0x40_0123, 0x1001), Some((0x40_0000, 2)));
+    }
+
+    #[test]
+    fn a_mapping_call_covers_every_page_its_bytes_touch() {
+        assert_eq!(mapping_range(0x40_0FFF, 2), Some((0x40_0000, 2)));
+        assert_eq!(mapping_range(0x40_0001, 0xFFF), Some((0x40_0000, 1)));
+        assert_eq!(mapping_range(0x40_0000, 0), None);
+        assert_eq!(mapping_range(0x40_0123, 0), None);
+    }
+
+    #[test]
+    fn a_program_linked_at_0x400000_is_inside_the_window() {
+        assert!(range_in_user_window(0x40_0000, 0x1000));
+        assert!(range_in_user_window(USER_WINDOW_END - 0x1000, 0x1000));
     }
 
     #[test]
     fn null_and_low_pages_are_rejected() {
         assert!(!range_in_user_window(0, 16));
-        assert!(!range_in_user_window(USER_CODE_START - 1, 16));
+        assert!(!range_in_user_window(USER_WINDOW_START - 1, 16));
     }
 
     #[test]
     fn wrap_around_is_rejected() {
         assert!(!range_in_user_window(u64::MAX - 4, 16));
-        assert!(!range_in_user_window(USER_CODE_START, u64::MAX));
+        assert!(!range_in_user_window(USER_WINDOW_START, u64::MAX));
     }
 
     #[test]
     fn upper_edge_is_exact() {
-        assert!(range_in_user_window(USER_ADDR_LIMIT - 16, 16));
-        assert!(!range_in_user_window(USER_ADDR_LIMIT - 15, 16));
-        assert!(!range_in_user_window(USER_ADDR_LIMIT, 1));
+        assert!(range_in_user_window(USER_WINDOW_END - 16, 16));
+        assert!(!range_in_user_window(USER_WINDOW_END - 15, 16));
+        assert!(!range_in_user_window(USER_WINDOW_END, 1));
     }
 
     #[test]
     fn valid_user_buffer_is_accepted() {
-        assert!(range_in_user_window(USER_CODE_START, 4096));
+        assert!(range_in_user_window(USER_WINDOW_START, 4096));
         assert!(range_in_user_window(0x7F00_0000 - 4096, 4096));
-        assert!(is_user_va(USER_CODE_START));
+        assert!(is_user_va(USER_WINDOW_START));
     }
     use core::cell::UnsafeCell;
     use std::collections::HashMap;
@@ -427,7 +465,7 @@ mod tests {
         }
     }
 
-    const BASE: u64 = USER_CODE_START;
+    const BASE: u64 = crate::memory::USER_CODE_START;
 
     #[test]
     fn roundtrip_across_a_page_boundary() {

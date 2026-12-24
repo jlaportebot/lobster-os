@@ -1,17 +1,28 @@
 //! BCM2835 property mailbox channel driver
 
-/// Mailbox base address
-#[cfg(not(any(feature = "qemu", feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0x10_7C00_B880; // BCM2712 (real Pi 5)
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0xFE_00_B880; // BCM2711 (QEMU raspi4b)
-#[cfg(feature = "qemu_raspi5b")]
-const MAILBOX_BASE: u64 = 0x7C00_B880; // BCM2711-style at peri_base (0x7C000000) + 0xB880 (QEMU raspi5b)
+use crate::memory::devmap::{mmio, MAILBOX_PHYS};
+use crate::memory::{virt_to_phys, VirtAddr};
+const MAILBOX_BASE: u64 = mmio(MAILBOX_PHYS);
 
 /// Mailbox registers
 const MAILBOX_READ: u64 = MAILBOX_BASE;
 const MAILBOX_STATUS: u64 = MAILBOX_BASE + 0x18;
 const MAILBOX_WRITE: u64 = MAILBOX_BASE + 0x20;
+
+/// Alignment of a property buffer: the low four bits carry the channel.
+const PROPERTY_ALIGN: u64 = 16;
+
+/// The 32-bit bus address the firmware uses for the buffer at kernel address
+/// `va`, or `None` when the buffer is not one the firmware can reach.
+#[must_use]
+pub(crate) fn bus_address(va: u64) -> Option<u32> {
+    let pa = virt_to_phys(VirtAddr::new(va))?.0;
+    u32::try_from(pa).ok().filter(|_| pa % PROPERTY_ALIGN == 0)
+}
+
+/// A property message the firmware can be pointed at.
+#[repr(C, align(16))]
+pub struct PropertyMessage<const WORDS: usize>(pub [u32; WORDS]);
 
 /// Mailbox channels
 const MAILBOX_CHANNEL_PROPERTY: u32 = 8;
@@ -108,9 +119,11 @@ pub fn property_call(buf: &mut [u32]) -> bool {
     buf[1] = 0; // request
 
     // Send to property channel
-    let msg_ptr = buf.as_ptr() as u32;
     let buf_addr = buf.as_ptr() as usize;
     let buf_len = core::mem::size_of_val(buf);
+    let Some(msg_ptr) = bus_address(buf_addr as u64) else {
+        return false;
+    };
     // SAFETY: `buf` is a live kernel slice, so its address range is mapped and cacheable.
     unsafe { crate::memory::cache::clean_dcache_range(buf_addr, buf_len) };
     let sent = send_message(MAILBOX_CHANNEL_PROPERTY, msg_ptr);

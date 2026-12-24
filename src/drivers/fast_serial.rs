@@ -11,12 +11,9 @@
 //! real hardware unchanged.
 
 use crate::drivers::uart::Uart10;
+use crate::memory::devmap::{mmio, LOBSTER_SERIAL_PHYS};
 
-/// MMIO base of the lobster-serial device (QEMU raspi5b)
-#[cfg(feature = "qemu_raspi5b")]
-const FAST_SERIAL_BASE: u64 = 0x7D10_0000;
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-const FAST_SERIAL_BASE: u64 = 0x7D10_0000;
+const FAST_SERIAL_BASE: u64 = mmio(LOBSTER_SERIAL_PHYS);
 
 /// Register offsets
 const REG_TXLEN: u64 = 0x00; // write: flush N bytes from the buffer

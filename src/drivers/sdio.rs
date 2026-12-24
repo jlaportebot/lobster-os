@@ -12,16 +12,14 @@
 //! Reference: Circle's emmc.c (Plan 9 derived), BCM2835 ARM Peripherals,
 //! SDIO Specification v3.00.
 
-#[cfg(target_arch = "aarch64")]
 use crate::arch::cpu;
 #[cfg(target_arch = "aarch64")]
 use crate::arch::gic::Gic;
+#[cfg(target_arch = "aarch64")]
+use crate::memory::devmap::{mmio, SDIO2_PHYS};
 
 // ─── SDIO2 Controller Base Address ──────────────────────────────────
-// Physical: 0x10_0110_0000 (AXI offset 0x0110_0000)
-// Virtual:  DEVICE_MAP_START + 0x0110_0000
-// Our device map maps phys 0x10_0000_0000 → DEVICE_MAP_START
-const SDIO2_VIRT_BASE: u64 = crate::memory::DEVICE_MAP_START + 0x0110_0000;
+const SDIO2_VIRT_BASE: u64 = mmio(SDIO2_PHYS);
 
 /// GIC SPI number for SDIO2 on BCM2712
 const SDIO2_IRQ: u32 = 274;

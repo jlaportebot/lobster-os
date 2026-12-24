@@ -3,18 +3,12 @@
 //! QEMU raspi5b: bcm2835_fb (created by base peripherals) places framebuffer at vcram_base + 0x100000 = 0x8100000
 //! Default resolution: 640x480 @ 16bpp. Property channel works on QEMU raspi5b when mailbox base is correct.
 
+use crate::drivers::mailbox::bus_address;
+use crate::memory::devmap::{mmio, MAILBOX_PHYS};
 use crate::memory::PHYS_MAP_OFFSET;
 use crate::println;
 
-/// Mailbox base address (mapped via BCM2712 peripheral base)
-#[cfg(not(any(feature = "qemu", feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0x10_7C00_B880; // BCM2712 (real Pi 5) - SOC peripheral base + offset
-
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-const MAILBOX_BASE: u64 = 0xFE_00_B880; // BCM2711 (QEMU raspi4b) - peri_base (0xFE000000) + 0xB880
-
-#[cfg(feature = "qemu_raspi5b")]
-const MAILBOX_BASE: u64 = 0x7C00_B880; // BCM2711-style at peri_base (0x7C000000) + 0xB880 (QEMU raspi5b)
+const MAILBOX_BASE: u64 = mmio(MAILBOX_PHYS);
 
 /// Mailbox register offsets (relative to MAILBOX_BASE)
 const MAILBOX_READ: u64 = MAILBOX_BASE;
@@ -199,19 +193,12 @@ unsafe fn mailbox_write(value: u32) {
     core::ptr::write_volatile(MAILBOX_WRITE as *mut u32, value);
 }
 
-/// Convert a virtual kernel address to physical (bus) address for DMA/mailbox
-/// On this kernel, virtual = physical + PHYS_MAP_OFFSET
-fn virt_to_phys(virt: u64) -> u64 {
-    virt - PHYS_MAP_OFFSET
-}
-
 /// Send a property message and wait for response
 unsafe fn send_property_message(_len: usize) -> Result<(), FbError> {
     // Get the virtual address of our buffer
     let buf_virt = &PROP_BUFFER as *const PropertyBuffer as u64;
 
-    // Convert to physical (bus) address for the GPU/mailbox
-    let bus_addr = virt_to_phys(buf_virt);
+    let bus_addr = bus_address(buf_virt).ok_or(FbError::InvalidResponse)?;
 
     // The firmware reads the request from RAM and writes the reply back, so
     // the CPU's cached copy must be flushed out and then discarded.
@@ -219,7 +206,7 @@ unsafe fn send_property_message(_len: usize) -> Result<(), FbError> {
         buf_virt as usize,
         core::mem::size_of::<PropertyBuffer>(),
     );
-    mailbox_write((bus_addr as u32) | CHANNEL_PROPERTY);
+    mailbox_write(bus_addr | CHANNEL_PROPERTY);
 
     // Wait for response
     let response_addr = mailbox_read();

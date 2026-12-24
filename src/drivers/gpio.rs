@@ -1,7 +1,7 @@
 //! BCM2712 GPIO controller driver
 
-/// GPIO base address
-const GPIO_BASE: u64 = 0x10_7D50_4000;
+use crate::memory::devmap::{mmio, GPIO_PHYS};
+const GPIO_BASE: u64 = mmio(GPIO_PHYS);
 
 /// GPIO function select registers
 const GPFSEL0: u64 = GPIO_BASE;
