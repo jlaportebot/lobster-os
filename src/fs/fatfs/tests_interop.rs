@@ -145,9 +145,16 @@ fn a_mixed_load_on_a_mkfs_volume_is_clean_also_after_cuts() {
             "Leaving filesystem unchanged.",
             "IMG: ",
         ];
+        // A cut append or truncate leaves a chain longer than the size, which
+        // is valid. fsck.fat names the file and offers to shorten it.
+        let longer = |l: &str| {
+            l.starts_with('/')
+                || l.contains("cluster chain length is >")
+                || l.starts_with("  Truncating file to ")
+        };
         let fine = report
             .lines()
-            .all(|l| allowed.iter().any(|p| l.starts_with(p)));
+            .all(|l| longer(l) || allowed.iter().any(|p| l.starts_with(p)));
         assert!(fine, "cut {cut}: fsck.fat after repair:\n{report}");
         cuts += 1;
         unclean += usize::from(code != 0);

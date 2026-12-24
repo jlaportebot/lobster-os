@@ -423,3 +423,81 @@ fn two_unmarked_names_for_one_chain_are_not_guessed_at() {
     vol.unmount().unwrap();
     assert!(disk.image() == before);
 }
+
+const CLUSTER: usize = 512;
+
+/// The bytes of both FAT copies.
+fn fats(disk: &TestDisk) -> Vec<u8> {
+    let image = disk.image();
+    image[32 * 512..cluster_offset(&image, 2)].to_vec()
+}
+
+fn free_of(disk: &TestDisk) -> u32 {
+    let copy = TestDisk::new(disk.image());
+    let mut vol = FatVolume::mount(&copy, 0).unwrap();
+    vol.free_clusters().unwrap()
+}
+
+/// A four-cluster file of one cluster's size, as a camera preallocates, on a
+/// volume that was not unmounted.
+fn preallocated() -> TestDisk {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/CLIP.MOV", &content(b'P', 4 * CLUSTER))
+        .unwrap();
+    vol.unmount().unwrap();
+    let size = (CLUSTER as u32).to_le_bytes();
+    disk.patch(root_slot(&disk, b"CLIP") + 28, &size);
+    disk.patch(BOOT_STATE, &[BOOT_DIRTY]);
+    let fat_copy = (cluster_offset(&disk.image(), 2) - 32 * 512) / 2;
+    for at in [32 * 512 + 4, 32 * 512 + fat_copy + 4] {
+        disk.patch(at, &(0x0FFF_FFFF & !FAT_CLEAN).to_le_bytes());
+    }
+    disk
+}
+
+#[test]
+fn repair_leaves_a_chain_longer_than_its_file_alone() {
+    let disk = preallocated();
+    let before = fats(&disk);
+    let vol = FatVolume::mount(&disk, 0).unwrap();
+    assert_eq!(vol.read_only_reason(), None);
+    let report = vol.repair_report();
+    assert_eq!((report.longer_than_needed, report.lost_clusters), (1, 0));
+    assert!(fats(&disk) == before, "the mount changed the FAT");
+}
+
+#[test]
+fn append_uses_and_truncate_and_delete_free_preallocated_clusters() {
+    let disk = preallocated();
+    let free = free_of(&disk);
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    let mut want = content(b'P', CLUSTER);
+    let more = content(b'M', 2 * CLUSTER + 7);
+    vol.append_file("/CLIP.MOV", &more).unwrap();
+    want.extend_from_slice(&more);
+    assert_eq!(vol.read_file("/CLIP.MOV").unwrap(), want);
+    assert_eq!(vol.free_clusters().unwrap(), free, "append allocated");
+    // Cut to the same size: the fourth cluster is still needed; cut shorter.
+    vol.truncate_file("/CLIP.MOV", CLUSTER as u32).unwrap();
+    vol.unmount().unwrap();
+    assert_eq!(free_of(&disk), free + 3);
+    assert_clean(&disk, "prealloc-truncate");
+
+    for len in [CLUSTER as u32, 0] {
+        let disk = preallocated();
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        vol.truncate_file("/CLIP.MOV", len).unwrap();
+        vol.unmount().unwrap();
+        let freed = 4 - len.div_ceil(CLUSTER as u32);
+        assert_eq!(free_of(&disk), free + freed, "truncate to {len}");
+        assert_clean(&disk, "prealloc-same-size");
+    }
+
+    let disk = preallocated();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.remove("/CLIP.MOV").unwrap();
+    vol.unmount().unwrap();
+    assert_eq!(free_of(&disk), free + 4);
+    assert_clean(&disk, "prealloc-delete");
+}

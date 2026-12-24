@@ -56,15 +56,16 @@ impl FatVolume<'_> {
             let target = v.target(path)?;
             let len = len as usize;
             match len.checked_sub(target.size) {
-                Some(0) => Ok(()),
-                Some(more) => v.extend(
+                // Same size: only preallocated clusters are left to free.
+                Some(0) if target.chain.len() <= len.div_ceil(v.geo.cluster_bytes()) => Ok(()),
+                Some(more @ 1..) => v.extend(
                     &target,
                     &Tail {
                         data: &[],
                         len: more,
                     },
                 ),
-                None => v.shrink(&target, len),
+                _ => v.shrink(&target, len),
             }
         })
     }

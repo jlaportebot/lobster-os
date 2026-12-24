@@ -5,11 +5,11 @@
 //! the chain is never freed. A mark on the only name means the rename did not
 //! happen, and is cleared. Anything else the survey cannot explain, two
 //! unmarked names included, makes the volume read-only. Clusters nothing
-//! refers to are counted and left alone.
+//! refers to are counted and left alone, and no chain is ever shortened.
 
 use super::dir::{DIR_ENTRY_SIZE, MOVING, OFF_TENTHS};
 use super::directory::{Found, Slot};
-use super::fat::{FAT_BAD, FAT_EOC_MIN, FAT_FREE, FIRST_DATA_CLUSTER};
+use super::fat::{FAT_BAD, FAT_FREE, FIRST_DATA_CLUSTER};
 use super::names::fold;
 use super::{FatError, FatVolume};
 use alloc::collections::BTreeMap;
@@ -31,8 +31,9 @@ pub struct RepairReport {
     pub fixed_parents: u32,
     /// Long-name slots without a short entry that were removed.
     pub orphan_slots: u32,
-    /// Files whose chain was cut back to their size.
-    pub trimmed_files: u32,
+    /// Files with more clusters than their size needs. That is valid (cameras
+    /// preallocate), so they are counted and left as they are.
+    pub longer_than_needed: u32,
     /// Allocated clusters nothing refers to. They are not freed.
     pub lost_clusters: u32,
 }
@@ -82,7 +83,6 @@ struct Survey {
     /// Directories whose ".." must name the parent given.
     parents: Vec<(u32, u32)>,
     /// Clusters that must become the end of their chain.
-    trims: Vec<u32>,
     report: RepairReport,
 }
 
@@ -161,7 +161,6 @@ impl FatVolume<'_> {
             seconds: Vec::new(),
             stale: Vec::new(),
             parents: Vec::new(),
-            trims: Vec::new(),
             report: RepairReport::default(),
         };
         survey.firsts.insert(root);
@@ -238,10 +237,8 @@ impl FatVolume<'_> {
         if chain.len() < need {
             return Err(FatError::Corrupt("file size exceeds its cluster chain"));
         }
-        if need > 0 && chain.len() > need {
-            survey.trims.push(chain[need - 1]);
-            survey.report.trimmed_files += 1;
-            survey.report.lost_clusters += (chain.len() - need) as u32;
+        if chain.len() > need {
+            survey.report.longer_than_needed += 1;
         }
         Ok(())
     }
@@ -346,9 +343,6 @@ impl FatVolume<'_> {
         }
         for found in &survey.marked {
             self.patch_slot(found.slot(), |raw| raw[OFF_TENTHS] = 0)?;
-        }
-        for &cluster in &survey.trims {
-            self.staged.fat_alloc.insert(cluster, FAT_EOC_MIN);
         }
         self.staged.fsinfo = true;
         self.flush()?;
