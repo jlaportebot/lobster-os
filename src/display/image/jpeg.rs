@@ -7,6 +7,7 @@
 //! Malformed input always yields an [`ImageError`] instead of a panic.
 
 use super::{check_dimensions, Image, ImageError};
+use alloc::boxed::Box;
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -569,8 +570,8 @@ struct Decoder<'a> {
     data: &'a [u8],
     pos: usize,
     dqt: [Option<[u32; 64]>; 4],
-    dc_huff: [Option<HuffTable>; 4],
-    ac_huff: [Option<HuffTable>; 4],
+    dc_huff: [Option<Box<HuffTable>>; 4],
+    ac_huff: [Option<Box<HuffTable>>; 4],
     frame: Option<Frame>,
     planes: Option<Vec<Plane>>,
     scan_comps: [ScanComp; 3],
@@ -745,7 +746,7 @@ impl<'a> Decoder<'a> {
             if i + count > payload.len() {
                 return Err(ImageError::Corrupt("short Huffman table symbols"));
             }
-            let table = HuffTable::build(&bits, &payload[i..i + count])?;
+            let table = Box::new(HuffTable::build(&bits, &payload[i..i + count])?);
             i += count;
             match tc {
                 0 => self.dc_huff[th] = Some(table),

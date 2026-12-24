@@ -422,13 +422,11 @@ fn copy_cached_row(cache: &[u32], width: u32, x0: u32, y: u32, dst: &mut [u32]) 
 /// `back_buf` must point to a writable buffer of at least
 /// `fb.width * fb.height` pixels for the duration of the call.
 pub unsafe fn paint(fb: &crate::display::fb::FramebufferInfo, back_buf: *mut u32) {
-    let row_pixels = fb.width as usize;
-    let mut row_buf: [u32; 1920] = [0; 1920];
-    let count = row_pixels.min(1920);
-
+    let width = fb.width as usize;
     for y in 0..fb.height as usize {
-        stored_row(0, y as u32, &mut row_buf[..count]);
-        core::ptr::copy_nonoverlapping(row_buf.as_ptr(), back_buf.add(y * row_pixels), count);
+        // SAFETY: the caller guarantees `width * height` writable pixels.
+        let row = core::slice::from_raw_parts_mut(back_buf.add(y * width), width);
+        stored_row(0, y as u32, row);
     }
 }
 
@@ -475,29 +473,31 @@ pub fn erase_region(x: u32, y: u32, w: u32, h: u32) {
     if x2 <= x1 || y2 <= y1 {
         return;
     }
-    let mut row_buf: [u32; 1920] = [0; 1920];
     for row in y1..y2 {
-        let seg_w = (x2 - x1).min(1920) as usize;
-        stored_row(x1, row, &mut row_buf[..seg_w]);
-        graphics::blit_stored(&fb, x1, row, &row_buf[..seg_w], seg_w as u32, 1);
+        blit_row(&fb, x1, row, x2 - x1);
     }
 }
 
 /// Paint the wallpaper into a render target (only its clip is touched).
 pub fn paint_into(target: &crate::display::fb::FramebufferInfo) {
     let width = target.clip_x1.saturating_sub(target.clip_x0);
-    let mut row_buf: [u32; 1920] = [0; 1920];
-    let count = width.min(1920);
     for y in target.clip_y0..target.clip_y1 {
-        stored_row(target.clip_x0, y, &mut row_buf[..count as usize]);
-        graphics::blit_stored(
-            target,
-            target.clip_x0,
-            y,
-            &row_buf[..count as usize],
-            count as u32,
-            1,
-        );
+        blit_row(target, target.clip_x0, y, width);
+    }
+}
+
+/// Pixels of a row handled at a time, to keep the stack frame small.
+const ROW_CHUNK: usize = 512;
+
+/// Copy `width` wallpaper pixels of row `y`, from column `x0`, to the target.
+fn blit_row(fb: &crate::display::fb::FramebufferInfo, x0: u32, y: u32, width: u32) {
+    let mut chunk = [0u32; ROW_CHUNK];
+    let mut done = 0;
+    while done < width {
+        let len = (width - done).min(ROW_CHUNK as u32);
+        stored_row(x0 + done, y, &mut chunk[..len as usize]);
+        graphics::blit_stored(fb, x0 + done, y, &chunk[..len as usize], len, 1);
+        done += len;
     }
 }
 

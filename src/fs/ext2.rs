@@ -287,8 +287,10 @@ pub struct Ext2FileSystem {
     pub inode_size: u16,
     pub num_groups: u32,
     pub superblock: Ext2Superblock,
-    pub group_descs: [Ext2GroupDesc; MAX_BLOCK_GROUPS],
-    pub(crate) inode_cache: [InodeCacheEntry; INODE_CACHE_SIZE],
+    /// `MAX_BLOCK_GROUPS` entries. This and the inode cache live on the heap:
+    /// by value the filesystem would not fit a thread's stack.
+    pub group_descs: alloc::vec::Vec<Ext2GroupDesc>,
+    pub(crate) inode_cache: alloc::vec::Vec<InodeCacheEntry>,
     pub inode_cache_idx: usize,
     /// Block bitmap cache, one full bitmap block per group. A group's entry
     /// stays empty until `bitmap_loaded` says it was read from disk.
@@ -786,7 +788,7 @@ impl Ext2FileSystem {
         sb: &Ext2Superblock,
         block_size: u32,
         num_groups: usize,
-    ) -> Result<[Ext2GroupDesc; MAX_BLOCK_GROUPS], VfsError> {
+    ) -> Result<alloc::vec::Vec<Ext2GroupDesc>, VfsError> {
         let gdt_size = num_groups * GROUP_DESC_SIZE;
         let mut gdt_buf = block_buf();
         if num_groups > MAX_BLOCK_GROUPS || gdt_size > gdt_buf.len() {
@@ -800,7 +802,7 @@ impl Ext2FileSystem {
             gdt_block * block_size as u64,
             &mut gdt_buf[..gdt_size],
         )?;
-        let mut group_descs = [Ext2GroupDesc::default(); MAX_BLOCK_GROUPS];
+        let mut group_descs = alloc::vec![Ext2GroupDesc::default(); MAX_BLOCK_GROUPS];
         for (i, desc) in group_descs.iter_mut().enumerate().take(num_groups) {
             // SAFETY: Ext2GroupDesc is repr(C, packed) plain-old-data and the
             // slice holds GROUP_DESC_SIZE bytes for every group below num_groups.
@@ -854,7 +856,7 @@ impl Ext2FileSystem {
             num_groups,
             superblock,
             group_descs,
-            inode_cache: [InodeCacheEntry {
+            inode_cache: alloc::vec![InodeCacheEntry {
                 inode_num: 0,
                 inode: unsafe { core::mem::zeroed() },
                 dirty: false,
