@@ -286,7 +286,7 @@ pub struct Ext2FileSystem {
     pub inodes_per_group: u32,
     pub inode_size: u16,
     pub num_groups: u32,
-    pub superblock: Ext2Superblock,
+    pub superblock: alloc::boxed::Box<Ext2Superblock>,
     /// `MAX_BLOCK_GROUPS` entries. This and the inode cache live on the heap:
     /// by value the filesystem would not fit a thread's stack.
     pub group_descs: alloc::vec::Vec<Ext2GroupDesc>,
@@ -300,7 +300,7 @@ pub struct Ext2FileSystem {
     pub bitmap_loaded: [bool; MAX_BLOCK_GROUPS],
     pub inode_bitmap_loaded: [bool; MAX_BLOCK_GROUPS],
     /// In-memory write-ahead ring (see the journal section below)
-    journal_entries: [JournalEntry; JOURNAL_SIZE],
+    journal_entries: alloc::vec::Vec<JournalEntry>,
     journal_data: alloc::vec::Vec<[u8; JOURNAL_BLOCK_SIZE]>,
     journal_head: usize,
     journal_tail: usize,
@@ -854,7 +854,7 @@ impl Ext2FileSystem {
             inodes_per_group,
             inode_size,
             num_groups,
-            superblock,
+            superblock: alloc::boxed::Box::new(superblock),
             group_descs,
             inode_cache: alloc::vec![InodeCacheEntry {
                 inode_num: 0,
@@ -867,7 +867,7 @@ impl Ext2FileSystem {
             inode_bitmaps: (0..num_groups_usize).map(|_| Vec::new()).collect(),
             bitmap_loaded: [false; MAX_BLOCK_GROUPS],
             inode_bitmap_loaded: [false; MAX_BLOCK_GROUPS],
-            journal_entries: [JournalEntry {
+            journal_entries: alloc::vec![JournalEntry {
                 entry_type: JournalEntryType::None,
                 block_num: 0,
                 inode_num: 0,

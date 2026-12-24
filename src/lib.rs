@@ -598,6 +598,37 @@ fn init_filesystem() -> bool {
     false
 }
 
+/// GENET and WiFi interfaces and the protocol stack (not emulated in QEMU).
+#[cfg(all(target_arch = "aarch64", not(feature = "qemu_raspi5b")))]
+#[inline(never)]
+fn init_network() {
+    crate::println!("[iface] Registering network interfaces...");
+    unsafe { crate::net::iface::init() };
+    crate::println!("[net] Initializing network stack...");
+    unsafe { crate::net::init() };
+}
+
+/// SD card, its partitions and the persistent /etc (not emulated in QEMU).
+#[cfg(all(target_arch = "aarch64", not(feature = "qemu_raspi5b")))]
+#[inline(never)]
+fn init_emmc() {
+    crate::println!("[emmc] Initializing eMMC2 controller...");
+    unsafe {
+        if let Err(e) = crate::drivers::emmc::init() {
+            crate::println!("[emmc] eMMC init failed: {:?}", e);
+        } else {
+            crate::println!("[emmc] eMMC2 controller ready");
+            if let Err(e) = crate::fs::block_dev::register_partitions(0) {
+                crate::println!("[emmc] partition scan failed: {:?}", e);
+            }
+        }
+    }
+
+    // 18. Mount persistent /etc from ext2 partition (if available)
+    crate::println!("[ext2] Probing for persistent /etc filesystem...");
+    crate::fs::ext2::probe_and_mount_etc();
+}
+
 /// Kernel initialization entry point — called by the binary
 /// This is the real kernel initialization for AArch64
 #[cfg(target_arch = "aarch64")]
@@ -738,38 +769,15 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::println!("[net] QEMU mode: skipping WiFi/SDIO initialization");
     }
 
-    // 16. Network stack — no GENET/WiFi emulated in QEMU, skip entirely
     #[cfg(not(feature = "qemu_raspi5b"))]
-    {
-        crate::println!("[iface] Registering network interfaces...");
-        unsafe { crate::net::iface::init() };
-        crate::println!("[net] Initializing network stack...");
-        unsafe { crate::net::init() };
-    }
+    init_network();
     #[cfg(feature = "qemu_raspi5b")]
     {
         crate::println!("[net] QEMU mode: skipping network stack (no GENET/WiFi)");
     }
 
-    // 17. Initialize eMMC/SD card — no SDHCI emulated in QEMU, skip
     #[cfg(not(feature = "qemu_raspi5b"))]
-    {
-        crate::println!("[emmc] Initializing eMMC2 controller...");
-        unsafe {
-            if let Err(e) = crate::drivers::emmc::init() {
-                crate::println!("[emmc] eMMC init failed: {:?}", e);
-            } else {
-                crate::println!("[emmc] eMMC2 controller ready");
-                if let Err(e) = crate::fs::block_dev::register_partitions(0) {
-                    crate::println!("[emmc] partition scan failed: {:?}", e);
-                }
-            }
-        }
-
-        // 18. Mount persistent /etc from ext2 partition (if available)
-        crate::println!("[ext2] Probing for persistent /etc filesystem...");
-        crate::fs::ext2::probe_and_mount_etc();
-    }
+    init_emmc();
     #[cfg(feature = "qemu_raspi5b")]
     {
         // The disk itself was mounted right after vfs::init() (step 8).
