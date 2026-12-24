@@ -2735,8 +2735,12 @@ unsafe fn wifi_save_network(ssid: &[u8], password: &[u8]) -> Result<(), WifiErro
 
     // Read existing profiles
     let mut existing_profiles = alloc::vec::Vec::new();
-    if let Ok(data) = read_file("/etc/wifi/known_networks") {
-        let content = core::str::from_utf8(&data).unwrap_or("");
+    // The file is rewritten below, so it must be read whole or left alone.
+    let data: alloc::vec::Vec<u8> = read_file("/etc/wifi/known_networks")
+        .or_else(crate::fs::vfs::missing_as_empty)
+        .map_err(|_| WifiError::NoData)?;
+    {
+        let content = core::str::from_utf8(&data).map_err(|_| WifiError::NoData)?;
         let mut current_ssid = alloc::vec::Vec::new();
         let mut current_password = alloc::vec::Vec::new();
         let mut in_network_section = false;

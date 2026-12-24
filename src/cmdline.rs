@@ -257,6 +257,11 @@ impl SerialLine {
         self.not_ascii = true;
     }
 
+    /// Whether [`SerialLine::finish`] would refuse the line.
+    pub fn is_refused(&self) -> bool {
+        self.not_ascii || self.excess > 0
+    }
+
     /// Remove the last byte; true if it was a kept one, so it is on screen.
     pub fn backspace(&mut self) -> bool {
         if self.excess > 0 {

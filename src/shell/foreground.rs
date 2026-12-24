@@ -36,6 +36,13 @@ pub(crate) fn is_gui_executing() -> bool {
     GUI_EXECUTING.load(Ordering::Relaxed)
 }
 
+/// Whether program `pid` was started from the Terminal window, which gives it
+/// no keyboard to read: it must not wait for one.
+pub(crate) fn started_in_terminal(pid: crate::sched::Pid) -> bool {
+    is_gui_executing()
+        || (FROM_GUI.load(Ordering::Relaxed) && preempt::foreground_pid() == Some(pid))
+}
+
 /// True while a foreground `run` job is executing.
 pub fn is_active() -> bool {
     preempt::foreground_pid().is_some()
