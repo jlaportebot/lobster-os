@@ -22,6 +22,8 @@ const DELETED: u8 = 0xE5;
 /// First name byte of the slot that ends a directory.
 const END: u8 = 0;
 const OFF_ATTR: usize = 11;
+/// Offset of the short-name checksum in a long-name slot.
+const OFF_LFN_CHECKSUM: usize = 13;
 const ATTR_VOLUME: u8 = 0x08;
 const ATTR_LFN: u8 = 0x0F;
 const ATTR_MASK: u8 = 0x3F;
@@ -101,23 +103,40 @@ impl Scanner {
         self.long.push((slot, copy));
     }
 
-    fn push_entry(&mut self, slot: Slot, raw: &[u8]) -> Result<(), FatError> {
-        let entry = dir::parse_entry(raw)?;
+    /// True when the buffered slots are a whole set, in order, of the short
+    /// entry with this checksum. Anything else is an orphan.
+    fn long_set_belongs(&self, checksum: u8) -> bool {
+        let total = self.long.len();
+        self.long.iter().enumerate().all(|(i, (_, raw))| {
+            let first = if i == 0 { LFN_FIRST } else { 0 };
+            raw[0] == first | (total - i) as u8 && raw[OFF_LFN_CHECKSUM] == checksum
+        })
+    }
+
+    fn decode_long(&self, checksum: u8) -> Option<String> {
         let chunks: Vec<_> = self
             .long
             .iter()
             .filter_map(|(_, r)| dir::parse_lfn(r))
             .collect();
-        let decoded = dir::decode_lfn(&chunks, dir::lfn_checksum(&entry.name));
-        if decoded.is_none() {
+        match chunks.len() == self.long.len() {
+            true => dir::decode_lfn(&chunks, checksum),
+            false => None,
+        }
+    }
+
+    fn push_entry(&mut self, slot: Slot, raw: &[u8]) -> Result<(), FatError> {
+        let entry = dir::parse_entry(raw)?;
+        let checksum = dir::lfn_checksum(&entry.name);
+        if !self.long_set_belongs(checksum) {
             self.drop_long();
         }
-        // A long name with separators or "." would corrupt path handling.
-        let long = decoded.filter(|name| validate(name).is_ok());
-        let mut slots: Vec<Slot> = Vec::new();
-        if long.is_some() {
-            slots.extend(self.long.iter().map(|(s, _)| *s));
-        }
+        // A name we cannot show (bad UTF-16, an unknown slot type, path
+        // separators) still belongs to the entry; the 8.3 name stands in.
+        let long = self
+            .decode_long(checksum)
+            .filter(|name| validate(name).is_ok());
+        let mut slots: Vec<Slot> = self.long.iter().map(|(s, _)| *s).collect();
         slots.push(slot);
         self.long.clear();
         let name = long.unwrap_or_else(|| safe_short(&entry));

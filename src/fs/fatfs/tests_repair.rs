@@ -501,3 +501,47 @@ fn append_uses_and_truncate_and_delete_free_preallocated_clusters() {
     assert_eq!(free_of(&disk), free + 4);
     assert_clean(&disk, "prealloc-delete");
 }
+
+#[test]
+fn a_name_that_cannot_be_shown_is_kept_and_reached_by_its_short_name() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/photo X long name.jpg", b"picture")
+        .unwrap();
+    vol.unmount().unwrap();
+    let image = disk.image();
+    let root = cluster_offset(&image, 2);
+    let first = (root..root + 512)
+        .step_by(32)
+        .find(|&i| image[i + 11] == 0x0F && image[i] & 0x1F == 1)
+        .unwrap();
+    // An unpaired surrogate, which Windows allows in a name.
+    disk.patch(first + 3, &0xD800u16.to_le_bytes());
+    disk.patch(BOOT_STATE, &[BOOT_DIRTY]);
+    let dir = disk.image()[root..root + 512].to_vec();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    assert_eq!(vol.repair_report().orphan_slots, 0);
+    assert!(
+        disk.image()[root..root + 512] == dir,
+        "repair changed a name"
+    );
+    let names: Vec<String> = vol
+        .read_dir("/")
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    let path = format!("/{}", names[0]);
+    assert_eq!(vol.read_file(&path).unwrap(), b"picture");
+    // Removing the file takes its long-name slots with it.
+    vol.remove(&path).unwrap();
+    vol.unmount().unwrap();
+    let image = disk.image();
+    let live = image[root..root + 512]
+        .chunks_exact(32)
+        // The volume label stays.
+        .filter(|s| s[0] != 0 && s[0] != 0xE5 && s[11] != 0x08)
+        .count();
+    assert_eq!(live, 0, "long-name slots left behind");
+}
