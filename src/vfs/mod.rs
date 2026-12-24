@@ -24,12 +24,16 @@
 //! `Arc<Inode>` can lose its last reference, because that runs the file
 //! system's `evict`.
 
+pub mod attr;
 pub mod cache;
 pub mod cred;
 pub mod dentry;
+pub mod fdtable;
+pub mod file;
 pub mod inode;
 pub mod mount;
 pub mod ns;
+pub mod open;
 pub mod page;
 pub mod pageio;
 pub mod path;

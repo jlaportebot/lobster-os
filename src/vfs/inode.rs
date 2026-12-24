@@ -9,8 +9,9 @@
 
 use crate::sync::spinlock::Spinlock;
 use crate::vfs::cache::PageCache;
-use crate::vfs::page::{Page, PageCounts, PageData};
+use crate::vfs::file::FileOps;
 use crate::vfs::page::PAGE_SIZE;
+use crate::vfs::page::{Page, PageCounts, PageData};
 use crate::vfs::types::{Attr, Errno, FileKind, Result, Stat, StatFs};
 use crate::vfs::wait::SleepLock;
 use alloc::boxed::Box;
@@ -107,6 +108,11 @@ pub trait InodeOps: Send + Sync + 'static {
     /// The implementation itself, for a file system that needs its own state
     /// back from a second inode (the other directory of a rename).
     fn as_any(&self) -> &dyn Any;
+    /// Behaviour of an open file that is not plain cached data, as for a
+    /// device or a generated file.
+    fn open(&self, _inode: &Inode) -> Result<Option<Box<dyn FileOps>>> {
+        Ok(None)
+    }
     fn lookup(&self, _dir: &Inode, _name: &[u8]) -> Result<Arc<Inode>> {
         Err(Errno::ENOTDIR)
     }
