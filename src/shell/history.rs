@@ -18,23 +18,42 @@ const FILE_MODE: u32 = 0o600;
 /// Parts of a variable or query name that mark its value as secret.
 const SECRET_NAMES: &[&str] = &["auth", "key", "pass", "secret", "token"];
 
-/// Whether a command carries a password, token or key in its arguments, so
-/// that its line must not be kept. Every position is looked at, to see
-/// through `sudo`.
-pub fn takes_secret(args: &[&str]) -> bool {
-    (0..args.len()).any(|start| names_secret(&args[start..]))
+/// Whether a line carries a password, token or key in its arguments, so that
+/// it must not be kept. Each command of the line is looked at, from every word,
+/// to see through `sudo`.
+pub fn takes_secret(line: &str) -> bool {
+    let line = line.replace("&&", ";");
+    // The whole line too: a quoted password may hold a separator.
+    core::iter::once(line.as_str())
+        .chain(line.split([';', '|']))
+        .any(|part| {
+            let words: Vec<&str> = part
+                .split_whitespace()
+                .map(|word| word.trim_matches(['"', '\'']))
+                .collect();
+            (0..words.len()).any(|start| names_secret(&words[start..]))
+        })
 }
 
 /// Like [`takes_secret`] for the command starting at `words`.
 fn names_secret(words: &[&str]) -> bool {
-    match words {
-        ["wifi", "connect" | "save", _, _, ..] | ["gh", "auth", ..] => true,
-        ["login" | "su" | "passwd", _, _, ..] => true,
-        ["useradd", options @ ..] => options.iter().any(|o| o.starts_with("-p")),
-        ["set" | "export", value, ..] => value
+    let Some((first, rest)) = words.split_first() else {
+        return false;
+    };
+    if first.starts_with("--") && is_secret_name(first.split('=').next().unwrap_or(first)) {
+        return true;
+    }
+    // A path in front does not change which command it is.
+    match (first.rsplit('/').next().unwrap_or(first), rest) {
+        ("wifi", ["connect" | "save", _, _, ..]) | ("gh", ["auth", ..]) => true,
+        ("login" | "su" | "passwd", [_, _, ..]) => true,
+        ("useradd", options) => options.iter().any(|o| o.starts_with("-p")),
+        // `set` joins its words, so `NAME =x` sets `NAME `.
+        ("set" | "export", value) => value
+            .join(" ")
             .split_once('=')
             .is_some_and(|(name, _)| is_secret_name(name)),
-        ["curl" | "wget", options @ ..] => options.iter().any(|o| is_secret_option(o)),
+        ("curl" | "wget", options) => options.iter().any(|o| is_secret_option(o)),
         _ => false,
     }
 }
@@ -294,6 +313,16 @@ mod tests {
             "wget http://example.com/?token=hunter2",
             "curl -H Authorization:hunter2 http://example.com/",
             "echo a | wifi connect Home hunter2",
+            "export API_TOKEN =hunter2",
+            "wget --http-password=hunter2 http://example.com/",
+            "tool --token hunter2",
+            "tool --client-secret=hunter2",
+            "echo a;wifi connect Home hunter2",
+            "true && wifi connect Home hunter2",
+            "true&&wifi connect Home hunter2",
+            "/bin/wifi connect Home hunter2",
+            "wifi connect Home hunter2 > /tmp/out",
+            "pwd | gh auth login hunter2",
         ] {
             crate::shell::execute_for_gui(line);
             assert!(entries().iter().all(|e| !e.contains("hunter2")), "{line}");

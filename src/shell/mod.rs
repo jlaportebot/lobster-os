@@ -460,10 +460,7 @@ fn run_line(line: &str) -> Result<(), LineError> {
         None => (trimmed, false),
     };
     let stages = parse_pipeline(cmd_line)?;
-    let has_secret = stages
-        .iter()
-        .any(|stage| history::takes_secret(&stage.args[..stage.argc]));
-    if !has_secret && !is_refused_line(&stages) {
+    if !history::takes_secret(cmd_line) && !is_refused_line(&stages) {
         history::record(line);
     }
     // Published before dispatch so `run` can consume it, and always stored
