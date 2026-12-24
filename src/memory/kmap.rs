@@ -49,8 +49,8 @@ pub struct KernelLayout {
     pub text: PhysRange,
     /// Constants.
     pub rodata: PhysRange,
-    /// One guard page below each core's boot stack.
-    pub guards: [u64; 4],
+    /// The guard page below each core's boot stack and emergency stack.
+    pub guards: [u64; 8],
     /// End of the image and its stacks: everything below is mapped by page.
     pub image_end: u64,
     /// Bytes of RAM.
@@ -116,7 +116,9 @@ mod tests {
             start: 0x20_0000,
             end: 0x24_0000,
         },
-        guards: [0x30_0000, 0x70_1000, 0xB0_2000, 0xF0_3000],
+        guards: [
+            0x2F_0000, 0x2F_5000, 0x2F_A000, 0x2F_F000, 0x30_0000, 0x70_1000, 0xB0_2000, 0xF0_3000,
+        ],
         image_end: 0x130_4000,
         ram_size: 0x400_0000,
     };

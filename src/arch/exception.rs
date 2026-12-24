@@ -7,6 +7,7 @@
 //! - FIQs (fast interrupts)
 //! - SErrors (system errors)
 
+use crate::arch::fatal::{self, Fault};
 use crate::arch::gic;
 use crate::println;
 use crate::sched;
@@ -14,87 +15,89 @@ use crate::sched;
 /// ESR_EL1.EC values (Exception Class)
 const EC_SVC64: u32 = 0b010101; // SVC instruction from AArch64 (EL0 or EL1)
 const EC_DATA_ABORT_LOW: u32 = 0b100100; // Data Abort from lower EL
-const EC_DATA_ABORT_CUR: u32 = 0b100101; // Data Abort from current EL
 const EC_INSN_ABORT_LOW: u32 = 0b100000; // Instruction Abort from lower EL
-const EC_INSN_ABORT_CUR: u32 = 0b100001; // Instruction Abort from current EL
 const EC_PC_ALIGN: u32 = 0b100010; // PC Alignment fault
 const EC_SP_ALIGN: u32 = 0b100110; // SP Alignment fault
 #[allow(dead_code)]
 const EC_TRAP_FP: u32 = 0b111000;
 
-/// Synchronous exception handler (EL1h) — kernel-space fault
+/// SPSR.M of code running at EL1 on SP_EL0 (the kernel tasks).
+const SPSR_MODE_EL1T: u64 = 0b0100;
+
+/// Trap-frame word index of x30.
+const FRAME_LR_WORD: usize = 30;
+/// Trap-frame word index of SP_EL0 (byte offset 248).
+const FRAME_SP_EL0_WORD: usize = 31;
+
+/// The state of the interrupted kernel code, for the fatal report.
+///
+/// # Safety
+/// `regs` must be the live trap frame.
+unsafe fn kernel_fault(spsr: u64, elr: u64, esr: u64, far: u64, regs: *mut u64, sp: u64) -> Fault {
+    // SAFETY: the caller passes the frame the vector just wrote.
+    let (lr, sp_el0) = unsafe { (*regs.add(FRAME_LR_WORD), *regs.add(FRAME_SP_EL0_WORD)) };
+    let sp = if spsr & 0xF == SPSR_MODE_EL1T {
+        sp_el0
+    } else {
+        sp
+    };
+    Fault {
+        spsr,
+        elr,
+        esr,
+        far,
+        sp,
+        lr,
+    }
+}
+
+/// Synchronous exception taken at EL1. The kernel has no recoverable faults:
+/// its accesses to user memory walk the page tables first. So anything but an
+/// SVC halts; resuming would only repeat it.
+///
+/// # Safety
+/// Called from the vector with the live trap frame.
 #[no_mangle]
 pub unsafe extern "C" fn handle_sync_exception(
     spsr: u64,
     elr: u64,
     esr: u64,
     far: u64,
-    _regs: *mut u64,
+    regs: *mut u64,
+    sp: u64,
 ) {
-    let ec = ((esr >> 26) & 0x3F) as u32;
-    let iss = (esr & 0x1FFFFFF) as u32;
-
-    match ec {
-        EC_SVC64 => {
-            let svc_num = iss & 0xFFFF;
-            println!(
-                "[exception] SVC #{} from EL1 (unexpected in kernel)",
-                svc_num
-            );
-        }
-        EC_DATA_ABORT_CUR => {
-            let wnr = (iss >> 6) & 1; // Write not Read
-            let access_type = if wnr != 0 { "write" } else { "read" };
-            println!(
-                "[exception] Data Abort ({}) at ELR={:#018x} FAR={:#018x}",
-                access_type, elr, far
-            );
-            println!(
-                "[exception] ESR={:#018x} (EC={}, ISS={:#010x}) SPSR={:#018x}",
-                esr, ec, iss, spsr
-            );
-            // Do not halt — allow continued execution for bring-up debugging.
-        }
-        EC_INSN_ABORT_CUR => {
-            println!(
-                "[exception] Instruction Abort at ELR={:#018x} FAR={:#018x}",
-                elr, far
-            );
-            loop {
-                crate::arch::cpu::wfe();
-            }
-        }
-        EC_PC_ALIGN => {
-            println!("[exception] PC Alignment Fault at ELR={:#018x}", elr);
-            loop {
-                crate::arch::cpu::wfe();
-            }
-        }
-        EC_SP_ALIGN => {
-            println!("[exception] SP Alignment Fault at ELR={:#018x}", elr);
-            loop {
-                crate::arch::cpu::wfe();
-            }
-        }
-        _ => {
-            println!(
-                "[exc] EC={:#04x} ISS={:#010x} SPSR={:#018x} FAR={:#018x} ELR={:#018x} IL={}",
-                ec,
-                iss,
-                spsr,
-                far,
-                elr,
-                (spsr >> 20) & 1
-            );
-            println!(
-                "[exception] regs[0]={:#018x} regs[1]={:#018x} regs[29]={:#018x}",
-                if _regs.is_null() { 0 } else { *_regs.add(0) },
-                if _regs.is_null() { 0 } else { *_regs.add(1) },
-                if _regs.is_null() { 0 } else { *_regs.add(29) }
-            );
-            // Bring-up: do not halt; the caller context resumes.
-        }
+    if ((esr >> 26) & 0x3F) as u32 == EC_SVC64 {
+        println!(
+            "[exception] SVC #{} from EL1 (unexpected in kernel)",
+            esr & 0xFFFF
+        );
+        return;
     }
+    // SAFETY: forwarded from the vector.
+    let fault = unsafe { kernel_fault(spsr, elr, esr, far, regs, sp) };
+    fatal::halt(&fault, fatal::cause(esr));
+}
+
+/// An exception taken at EL1 with SP outside this core's stack; the vector has
+/// already moved to the emergency stack. `sp` is the value it found.
+///
+/// # Safety
+/// Called from the vector with the live trap frame.
+#[no_mangle]
+pub unsafe extern "C" fn handle_bad_stack(
+    spsr: u64,
+    elr: u64,
+    esr: u64,
+    far: u64,
+    regs: *mut u64,
+    sp: u64,
+) -> ! {
+    // SAFETY: forwarded from the vector.
+    let fault = unsafe { kernel_fault(spsr, elr, esr, far, regs, sp) };
+    fatal::halt(
+        &fault,
+        "kernel stack pointer out of range (stack overflow?)",
+    )
 }
 
 /// Synchronous exception from EL0 — dispatches syscalls
@@ -399,14 +402,20 @@ pub unsafe extern "C" fn handle_fiq(_spsr: u64, _elr: u64, _esr: u64, _far: u64,
     println!("[fiq] Unexpected FIQ!");
 }
 
-/// SError handler
+/// SError handler: the fault is asynchronous and the state unknown, so halt.
+///
+/// # Safety
+/// Called from the vector with the live trap frame.
 #[no_mangle]
-pub unsafe extern "C" fn handle_serror(_spsr: u64, elr: u64, esr: u64, _far: u64, _regs: *mut u64) {
-    println!(
-        "[serror] System Error at ELR={:#018x} ESR={:#018x}",
-        elr, esr
-    );
-    loop {
-        crate::arch::cpu::wfe();
-    }
+pub unsafe extern "C" fn handle_serror(
+    spsr: u64,
+    elr: u64,
+    esr: u64,
+    far: u64,
+    regs: *mut u64,
+    sp: u64,
+) {
+    // SAFETY: forwarded from the vector.
+    let fault = unsafe { kernel_fault(spsr, elr, esr, far, regs, sp) };
+    fatal::halt(&fault, "system error");
 }

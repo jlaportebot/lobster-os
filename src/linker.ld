@@ -53,6 +53,12 @@ SECTIONS
   } :data
 
   . = ALIGN(4096);
+  /* One emergency stack per core for faults that find SP unusable, each above
+   * an unmapped guard page. */
+  __emergency_stride = 0x1000 + 0x4000;
+  __emergency_start = .;
+  . += 4 * __emergency_stride;
+  __emergency_end = .;
   __kernel_end = .;
 
   /* One stack per core, each above an unmapped guard page. */

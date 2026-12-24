@@ -35,6 +35,9 @@
     .equ BOOT_DEV_RASPI4,    3
     .equ BOOT_DEV_SOC,       65
     .equ PAGE_BYTES,         4096
+    // The guard below each stack (linker.ld) and the size of a trap frame.
+    .equ GUARD_BYTES,        4096
+    .equ FRAME_BYTES,        272
     .equ GIB_SHIFT,          30
     .equ PSTATE_EL1H_MASKED, 0x3C5
     .equ PSTATE_EL2H_MASKED, 0x3C9
@@ -168,7 +171,7 @@ _boot:
     bl      secondary_core_init
     b       .Lhang
 
-// Zero and fill the four boot tables and the empty reserved root (MMU off).
+// Zero and fill the four boot tables (MMU off).
 .Lbuild_boot_tables:
     PIC_ADDR x0, __boot_tables_start
     PIC_ADDR x1, __boot_tables_end
@@ -265,6 +268,11 @@ __boot_l0_low:    .skip PAGE_BYTES
 __boot_l0_high:   .skip PAGE_BYTES
 __boot_l1_ram:    .skip PAGE_BYTES
 __boot_l1_device: .skip PAGE_BYTES
+    .popsection
+
+// The empty TTBR0 root. Nothing writes it, so it lives with the constants.
+    .pushsection .rodata.reserved_root, "a"
+    .balign PAGE_BYTES
     .global __reserved_root
 __reserved_root:  .skip PAGE_BYTES
     .popsection
@@ -407,8 +415,59 @@ exception_vector_table:
     add     sp, sp, #272
 .endm
 
-.Lsync_el1h:
+// First thing on any exception from EL1: before anything is stored, make sure
+// SP points into this core's stack with room for a frame. If it does not
+// (overflow, or SP gone wild), move to the emergency stack and halt. x0 and x1
+// are parked in thread registers the kernel has no other use for; TPIDRRO_EL0
+// is EL0-readable, so it is cleared again.
+.macro CHECK_KERNEL_SP
+    msr     TPIDR_EL1, x0
+    msr     TPIDRRO_EL0, x1
+    mrs     x0, MPIDR_EL1
+    and     x0, x0, #0xFF
+    ldr     x1, =__stack_stride
+    mul     x0, x0, x1
+    adrp    x1, __stack_start
+    add     x1, x1, :lo12:__stack_start
+    add     x1, x1, x0                    // this core's guard page
+    mov     x0, sp
+    sub     x0, x0, x1
+    sub     x0, x0, #GUARD_BYTES          // wraps if SP is in or below the guard
+    sub     x0, x0, #FRAME_BYTES          // wraps if no frame fits
+    ldr     x1, =__stack_stride
+    sub     x1, x1, #GUARD_BYTES
+    sub     x1, x1, #FRAME_BYTES
+    cmp     x0, x1
+    b.hi    .Lbad_stack
+    mrs     x1, TPIDRRO_EL0
+    msr     TPIDRRO_EL0, xzr
+    mrs     x0, TPIDR_EL1
+.endm
+
+.Lbad_stack:
+    mrs     x0, MPIDR_EL1
+    and     x0, x0, #0xFF
+    add     x0, x0, #1
+    ldr     x1, =__emergency_stride
+    mul     x0, x0, x1
+    adrp    x1, __emergency_start
+    add     x1, x1, :lo12:__emergency_start
+    add     x1, x1, x0                    // top of this core's emergency stack
+    mov     x0, sp
+    mov     sp, x1
+    str     x0, [sp, #-16]!               // the SP that was found
+    mrs     x1, TPIDRRO_EL0
+    msr     TPIDRRO_EL0, xzr
+    mrs     x0, TPIDR_EL1
     SAVE_CONTEXT
+    ldr     x5, [sp, #FRAME_BYTES]
+    bl      handle_bad_stack
+    b       .Lhang
+
+.Lsync_el1h:
+    CHECK_KERNEL_SP
+    SAVE_CONTEXT
+    add     x5, sp, #FRAME_BYTES
     bl      handle_sync_exception
     RESTORE_CONTEXT
     eret
@@ -429,19 +488,23 @@ exception_vector_table:
     b       .Lserror_el1h
 
 .Lirq_el1h:
+    CHECK_KERNEL_SP
     SAVE_CONTEXT
     bl      handle_irq
     RESTORE_CONTEXT
     eret
 
 .Lfiq_el1h:
+    CHECK_KERNEL_SP
     SAVE_CONTEXT
     bl      handle_fiq
     RESTORE_CONTEXT
     eret
 
 .Lserror_el1h:
+    CHECK_KERNEL_SP
     SAVE_CONTEXT
+    add     x5, sp, #FRAME_BYTES
     bl      handle_serror
     RESTORE_CONTEXT
     eret
@@ -517,6 +580,7 @@ exception_vector_table:
 
 .Lserror_el0_64:
     SAVE_CONTEXT
+    add     x5, sp, #FRAME_BYTES
     bl      handle_serror
     RESTORE_CONTEXT
     eret

@@ -151,6 +151,8 @@ extern "C" {
     static __rodata_end: u8;
     static __stack_start: u8;
     static __stack_end: u8;
+    static __emergency_start: u8;
+    static __emergency_end: u8;
     static __reserved_root: u8;
     /// `boot.S`: switch TTBR1. Only callable through its physical address.
     fn __replace_ttbr1(root: u64, empty: u64);
@@ -170,10 +172,19 @@ fn kernel_layout(ram_size: u64) -> KernelLayout {
     unsafe {
         let stacks = image_range(&__stack_start, &__stack_end);
         let stride = (stacks.end - stacks.start) / 4;
+        let emergency = image_range(&__emergency_start, &__emergency_end);
+        let emergency_stride = (emergency.end - emergency.start) / 4;
         KernelLayout {
             text: image_range(&__text_start, &__text_end),
             rodata: image_range(&__rodata_start, &__rodata_end),
-            guards: core::array::from_fn(|core| stacks.start + core as u64 * stride),
+            guards: core::array::from_fn(|i| {
+                let core = i as u64 % 4;
+                if i < 4 {
+                    stacks.start + core * stride
+                } else {
+                    emergency.start + core * emergency_stride
+                }
+            }),
             image_end: stacks.end,
             ram_size,
         }
