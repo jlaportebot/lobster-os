@@ -162,9 +162,6 @@ fn pump_scene_input(user_only: bool) {
     if input::poll_count() > 0 && input::action_count() > 0 {
         dirty::mark();
     }
-    if window_frame::animating() {
-        dirty::mark();
-    }
 }
 
 /// One frame: input, app redraws, then composition of what changed.
@@ -185,7 +182,6 @@ fn tick_frame(user_only: bool) {
     let content_dirty = dirty::should_render_static();
     render_apps(content_dirty);
     if !user_only {
-        window_frame::tick_animations();
         crate::apps::clock::tick();
         notifications::tick();
         desktop_icons::tick();

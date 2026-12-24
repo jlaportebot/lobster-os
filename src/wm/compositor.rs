@@ -8,7 +8,7 @@ use crate::sync::spinlock::Spinlock;
 use crate::wm::scene;
 
 /// Maximum number of windows the stack tracks.
-const MAX_LAYERS: usize = 32;
+pub(super) const MAX_LAYERS: usize = 32;
 
 /// One window as the compositor sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
