@@ -387,7 +387,7 @@ pub fn composite_covered(fb: &FramebufferInfo, x: u32, y: u32, src: &[u32], cove
 
 /// All four channels of a premultiplied pixel times `alpha` / 255.
 #[inline]
-fn scale_premul(pixel: u32, alpha: u32) -> u32 {
+pub(crate) fn scale_premul(pixel: u32, alpha: u32) -> u32 {
     let scale = |shift: u32| ((((pixel >> shift) & 0xFF) * alpha + 127) / FULL_ALPHA) << shift;
     scale(24) | scale(16) | scale(8) | scale(0)
 }

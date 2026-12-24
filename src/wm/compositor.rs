@@ -165,6 +165,12 @@ pub fn layer_z_order(id: u32) -> u32 {
         .map_or(0, |layer| layer.z_order)
 }
 
+/// One window of the stack.
+#[must_use]
+pub fn layer(id: u32) -> Option<Layer> {
+    LAYERS.lock().iter().find(|layer| layer.id == id).copied()
+}
+
 /// Visible windows sorted bottom-most first (the order to paint them in).
 #[must_use]
 pub fn visible_layers_bottom_to_top() -> Layers {

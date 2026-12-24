@@ -27,6 +27,7 @@ pub fn perform(action: Action) {
         Action::Accent(i) => set_accent(i),
         Action::Wallpaper(i) => set_wallpaper(i),
         Action::LargeText => toggle_large_text(),
+        Action::ReducedMotion => toggle_reduced_motion(),
         Action::ResolutionMenu => toggle_resolution_menu(st),
         Action::ResolutionPick(i) => pick_resolution(st, i),
         Action::ResolutionKeep => keep_resolution(st),
@@ -78,6 +79,12 @@ fn set_accent(index: u8) {
 
 fn set_wallpaper(index: u8) {
     wallpaper::set_index(usize::from(index));
+}
+
+fn toggle_reduced_motion() {
+    use crate::wm::config;
+    config::set_reduced_motion(!config::reduced_motion());
+    super::store::save();
 }
 
 fn toggle_large_text() {

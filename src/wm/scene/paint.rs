@@ -24,11 +24,15 @@ pub struct WindowView<'a> {
     pub x: u32,
     /// Top edge on screen.
     pub y: u32,
-    /// Width of the surface.
+    /// Width on screen.
     pub w: u32,
-    /// Height of the surface.
+    /// Height on screen.
     pub h: u32,
-    /// `w * h` premultiplied pixels in the framebuffer's channel order.
+    /// Width and height of the surface; scaled to `w` by `h` when different.
+    pub source: (u32, u32),
+    /// Opacity of the whole window with its shadow.
+    pub alpha: u8,
+    /// `source.0 * source.1` premultiplied pixels in the framebuffer's channel order.
     pub pixels: &'a [u32],
     /// Every pixel of the surface has full alpha.
     pub is_opaque: bool,
@@ -68,7 +72,7 @@ impl WindowView<'_> {
 
     /// The parts that hide whatever lies beneath: all but the corners.
     fn hiding(&self) -> [Rect; 2] {
-        if !self.is_opaque {
+        if !self.is_opaque || self.alpha < u8::MAX {
             return [Rect::EMPTY; 2];
         }
         let r = self.radius();
@@ -138,13 +142,10 @@ fn paint_window(target: &FramebufferInfo, piece: Rect, window: &WindowView) {
         around.subtract(hole);
     }
     for &part in around.pieces() {
-        window.shadow.draw(
-            &clipped(target, part),
-            window.x,
-            window.y,
-            window.w,
-            window.h,
-        );
+        let place = (window.x, window.y, window.w, window.h);
+        window
+            .shadow
+            .draw(&clipped(target, part), place, window.alpha);
     }
     if piece.intersects(&window.bounds()) {
         draw_surface(target, window);
@@ -154,6 +155,10 @@ fn paint_window(target: &FramebufferInfo, piece: Rect, window: &WindowView) {
 
 /// Copy the surface's rows, blending the corner and translucent pixels.
 fn draw_surface(target: &FramebufferInfo, window: &WindowView) {
+    if window.source != (window.w, window.h) || window.alpha < u8::MAX {
+        draw_scaled(target, window);
+        return;
+    }
     let radius = window.radius();
     let first = target.clip_y0.saturating_sub(window.y);
     let last = target.clip_y1.saturating_sub(window.y).min(window.h);
@@ -167,6 +172,46 @@ fn draw_surface(target: &FramebufferInfo, window: &WindowView) {
         } else {
             draw_run(target, window.x, y, line, window.is_opaque);
         }
+    }
+}
+
+/// Pixels of a scaled row prepared at a time.
+const CHUNK: usize = 256;
+
+/// The surface scaled (nearest pixel) into the window's rectangle and faded;
+/// only animations take this path.
+fn draw_scaled(target: &FramebufferInfo, window: &WindowView) {
+    let (source_w, source_h) = window.source;
+    let first_row = target.clip_y0.saturating_sub(window.y);
+    let last_row = target.clip_y1.saturating_sub(window.y).min(window.h);
+    let first_col = target.clip_x0.saturating_sub(window.x);
+    let last_col = target.clip_x1.saturating_sub(window.x).min(window.w);
+    let mut chunk = [0u32; CHUNK];
+    for row in first_row..last_row {
+        let line = (u64::from(row) * u64::from(source_h) / u64::from(window.h)) as usize;
+        let line = &window.pixels[line * source_w as usize..][..source_w as usize];
+        for start in (first_col..last_col).step_by(CHUNK) {
+            let len = CHUNK.min((last_col - start) as usize);
+            for (col, out) in (start..).zip(&mut chunk[..len]) {
+                let from = u64::from(col) * u64::from(source_w) / u64::from(window.w);
+                let cover = u32::from(coverage_at(window, col, row));
+                let strength = (cover * u32::from(window.alpha) + 127) / 255;
+                *out = graphics::scale_premul(line[from as usize], strength);
+            }
+            graphics::composite_row(target, window.x + start, window.y + row, &chunk[..len]);
+        }
+    }
+}
+
+/// How much of the window's pixel at `col,row` lies inside its round corners.
+fn coverage_at(window: &WindowView, col: u32, row: u32) -> u8 {
+    let dx = col.min(window.w - 1 - col);
+    let dy = row.min(window.h - 1 - row);
+    let radius = window.radius();
+    if dx < radius && dy < radius {
+        corners::FILL[dy as usize][dx as usize]
+    } else {
+        u8::MAX
     }
 }
 
@@ -195,6 +240,10 @@ fn draw_corner_row(
     graphics::composite_covered(target, x, y, &line[right..], &mirrored);
 }
 
+fn faded(value: u8, by: u8) -> u8 {
+    ((u32::from(value) * u32::from(by) + 127) / 255) as u8
+}
+
 fn mirror(coverage: &[u8; RADIUS]) -> [u8; RADIUS] {
     let mut mirrored = *coverage;
     mirrored.reverse();
@@ -204,7 +253,8 @@ fn mirror(coverage: &[u8; RADIUS]) -> [u8; RADIUS] {
 /// The one-pixel line that separates a window from what is behind it.
 fn draw_edge(target: &FramebufferInfo, window: &WindowView) {
     let (x, y, w, h) = (window.x, window.y, window.w, window.h);
-    let Edge { color, alpha } = window.edge;
+    let color = window.edge.color;
+    let alpha = faded(window.edge.alpha, window.alpha);
     let r = window.radius();
     if alpha == 0 || w < 2 || h < 2 {
         return;
@@ -221,7 +271,8 @@ fn draw_edge(target: &FramebufferInfo, window: &WindowView) {
 }
 
 fn draw_edge_corners(target: &FramebufferInfo, window: &WindowView) {
-    let Edge { color, alpha } = window.edge;
+    let color = window.edge.color;
+    let alpha = faded(window.edge.alpha, window.alpha);
     for (row, coverage) in corners::EDGE.iter().enumerate() {
         let scaled = coverage.map(|c| ((u32::from(c) * u32::from(alpha) + 127) / 255) as u8);
         let mirrored = mirror(&scaled);

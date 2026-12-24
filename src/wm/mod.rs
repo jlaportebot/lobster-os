@@ -188,9 +188,10 @@ fn tick_frame(user_only: bool) {
         desktop_icons::tick();
     }
     damage_live_regions(content_dirty);
-    let presented = scene::compose();
+    let painted = scene::compose();
+    frame_probe::painted(painted);
     cursor::draw_software_cursor(&device);
-    if presented && crate::display::splash::is_done() {
+    if painted > 0 && crate::display::splash::is_done() {
         crate::display::splash::announce_desktop_ready_if_pending();
     }
 }

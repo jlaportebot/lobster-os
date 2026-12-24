@@ -581,14 +581,17 @@ fn cmd_frametimes(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     let report = frame_probe::report();
     let (interval, work) = (report.interval, report.work);
     out.puts(&alloc::format!(
-        "frametimes: n={} interval_us p50={} p95={} max={} work_us p50={} p95={} max={}\r\n",
+        "frametimes: n={} interval_us p50={} p95={} max={} work_us p50={} p95={} max={} painted_px p50={} p95={} max={}\r\n",
         report.frames,
         interval.p50,
         interval.p95,
         interval.max,
         work.p50,
         work.p95,
-        work.max
+        work.max,
+        report.painted.p50,
+        report.painted.p95,
+        report.painted.max
     ));
     0
 }

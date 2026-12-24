@@ -2,7 +2,7 @@
 //! used to skip pixels that an opaque window hides.
 
 /// Damage rectangles kept before they collapse into one bounding box.
-const MAX_DAMAGE_RECTS: usize = 8;
+const MAX_DAMAGE_RECTS: usize = 16;
 /// Pieces a [`Region`] may be cut into before it stops being refined.
 const MAX_PIECES: usize = 16;
 
@@ -62,6 +62,12 @@ impl Rect {
         }
     }
 
+    /// Number of pixels.
+    #[must_use]
+    pub fn area(&self) -> u64 {
+        u64::from(self.x1.saturating_sub(self.x0)) * u64::from(self.y1.saturating_sub(self.y0))
+    }
+
     /// The part inside a `w` by `h` screen.
     #[must_use]
     pub fn clamp_to(&self, w: u32, h: u32) -> Rect {
@@ -117,31 +123,35 @@ impl DamageList {
         }
     }
 
-    /// Add a rectangle, merging it with any it overlaps. When the list is
-    /// full everything collapses into one bounding box.
+    /// Add a rectangle. One that overlaps another is merged with it if the
+    /// bounding box is no larger than the two together; otherwise only the
+    /// part not covered yet is added, so that a move never repaints more than
+    /// the old and the new place. A full list collapses into one box.
     pub fn add(&mut self, rect: Rect) {
         if rect.is_empty() {
             return;
         }
-        let mut merged = rect;
-        let mut index = 0;
-        while index < self.len {
-            if self.rects[index].intersects(&merged) {
-                merged = merged.union(&self.rects[index]);
+        if let Some(index) = (0..self.len).find(|&i| self.rects[i].intersects(&rect)) {
+            let other = self.rects[index];
+            let both = other.union(&rect);
+            if both.area() <= other.area() + rect.area() {
                 self.len -= 1;
                 self.rects[index] = self.rects[self.len];
-                index = 0;
+                self.add(both);
             } else {
-                index += 1;
+                for part in rect.minus(&other) {
+                    self.add(part);
+                }
             }
+            return;
         }
         if self.len == MAX_DAMAGE_RECTS {
-            for other in &self.rects[..self.len] {
-                merged = merged.union(other);
-            }
+            let all = self.rects.iter().fold(rect, |all, other| all.union(other));
             self.len = 0;
+            self.add(all);
+            return;
         }
-        self.rects[self.len] = merged;
+        self.rects[self.len] = rect;
         self.len += 1;
     }
 
@@ -246,10 +256,42 @@ mod tests {
     fn overlapping_rects_merge_into_their_bounding_box() {
         let mut list = DamageList::new();
         list.add(rect(0, 0, 10, 10));
-        list.add(rect(5, 5, 20, 20));
+        list.add(rect(2, 0, 12, 10));
         let (rects, count) = list.take();
         assert_eq!(count, 1);
-        assert_eq!(rects[0], rect(0, 0, 20, 20));
+        assert_eq!(rects[0], rect(0, 0, 12, 10));
+    }
+
+    #[test]
+    fn a_move_never_damages_more_than_the_old_and_new_places() {
+        for offset in [1, 7, 40, 90, 99, 100, 150] {
+            let (old, new) = (
+                rect(0, 0, 100, 100),
+                rect(offset, offset, offset + 100, offset + 100),
+            );
+            let mut list = DamageList::new();
+            list.add(old);
+            list.add(new);
+            let (rects, count) = list.take();
+            let pieces = &rects[..count];
+            let painted: u64 = pieces.iter().map(Rect::area).sum();
+            assert!(painted <= old.area() + new.area(), "{offset}: {painted}");
+            for (i, a) in pieces.iter().enumerate() {
+                assert!(pieces[i + 1..].iter().all(|b| !a.intersects(b)), "{offset}");
+            }
+            for point in [
+                (0, 0),
+                (99, 99),
+                (offset, offset),
+                (offset + 99, offset + 99),
+            ] {
+                let pixel = rect(point.0, point.1, point.0 + 1, point.1 + 1);
+                assert!(
+                    pieces.iter().any(|piece| piece.intersects(&pixel)),
+                    "{offset} {point:?}"
+                );
+            }
+        }
     }
 
     #[test]

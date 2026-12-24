@@ -2,6 +2,7 @@
 //! one works. Read with the serial command `frametimes`.
 
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use crate::sync::Spinlock;
 
@@ -14,8 +15,9 @@ const TAIL: usize = 95;
 
 /// A ring of the last [`SAMPLES`] frames.
 pub struct FrameProbe {
-    /// `(interval since the previous start, time worked)` in microseconds.
-    samples: [(u32, u32); SAMPLES],
+    /// `(interval since the previous start, time worked, pixels painted)`, the
+    /// times in microseconds.
+    samples: [(u32, u32, u32); SAMPLES],
     len: usize,
     next: usize,
     last_start_us: Option<u64>,
@@ -41,6 +43,8 @@ pub struct Report {
     pub interval: Spread,
     /// Time from a frame start to its end.
     pub work: Spread,
+    /// Pixels repainted in the frame.
+    pub painted: Spread,
 }
 
 impl FrameProbe {
@@ -48,7 +52,7 @@ impl FrameProbe {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            samples: [(0, 0); SAMPLES],
+            samples: [(0, 0, 0); SAMPLES],
             len: 0,
             next: 0,
             last_start_us: None,
@@ -57,13 +61,14 @@ impl FrameProbe {
 
     /// Note a frame that ran from `start_us` to `end_us`. The first one after
     /// a reset has no interval and only sets the reference.
-    pub fn record(&mut self, start_us: u64, end_us: u64) {
+    pub fn record(&mut self, start_us: u64, end_us: u64, painted: u32) {
         let Some(previous) = self.last_start_us.replace(start_us) else {
             return;
         };
         self.samples[self.next] = (
             saturate(start_us.saturating_sub(previous)),
             saturate(end_us.saturating_sub(start_us)),
+            painted,
         );
         self.next = (self.next + 1) % SAMPLES;
         self.len = (self.len + 1).min(SAMPLES);
@@ -84,6 +89,7 @@ impl FrameProbe {
             frames: self.len,
             interval: spread(kept.iter().map(|sample| sample.0).collect()),
             work: spread(kept.iter().map(|sample| sample.1).collect()),
+            painted: spread(kept.iter().map(|sample| sample.2).collect()),
         }
     }
 }
@@ -115,9 +121,18 @@ fn spread(mut values: Vec<u32>) -> Spread {
 /// The desktop's probe.
 static DESKTOP: Spinlock<FrameProbe> = Spinlock::new(FrameProbe::new());
 
+/// Pixels repainted since the last [`record`].
+static PAINTED: AtomicU32 = AtomicU32::new(0);
+
+/// Count repainted pixels towards the current frame.
+pub fn painted(pixels: u64) {
+    PAINTED.fetch_add(saturate(pixels), Ordering::Relaxed);
+}
+
 /// Note one desktop frame.
 pub fn record(start_us: u64, end_us: u64) {
-    DESKTOP.lock().record(start_us, end_us);
+    let painted = PAINTED.swap(0, Ordering::Relaxed);
+    DESKTOP.lock().record(start_us, end_us, painted);
 }
 
 /// Forget the desktop's frames.
@@ -139,10 +154,10 @@ mod tests {
     fn percentiles_use_the_nearest_rank() {
         let mut probe = FrameProbe::new();
         let mut start = 0;
-        probe.record(start, start);
+        probe.record(start, start, 0);
         for step in 1..=100_u64 {
             start += step;
-            probe.record(start, start + 2 * step);
+            probe.record(start, start + 2 * step, 0);
         }
         let report = probe.report();
         assert_eq!(report.frames, 100);
@@ -153,10 +168,10 @@ mod tests {
     #[test]
     fn a_reset_forgets_the_frames_and_the_reference() {
         let mut probe = FrameProbe::new();
-        probe.record(0, 1);
-        probe.record(10, 11);
+        probe.record(0, 1, 0);
+        probe.record(10, 11, 0);
         probe.reset();
-        probe.record(500, 501);
+        probe.record(500, 501, 0);
         assert_eq!(probe.report(), Report::default());
     }
 
@@ -164,7 +179,7 @@ mod tests {
     fn the_ring_keeps_only_the_newest_frames() {
         let mut probe = FrameProbe::new();
         for frame in 0..(SAMPLES as u64 + 10) {
-            probe.record(frame * 10, frame * 10 + 1);
+            probe.record(frame * 10, frame * 10 + 1, 0);
         }
         assert_eq!(probe.report().frames, SAMPLES);
     }

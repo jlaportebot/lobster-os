@@ -53,6 +53,15 @@ pub fn draw(ui: &mut Ui, flow: &mut Flow) {
     );
     let on = theme::font_size() == theme::FontSize::Large;
     ui.switch(Action::LargeText.key(), cell.x, cell.y + 4, on, true);
+    let cell = setting(
+        ui,
+        flow,
+        "Reduce motion",
+        "Windows open, close and move without animation",
+        SWITCH_CELL_W,
+    );
+    let on = crate::wm::config::reduced_motion();
+    ui.switch(Action::ReducedMotion.key(), cell.x, cell.y + 4, on, true);
 }
 
 fn accent_row(ui: &mut Ui, flow: &mut Flow) {

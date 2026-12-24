@@ -12,6 +12,8 @@ const SHADOW_COLOR: u32 = 0xFF00_0000;
 const FULL: u32 = 255;
 /// Box-blur passes; three are a close match for a Gaussian.
 const BLUR_PASSES: usize = 3;
+/// Width of the largest patch.
+const MAX_SIDE: usize = 2 * (2 * FOCUSED.spread as usize + corners::RADIUS) + 1;
 
 /// Shape of a shadow.
 #[derive(Clone, Copy, Debug)]
@@ -116,20 +118,25 @@ impl Shadow {
         }
     }
 
-    /// Darken `target` with the shadow of the window at `x,y` sized `w,h`.
-    pub fn draw(&self, target: &FramebufferInfo, x: u32, y: u32, w: u32, h: u32) {
+    /// Darken `target` with the shadow of the window at `x,y` sized `w,h`,
+    /// at `fade` out of 255 of its strength.
+    pub fn draw(&self, target: &FramebufferInfo, (x, y, w, h): (u32, u32, u32, u32), fade: u8) {
         let (left, top, width, height) = self.extent(x, y, w, h);
         let first = (i64::from(target.clip_y0) - top).clamp(0, i64::from(height));
         let last = (i64::from(target.clip_y1) - top).clamp(0, i64::from(height));
         for row in first as u32..last as u32 {
             let line_y = (top + i64::from(row)) as u32;
             let start = self.patch_index(row, height) * self.side;
-            self.draw_row(
-                target,
-                (left, line_y),
-                width,
-                &self.alpha[start..][..self.side],
-            );
+            let patch = &self.alpha[start..][..self.side];
+            if u32::from(fade) == FULL {
+                self.draw_row(target, (left, line_y), width, patch);
+            } else {
+                let mut faded = [0u8; MAX_SIDE];
+                for (out, &value) in faded.iter_mut().zip(patch) {
+                    *out = ((u32::from(value) * u32::from(fade) + FULL / 2) / FULL) as u8;
+                }
+                self.draw_row(target, (left, line_y), width, &faded[..self.side]);
+            }
         }
     }
 
@@ -239,7 +246,7 @@ mod tests {
         let screen = FramebufferInfo::empty();
         // SAFETY: `pixels` holds w*h entries and outlives `target`.
         let target = unsafe { screen.surface(pixels.as_mut_ptr(), 0, 0, w, h) };
-        shadow.draw(&target, 0, 0, 60, 50);
+        shadow.draw(&target, (0, 0, 60, 50), 255);
         assert_ne!(pixels[(30 * w + 65) as usize], 0xFFFF_FFFF);
         assert_ne!(pixels[(55 * w + 30) as usize], 0xFFFF_FFFF);
         assert_eq!(pixels[(99 * w + 119) as usize], 0xFFFF_FFFF);

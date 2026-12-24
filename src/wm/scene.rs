@@ -13,13 +13,18 @@
 
 use alloc::vec::Vec;
 
+pub mod anim;
 mod corners;
+mod motion;
 mod paint;
 #[cfg(all(test, feature = "std"))]
 mod paint_tests;
 mod region;
 mod shadow;
 
+pub use anim::Motion;
+use anim::Pose;
+use motion::{Motions, Subject};
 use paint::{Edge, WindowView};
 pub use region::{DamageList, Rect};
 use shadow::Shadow;
@@ -27,6 +32,9 @@ use shadow::Shadow;
 use crate::display::fb::{self, FramebufferInfo};
 use crate::display::graphics;
 use crate::wm::{compositor, theme, window};
+
+/// Windows painted in one frame, the fading ones included.
+const MAX_VIEWS: usize = 2 * compositor::MAX_LAYERS;
 
 /// Tint and strength of the drag-to-edge snap preview.
 const SNAP_PREVIEW_COLOR: u32 = 0x007ACC;
@@ -67,6 +75,7 @@ struct Scene {
     shadows: Shadows,
     /// The window painted with the focused look in the last frame.
     focused: u32,
+    motions: Motions,
 }
 
 static mut SCENE: Option<Scene> = None;
@@ -84,8 +93,13 @@ pub fn init() {
         return;
     }
     let pixel_count = screen.width as usize * screen.height as usize;
-    let surfaces = scene()
-        .map(|old| core::mem::take(&mut old.surfaces))
+    let (surfaces, motions) = scene()
+        .map(|old| {
+            (
+                core::mem::take(&mut old.surfaces),
+                core::mem::take(&mut old.motions),
+            )
+        })
         .unwrap_or_default();
     let mut damage = DamageList::new();
     damage.add(Rect::from_xywh(0, 0, screen.width, screen.height));
@@ -100,6 +114,7 @@ pub fn init() {
             unfocused: Shadow::new(shadow::UNFOCUSED),
         },
         focused: 0,
+        motions,
     };
     // SAFETY: single render thread; see `scene`.
     unsafe {
@@ -213,13 +228,71 @@ pub fn end_window_render() {
     fb::set_render_target(None);
 }
 
-/// Forget a window's surface (call when the window is destroyed, while its
-/// geometry is still known so the vacated area gets repainted).
+/// Forget a window's surface (call when the window is destroyed, while it is
+/// still in the stack). A visible one is kept until it has faded out.
 pub fn release_window(window_id: u32) {
     damage_window(window_id);
+    animate(window_id, Motion::Close, Rect::EMPTY);
     if let Some(scene) = scene() {
-        scene.surfaces.retain(|s| s.window_id != window_id);
+        if scene.motions.get(window_id).is_none() {
+            scene.surfaces.retain(|s| s.window_id != window_id);
+        }
     }
+}
+
+/// Animate a window of the stack. `other` is its old place for
+/// [`Motion::Morph`] and its taskbar button for minimise and restore. A window
+/// leaving must still be visible, one arriving already be.
+pub fn animate(window_id: u32, motion: Motion, other: Rect) {
+    let Some(layer) = compositor::layer(window_id) else {
+        return;
+    };
+    let Some(scene) = scene() else {
+        return;
+    };
+    if crate::wm::config::reduced_motion() || !layer.visible {
+        if let Some(pose) = scene.motions.cancel(window_id) {
+            damage_pose(pose);
+        }
+        return;
+    }
+    let subject = Subject {
+        id: window_id,
+        window: Rect::from_xywh(layer.x, layer.y, layer.w, layer.h),
+        other,
+        z_order: layer.z_order,
+    };
+    let now = crate::arch::ArchTimer::uptime_ms();
+    scene.motions.start(subject, motion, now);
+}
+
+fn damage_pose(pose: Pose) {
+    damage_window_area(pose.rect);
+}
+
+/// Move the animations on, damaging where each window was and now is.
+fn advance_motions(scene: &mut Scene, now_ms: u64) {
+    let Scene {
+        motions,
+        surfaces,
+        damage,
+        screen_w,
+        screen_h,
+        ..
+    } = scene;
+    motions.advance(
+        now_ms,
+        |rect| {
+            let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+            let extent = shadow::damage_extent(rect.x0, rect.y0, w, h);
+            damage.add(extent.clamp_to(*screen_w, *screen_h));
+        },
+        |track| {
+            if track.motion == Motion::Close {
+                surfaces.retain(|s| s.window_id != track.id);
+            }
+        },
+    );
 }
 
 /// A window filling the top of the screen down to at least the panel, against
@@ -242,41 +315,82 @@ fn follow_focus() {
     }
 }
 
-/// Fill `views` with the visible windows that have a surface, bottom-most
-/// first; returns how many there are.
+/// Fill `views` with the windows to paint, bottom-most first: the visible
+/// ones of the stack and those still fading away. Returns how many.
 fn window_views<'a>(
-    surfaces: &'a [Surface],
-    shadows: &'a Shadows,
+    scene_parts: (&'a [Surface], &'a Shadows, &Motions),
     focused: u32,
     screen: (u32, u32),
     views: &mut [WindowView<'a>],
 ) -> usize {
-    let theme = theme::current();
+    let (surfaces, shadows, motions) = scene_parts;
+    let layers = compositor::visible_layers_bottom_to_top();
+    let mut order = [(0u32, 0u32, None); MAX_VIEWS];
     let mut count = 0;
-    for layer in compositor::visible_layers_bottom_to_top().iter() {
-        let Some(surface) = surfaces.iter().find(|s| s.window_id == layer.id) else {
-            continue;
-        };
-        let (color, shadow) = if layer.id == focused {
-            (theme.win_border, &shadows.focused)
-        } else {
-            (theme.win_border_unfocused, &shadows.unfocused)
-        };
-        let bounds = Rect::from_xywh(layer.x, layer.y, surface.width, surface.height);
-        views[count] = WindowView {
-            x: layer.x,
-            y: layer.y,
-            w: surface.width,
-            h: surface.height,
-            pixels: &surface.pixels,
-            is_opaque: surface.is_opaque,
-            is_rounded: !is_docked(bounds, screen),
-            edge: Edge { color, alpha: 255 },
-            shadow,
-        };
+    let resting = layers.iter().map(|layer| {
+        let bounds = Rect::from_xywh(layer.x, layer.y, layer.w, layer.h);
+        // A window moved since its animation began is shown where it is.
+        let pose = motions
+            .get(layer.id)
+            .filter(|track| !track.motion.is_leaving() && track.anim.to.rect == bounds)
+            .map(|track| track.pose);
+        (layer.z_order, layer.id, pose)
+    });
+    let leaving = motions
+        .tracks()
+        .iter()
+        .filter(|track| track.motion.is_leaving())
+        .map(|track| (track.z_order, track.id, Some(track.pose)));
+    for entry in resting.chain(leaving).take(MAX_VIEWS) {
+        order[count] = entry;
         count += 1;
     }
-    count
+    order[..count].sort_unstable_by_key(|entry| entry.0);
+    let mut filled = 0;
+    for &(_, id, pose) in &order[..count] {
+        let Some(surface) = surfaces.iter().find(|s| s.window_id == id) else {
+            continue;
+        };
+        let pose = pose.unwrap_or_else(|| {
+            let layer = layers.iter().find(|layer| layer.id == id);
+            let (x, y) = layer.map_or((0, 0), |layer| (layer.x, layer.y));
+            Pose::solid(Rect::from_xywh(x, y, surface.width, surface.height))
+        });
+        views[filled] = view_of(surface, shadows, pose, id == focused, screen);
+        filled += 1;
+    }
+    filled
+}
+
+fn view_of<'a>(
+    surface: &'a Surface,
+    shadows: &'a Shadows,
+    pose: Pose,
+    is_focused: bool,
+    screen: (u32, u32),
+) -> WindowView<'a> {
+    let theme = theme::current();
+    let (color, shadow) = if is_focused {
+        (theme.win_border, &shadows.focused)
+    } else {
+        (theme.win_border_unfocused, &shadows.unfocused)
+    };
+    let rect = pose.rect;
+    let source = (surface.width, surface.height);
+    let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+    WindowView {
+        x: rect.x0,
+        y: rect.y0,
+        w,
+        h,
+        source,
+        alpha: pose.alpha,
+        pixels: &surface.pixels,
+        is_opaque: surface.is_opaque,
+        is_rounded: !is_docked(rect, screen),
+        edge: Edge { color, alpha: 255 },
+        shadow,
+    }
 }
 
 /// Blend the drag-to-edge snap preview, if one is showing, between the
@@ -324,15 +438,16 @@ fn draw_frame(target: &FramebufferInfo, windows: &[WindowView]) {
     draw_overlays(target);
 }
 
-/// Rebuild and show every damaged part of the screen. Returns true if
-/// anything was drawn.
-pub fn compose() -> bool {
+/// Rebuild and show every damaged part of the screen. Returns how many
+/// pixels were repainted.
+pub fn compose() -> u64 {
     follow_focus();
     let Some(scene) = scene() else {
-        return false;
+        return 0;
     };
+    advance_motions(scene, crate::arch::ArchTimer::uptime_ms());
     if scene.damage.is_empty() {
-        return false;
+        return 0;
     }
     scene.surfaces.iter_mut().for_each(Surface::measure);
     let device = fb::device_info();
@@ -346,29 +461,28 @@ pub fn compose() -> bool {
         y: 0,
         w: 0,
         h: 0,
+        source: (0, 0),
+        alpha: 0,
         pixels: &[],
         is_opaque: false,
         is_rounded: false,
         edge: Edge { color: 0, alpha: 0 },
         shadow: &scene.shadows.unfocused,
     };
-    let mut views = [empty; compositor::MAX_LAYERS];
-    let count = window_views(
-        &scene.surfaces,
-        &scene.shadows,
-        scene.focused,
-        size,
-        &mut views,
-    );
+    let mut views = [empty; MAX_VIEWS];
+    let parts = (&scene.surfaces[..], &scene.shadows, &scene.motions);
+    let count = window_views(parts, scene.focused, size, &mut views);
     let (rects, rect_count) = scene.damage.take();
+    let mut painted = 0;
     for rect in &rects[..rect_count] {
+        painted += rect.area();
         let target = back.clipped(rect.x0, rect.y0, rect.x1, rect.y1);
         fb::set_render_target(Some(target));
         draw_frame(&target, &views[..count]);
         fb::set_render_target(None);
         present(&scene.back, size.0, &device, rect);
     }
-    true
+    painted
 }
 
 #[cfg(test)]

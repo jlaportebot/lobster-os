@@ -103,6 +103,8 @@ pub enum Action {
     /// 0 = Dark, 1 = Light.
     Theme(u8),
     Accent(u8),
+    /// Turn window animations off or on.
+    ReducedMotion,
     Wallpaper(u8),
     LargeText,
     ResolutionMenu,
@@ -153,6 +155,7 @@ impl Action {
             Action::OpenFiles => (17, 0),
             Action::Uninstall(i) => (18, u32::from(i)),
             Action::PageScroll => (19, 0),
+            Action::ReducedMotion => (20, 0),
             Action::DismissPopup => (20, 0),
             Action::UrlField => (21, 0),
             Action::ChangePassword => (22, 0),

@@ -6,6 +6,7 @@
 
 use crate::println;
 use crate::wm::compositor;
+use crate::wm::scene::{animate, Motion, Rect};
 
 /// Maximum number of windows
 const MAX_WINDOWS: usize = 32;
@@ -357,6 +358,7 @@ pub fn create(x: u32, y: u32, w: u32, h: u32, title: &str) -> Option<u32> {
             drop(win_count);
             drop(next_win_id);
             compositor::add_layer(id, x, y, w, h);
+            animate(id, Motion::Open, Rect::EMPTY);
 
             // Focus the new window
             focus(id);
@@ -446,6 +448,9 @@ pub fn focus(id: u32) {
                 compositor::set_layer_visible(id, true);
             }
             compositor::raise_layer(id);
+            if was_minimized {
+                animate(id, Motion::Restore, crate::wm::panel::button_rect(id));
+            }
             return;
         }
     }
@@ -523,6 +528,8 @@ pub fn minimize(id: u32) {
         if windows[i].active && windows[i].id == id {
             windows[i].state = WinState::Minimized;
             drop(windows);
+            let button = crate::wm::panel::button_rect(id);
+            animate(id, Motion::Minimize, button);
             compositor::set_layer_visible(id, false);
             return;
         }

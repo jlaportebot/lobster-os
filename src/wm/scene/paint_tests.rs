@@ -21,6 +21,9 @@ struct Window {
     pixels: Vec<u32>,
     is_opaque: bool,
     is_rounded: bool,
+    /// Drawn at this size and opacity, as an animation does.
+    shown: (u32, u32),
+    alpha: u8,
 }
 
 /// A small deterministic generator, so failures repeat.
@@ -45,7 +48,20 @@ impl Rng {
             let third = pixels.len() / 3;
             pixels[third..2 * third].fill(half);
         }
+        let is_animating = self.below(4) == 0;
+        let shown = if is_animating {
+            (w - self.below(w / 2), h - self.below(h / 2))
+        } else {
+            (w, h)
+        };
+        let alpha = if is_animating {
+            self.below(256) as u8
+        } else {
+            255
+        };
         Window {
+            shown,
+            alpha,
             x: self.below(SCREEN_W - 20),
             y: self.below(SCREEN_H - 20),
             w,
@@ -82,8 +98,10 @@ fn view<'a>(window: &'a Window, is_top: bool, shadows: &'a (Shadow, Shadow)) -> 
     WindowView {
         x: window.x,
         y: window.y,
-        w: window.w,
-        h: window.h,
+        w: window.shown.0,
+        h: window.shown.1,
+        source: (window.w, window.h),
+        alpha: window.alpha,
         pixels: &window.pixels,
         is_opaque: window.is_opaque,
         is_rounded: window.is_rounded,
@@ -96,7 +114,7 @@ fn view<'a>(window: &'a Window, is_top: bool, shadows: &'a (Shadow, Shadow)) -> 
 }
 
 fn extent(window: &Window) -> Rect {
-    shadow::damage_extent(window.x, window.y, window.w, window.h)
+    shadow::damage_extent(window.x, window.y, window.shown.0, window.shown.1)
 }
 
 /// Open, move, close or raise one window; return the screen area to damage.
@@ -168,6 +186,7 @@ fn skipping_hidden_pixels_does_not_change_the_picture() {
         paint(&mut culled, full, &windows, &shadows);
         // The same pixels, but no window claims to hide anything.
         windows.iter_mut().for_each(|w| w.is_opaque = false);
+        // (Faded windows hide nothing in either picture.)
         let mut plain = alloc::vec![0u32; culled.len()];
         paint(&mut plain, full, &windows, &shadows);
         assert!(culled == plain);
@@ -179,6 +198,7 @@ fn the_corner_pixel_shows_the_background_and_the_middle_the_window() {
     let shadows = (Shadow::new(shadow::FOCUSED), Shadow::new(shadow::UNFOCUSED));
     let mut window = Rng(3).window();
     (window.x, window.y, window.w, window.h) = (60, 60, 100, 80);
+    (window.shown, window.alpha) = ((100, 80), 255);
     window.pixels = alloc::vec![fx(0xFF00_FF00); 8000];
     (window.is_opaque, window.is_rounded) = (true, true);
     let mut back = alloc::vec![0u32; (SCREEN_W * SCREEN_H) as usize];
