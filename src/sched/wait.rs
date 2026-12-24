@@ -105,7 +105,9 @@ impl WaitQueue {
     fn prepare(&self, deadline: Option<u64>, interruptible: bool) {
         self.with(|s, waiters| {
             s.dispatch.prepare_wait(waiters, interruptible);
-            if let Some(at) = deadline {
+            // A deadline already past is seen by the test that follows. Arming
+            // it would interrupt a sleeper the timer has already woken, again.
+            if let Some(at) = deadline.filter(|&at| clock::ticks() < at) {
                 let me = s.dispatch.current();
                 s.dispatch.arm(at, Alarm::Wake(me));
                 thread::program(s);
