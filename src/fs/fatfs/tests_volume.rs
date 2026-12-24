@@ -3,64 +3,19 @@
 use super::dir::{parse_entry, DIR_ENTRY_SIZE};
 use super::tests_disk::{assert_clean, cluster_offset, TestDisk};
 use super::{FatError, FatTimestamp, FatVolume};
-use crate::fs::block_dev::BlockDevice;
-use crate::fs::block_dev::BlockError;
-use crate::fs::fatfs::tests_support::formatted_image;
 use alloc::vec;
 use alloc::vec::Vec;
-use core::cell::RefCell;
-
-/// In-memory block device over one image.
-struct MockDev(RefCell<Vec<u8>>);
-
-impl BlockDevice for MockDev {
-    fn read_block(&self, block: u64, buf: &mut [u8; 512]) -> Result<(), BlockError> {
-        let data = self.0.borrow();
-        let start = block as usize * 512;
-        let slice = data
-            .get(start..start + 512)
-            .ok_or(BlockError::InvalidBlock)?;
-        buf.copy_from_slice(slice);
-        Ok(())
-    }
-
-    fn write_block(&self, block: u64, buf: &[u8; 512]) -> Result<(), BlockError> {
-        let mut data = self.0.borrow_mut();
-        let start = block as usize * 512;
-        let slice = data
-            .get_mut(start..start + 512)
-            .ok_or(BlockError::InvalidBlock)?;
-        slice.copy_from_slice(buf);
-        Ok(())
-    }
-
-    fn flush(&self) -> Result<(), BlockError> {
-        Ok(())
-    }
-
-    fn block_size(&self) -> usize {
-        512
-    }
-
-    fn total_blocks(&self) -> u64 {
-        self.0.borrow().len() as u64 / 512
-    }
-
-    fn name(&self) -> &str {
-        "mock"
-    }
-}
 
 #[test]
 fn mount_reads_label() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let vol = FatVolume::mount(&disk, 0).expect("mount");
     assert_eq!(vol.label(), "LOBSTER");
 }
 
 #[test]
 fn stat_root() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     let entry = vol.stat("/").expect("stat root");
     assert!(entry.is_dir);
@@ -69,7 +24,7 @@ fn stat_root() {
 
 #[test]
 fn read_dir_root() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     let entries = vol.read_dir("/").expect("read_dir");
     assert!(entries.is_empty());
@@ -77,7 +32,7 @@ fn read_dir_root() {
 
 #[test]
 fn create_and_read_file() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     vol.write_file("/test.txt", b"hello").expect("write");
     let data = vol.read_file("/test.txt").expect("read");
@@ -86,7 +41,7 @@ fn create_and_read_file() {
 
 #[test]
 fn create_dir_and_list() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     vol.create_dir("/sub").expect("mkdir");
     let entries = vol.read_dir("/").expect("read_dir");
@@ -95,7 +50,7 @@ fn create_dir_and_list() {
 
 #[test]
 fn remove_file() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     vol.write_file("/t.txt", b"x").expect("write");
     vol.remove("/t.txt").expect("remove");
@@ -104,7 +59,7 @@ fn remove_file() {
 
 #[test]
 fn remove_empty_dir() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     vol.create_dir("/empty").expect("mkdir");
     vol.remove("/empty").expect("remove");
@@ -113,7 +68,7 @@ fn remove_empty_dir() {
 
 #[test]
 fn rename_file() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     vol.write_file("/a.txt", b"hello").expect("write");
     vol.rename("/a.txt", "/b.txt").expect("rename");
@@ -124,7 +79,7 @@ fn rename_file() {
 
 #[test]
 fn rename_dir() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     vol.create_dir("/old").expect("mkdir");
     vol.write_file("/old/file.txt", b"data").expect("write");
@@ -136,7 +91,7 @@ fn rename_dir() {
 
 #[test]
 fn overwrite_file_replaces_content() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     vol.write_file("/f.txt", b"old").expect("write1");
     vol.write_file("/f.txt", b"new content").expect("write2");
@@ -146,7 +101,7 @@ fn overwrite_file_replaces_content() {
 
 #[test]
 fn free_clusters_decreases_on_write() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     let before = vol.free_clusters().expect("free");
     vol.write_file("/big.bin", &vec![0xAA; 100_000])
@@ -167,7 +122,7 @@ fn dotdot_of(vol: &FatVolume, cluster: u32) -> u32 {
 
 #[test]
 fn dotdot_of_root_child_is_zero_and_nested_points_to_parent() {
-    let dev = MockDev(RefCell::new(formatted_image()));
+    let dev = TestDisk::formatted();
     let mut vol = FatVolume::mount(&dev, 0).expect("mount");
     vol.create_dir("/top").expect("mkdir /top");
     vol.create_dir("/top/sub").expect("mkdir /top/sub");
@@ -189,7 +144,7 @@ fn dotdot_of_root_child_is_zero_and_nested_points_to_parent() {
 
 #[test]
 fn failed_write_leaves_volume_unchanged() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     // Fill the volume until NoSpace.
     let chunk = [0xAAu8; 1 << 20];
@@ -226,7 +181,7 @@ fn failed_write_leaves_volume_unchanged() {
 
 #[test]
 fn failed_mkdir_leaves_volume_unchanged() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).expect("mount");
     // Fill the volume until NoSpace.
     let chunk = [0xAAu8; 1 << 20];
@@ -261,7 +216,7 @@ fn failed_mkdir_leaves_volume_unchanged() {
 
 #[test]
 fn rewrite_reused_clusters_reads_back_zeros() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     // Write a file of non-zero bytes.
     {
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
@@ -294,7 +249,7 @@ fn gen(seed: u64, size: usize) -> Vec<u8> {
 
 #[test]
 fn large_file_in_renamed_dir_survives_remount() {
-    let disk = MockDev(RefCell::new(formatted_image()));
+    let disk = TestDisk::formatted();
     let data = gen(27, 2_000_000);
     {
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
@@ -322,11 +277,10 @@ fn large_file_in_renamed_dir_survives_remount() {
 
 /// Offset of the short entry called `short` in the root's first cluster.
 fn root_slot(disk: &TestDisk, short: &[u8; 11]) -> usize {
-    let image = disk.image();
-    let root = cluster_offset(&image, 2);
+    let root = cluster_offset(&disk.image(), 2);
     (root..root + 512)
         .step_by(DIR_ENTRY_SIZE)
-        .find(|&at| image[at..].starts_with(short))
+        .find(|&at| disk.bytes(at..at + short.len()) == short)
         .expect("short entry in the root")
 }
 
@@ -350,7 +304,8 @@ fn rename_keeps_attributes_and_times() {
         vol.flush().unwrap();
         // Read-only and hidden.
         disk.patch(root_slot(&disk, b"OLD        ") + 11, &[0x23]);
-        let before = disk.image()[root_slot(&disk, b"OLD        ")..][..32].to_vec();
+        let before =
+            disk.bytes(root_slot(&disk, b"OLD        ")..root_slot(&disk, b"OLD        ") + 32);
         let mut vol = FatVolume::mount(&disk, 0).unwrap();
         vol.set_now(FatTimestamp::default());
         if replace {
@@ -359,7 +314,8 @@ fn rename_keeps_attributes_and_times() {
             vol.rename("/OLD", "/NEW").unwrap();
         }
         vol.unmount().unwrap();
-        let after = disk.image()[root_slot(&disk, b"NEW        ")..][..32].to_vec();
+        let after =
+            disk.bytes(root_slot(&disk, b"NEW        ")..root_slot(&disk, b"NEW        ") + 32);
         assert_eq!(after[11], before[11], "attributes, replace={replace}");
         assert_eq!(&after[13..], &before[13..], "replace={replace}");
         assert_eq!(vol.read_file("/NEW"), Ok(b"old".to_vec()));
@@ -442,11 +398,11 @@ fn hostile_bpb_numbers_are_rejected() {
 fn fsinfo_without_its_signatures_is_left_alone() {
     let disk = TestDisk::formatted();
     disk.patch(512, b"????");
-    let before = disk.image()[512..1024].to_vec();
+    let before = disk.bytes(512..1024);
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.write_file("/a", b"x").unwrap();
     vol.flush().unwrap();
-    assert_eq!(&disk.image()[512..1024], &before[..]);
+    assert_eq!(disk.bytes(512..1024), before);
 }
 
 /// Writes a flushed append may cost: data, two FAT blocks in two copies, the

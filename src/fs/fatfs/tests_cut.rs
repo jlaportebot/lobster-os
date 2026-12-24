@@ -1,6 +1,6 @@
 //! Power-cut and I/O-error tests: every operation, at every write.
 
-use super::tests_disk::{fsck, snapshot, TestDisk, Tree};
+use super::tests_disk::{fsck, snapshot, Image, TestDisk, Tree};
 use super::{FatError, FatVolume};
 use alloc::collections::BTreeSet;
 use alloc::string::String;
@@ -180,7 +180,7 @@ fn long_tree(v: &mut FatVolume<'_>) -> Result<(), FatError> {
 }
 
 /// The image after `setup`, flushed.
-fn base_image(case: &Case) -> Vec<u8> {
+fn base_image(case: &Case) -> Image {
     let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     (case.setup)(&mut vol).unwrap();
@@ -189,8 +189,8 @@ fn base_image(case: &Case) -> Vec<u8> {
 }
 
 /// The tree and image after the operation with no fault, and its write count.
-fn reference(case: &Case, base: &[u8]) -> (Tree, Vec<u8>, usize, usize) {
-    let disk = TestDisk::new(base.to_vec());
+fn reference(case: &Case, base: &Image) -> (Tree, Image, usize, usize) {
+    let disk = TestDisk::new(base.clone());
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     (case.run)(&mut vol).unwrap();
     vol.flush().unwrap();
@@ -248,7 +248,7 @@ const KINDS: [(&str, &str); 6] = [
 
 type Seen = BTreeSet<&'static str>;
 
-fn check_fsck(image: &[u8], case: &Case, what: &str, seen: &mut Seen) {
+fn check_fsck(image: &Image, case: &Case, what: &str, seen: &mut Seen) {
     let (_, report) = fsck(image, "cut");
     let shared = case.may_duplicate && report.contains("share clusters.");
     let orphan = |l: &str| case.may_orphan && ORPHAN.iter().any(|p| l.contains(p));
@@ -287,8 +287,8 @@ fn check_state(case: &Case, old: &Tree, new: &Tree, disk: &TestDisk, what: &str)
 }
 
 /// Run the operation with power lost after `cut` writes.
-fn cut_run(case: &Case, base: &[u8], cut: usize) -> TestDisk {
-    let disk = TestDisk::new(base.to_vec());
+fn cut_run(case: &Case, base: &Image, cut: usize) -> TestDisk {
+    let disk = TestDisk::new(base.clone());
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     (case.run)(&mut vol).unwrap();
     disk.cut_after.set(cut);
@@ -392,8 +392,8 @@ const BATCH: [Step; 8] = [
 ];
 
 /// The tree after each prefix of the batch.
-fn batch_states(base: &[u8]) -> Vec<Tree> {
-    let disk = TestDisk::new(base.to_vec());
+fn batch_states(base: &Image) -> Vec<Tree> {
+    let disk = TestDisk::new(base.clone());
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     let mut states = vec![snapshot(&disk).unwrap()];
     for step in BATCH {

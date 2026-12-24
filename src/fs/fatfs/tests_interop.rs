@@ -1,6 +1,6 @@
 //! Cross-checks against dosfstools and mtools.
 
-use super::tests_disk::{assert_clean, fsck, scratch_file, TestDisk};
+use super::tests_disk::{assert_clean, fsck, scratch_file, Image, TestDisk};
 use super::{FatError, FatVolume};
 use alloc::vec;
 use alloc::vec::Vec;
@@ -54,10 +54,10 @@ fn mtools_reads_what_the_driver_wrote() {
 
 #[test]
 fn driver_reads_what_mkfs_and_mtools_wrote() {
-    let path = scratch_file("mkfs", &vec![0u8; 40 * 1024 * 1024]);
+    let path = scratch_file("mkfs", &Image::from(vec![0u8; 40 * 1024 * 1024]));
     let image = path.to_str().unwrap();
     run("/usr/sbin/mkfs.fat", &["-F", "32", "-s", "1", image]);
-    let source = scratch_file("source", b"from mtools");
+    let source = scratch_file("source", &Image::from(b"from mtools".to_vec()));
     run("mmd", &["-i", image, "::Some Directory"]);
     for name in ["::plain.txt", "::Some Directory/A Long File Name.data"] {
         run("mcopy", &["-i", image, source.to_str().unwrap(), name]);
@@ -105,13 +105,13 @@ fn mixed_load(vol: &mut FatVolume<'_>) -> Result<(), FatError> {
 /// Cut the mixed load at every `CUT_STRIDE`th write.
 const CUT_STRIDE: usize = 1;
 
-fn mkfs_image() -> Vec<u8> {
-    let path = scratch_file("load", &vec![0u8; 40 * 1024 * 1024]);
+fn mkfs_image() -> Image {
+    let path = scratch_file("load", &Image::from(vec![0u8; 40 * 1024 * 1024]));
     run(
         "/usr/sbin/mkfs.vfat",
         &["-F", "32", "-s", "1", path.to_str().unwrap()],
     );
-    let image = std::fs::read(&path).unwrap();
+    let image = Image::from(std::fs::read(&path).unwrap());
     std::fs::remove_file(&path).unwrap();
     image
 }
