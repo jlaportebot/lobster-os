@@ -499,3 +499,22 @@ fn the_fsck_filter_rejects_damage() {
         false
     ));
 }
+
+#[test]
+fn an_open_removed_file_after_a_cut_is_only_an_orphan() {
+    let v = Volume::mount(base());
+    let open = v.open("/save", O_RDONLY).expect("open");
+    v.unlink("/save").expect("unlink");
+    v.vfs.sync().expect("sync");
+    let image = v.disk.image();
+    drop(open);
+    assert_ne!(e2fsck(&image).0, 0, "the orphan is still allocated");
+    check_fsck(&image, false).expect("nothing worse than an orphan");
+    // Filling the volume must not hand out what the orphan holds.
+    let v = Volume::mount(image);
+    let fill = v.open("/fill", O_WRONLY | O_CREAT).expect("open");
+    let data = pattern(3 << 20, 1);
+    assert!(fill.write(&data).expect("write") < data.len());
+    fill.fsync().expect("fsync");
+    check_fsck(&v.disk.image(), false).expect("no block claimed twice");
+}
