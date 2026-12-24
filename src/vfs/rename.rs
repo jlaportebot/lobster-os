@@ -42,7 +42,7 @@ fn lock_dirs<'a>(
 }
 
 /// The error for a path whose last component is `.`, `..` or `/`.
-fn names<'a>(parent: &'a Parent, error: Errno) -> Result<&'a [u8]> {
+fn names(parent: &Parent, error: Errno) -> Result<&[u8]> {
     match &parent.last {
         Last::Name(name) => Ok(name),
         _ => Err(error),
