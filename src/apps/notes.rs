@@ -302,7 +302,6 @@ pub fn init() {
     crate::println!("[notes] Notes app initialized");
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
     let Some(win_id) = crate::wm::window::find_by_title("Notes") else {
         return;

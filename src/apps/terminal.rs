@@ -13,10 +13,8 @@
 
 use crate::ipc::{pty_ioctl, pty_master_read, pty_master_write};
 use crate::println;
-#[cfg(feature = "qemu_raspi5b")]
 use crate::terminal::NlFilter;
 use crate::terminal::{parser::Parser, screen::ScreenBuffer, COLS, ROWS};
-#[cfg(feature = "qemu_raspi5b")]
 use crate::wm::hit_region::{self, HitKind};
 use crate::wm::widget::{WidgetId, WidgetTable};
 use alloc::boxed::Box;
@@ -39,7 +37,6 @@ fn shell_task_entry() -> ! {
     }
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Greeting shown at the top of a fresh Terminal.
 const TERMINAL_BANNER: &str = "LobsterOS Terminal\r\nType 'help' for commands.\r\n";
 
@@ -89,7 +86,6 @@ pub struct Terminal {
     saved: [Option<Box<(ScreenBuffer, Parser)>>; MAX_TABS],
     /// Font scale: 1 = 8x16 glyphs, 2 = 16x32
     font_scale: u32,
-    #[cfg(feature = "qemu_raspi5b")]
     /// Turns the bare LF of kernel `println!` output into CR LF.
     nl_filter: NlFilter,
 }
@@ -114,14 +110,12 @@ impl Terminal {
             saved: [None, None, None, None],
             shown_input: Default::default(),
             font_scale: 1,
-            #[cfg(feature = "qemu_raspi5b")]
             nl_filter: NlFilter::new(),
         }
     }
 
     /// Reset the active tab's screen and print the greeting plus a prompt,
     /// through the VT parser so the cursor ends up after the prompt.
-    #[cfg(feature = "qemu_raspi5b")]
     fn print_banner(&mut self) {
         self.screen = ScreenBuffer::new();
         self.parser = Parser::new();
@@ -493,7 +487,6 @@ pub fn create_terminal_window(
     // Initialize terminal PTY if not already done
     // On QEMU, PTY may fail (no scheduler task context) — still create the window
     if term.pty_master_fd.is_none() && term.init().is_err() {
-        #[cfg(feature = "qemu_raspi5b")]
         {
             println!("[terminal] PTY unavailable on QEMU — creating window without PTY");
         }
@@ -513,7 +506,6 @@ pub fn create_terminal_window(
     // Initialize the terminal widget inside the window
     term.init_widget(registry, x, y, w, h);
 
-    #[cfg(feature = "qemu_raspi5b")]
     term.print_banner();
 
     // Register the widget_id with the window for keyboard routing
@@ -537,7 +529,6 @@ pub fn get_terminal() -> &'static mut Terminal {
 
 /// Mirror a byte from serial output to the terminal screen buffer.
 /// Called from Uart10::putc on QEMU so the graphical terminal shows live shell output.
-#[cfg(feature = "qemu_raspi5b")]
 pub fn mirror_serial_byte(byte: u8) {
     let term = get_terminal();
     if term.widget_id.is_none() {
@@ -581,14 +572,12 @@ pub fn font_scale_down() {
     set_font_scale(font_scale().saturating_sub(1));
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Router entry point: the strip region already matched, so the app's own
 /// geometry in `handle_click` picks the button.
 fn on_tab_strip_hit(hit: &hit_region::Hit) -> bool {
     handle_click(hit.screen_x, hit.screen_y)
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Re-register the tab strip after `window_target` cleared the regions.
 fn register_tab_strip(win_id: u32, client_w: u32) {
     hit_region::set_handler(win_id, on_tab_strip_hit);
@@ -641,7 +630,6 @@ pub fn handle_click(cx: u32, cy: u32) -> bool {
 
 /// Draw one glyph on the scaled cell grid (`scale` 2 selects the 16x32
 /// atlas) with a transparent background.
-#[cfg(feature = "qemu_raspi5b")]
 fn draw_glyph_scaled(
     fb: &crate::display::fb::FramebufferInfo,
     x: u32,
@@ -662,7 +650,6 @@ fn draw_glyph_scaled(
 
 /// Render terminal screen buffer directly to the framebuffer in each terminal window.
 /// Called from the WM tick on QEMU (direct-to-framebuffer mode).
-#[cfg(feature = "qemu_raspi5b")]
 pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
     use crate::display::graphics;
     use crate::wm::window;
@@ -796,7 +783,6 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
 
 /// Wheel: scroll the terminal scrollback by `WHEEL_STEP_LINES` lines per
 /// notch. `dy > 0` (wheel up) shows older output.
-#[cfg(any(feature = "qemu_raspi5b", test))]
 fn on_wheel(_dx: i16, dy: i16) -> bool {
     let term = get_terminal();
     for _ in 0..crate::wm::controls::scroll::WHEEL_STEP_LINES {

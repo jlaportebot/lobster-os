@@ -192,11 +192,9 @@ pub fn init() {
     crate::println!("[apps] Process Manager initialized");
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Global Process Manager instance
 static mut PROCESS_MANAGER: Option<ProcessManager> = None;
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Get the global Process Manager instance
 fn get_process_manager() -> &'static mut ProcessManager {
     unsafe {
@@ -210,7 +208,6 @@ fn get_process_manager() -> &'static mut ProcessManager {
 }
 
 /// Render Process Manager to its window (QEMU direct-to-framebuffer mode)
-#[cfg(feature = "qemu_raspi5b")]
 pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
     if let Some(win_id) = crate::wm::window::find_by_title("Process Manager") {
         if let Some(win) = crate::wm::window::get(win_id) {

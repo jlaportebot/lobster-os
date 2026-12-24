@@ -5,7 +5,7 @@
 
 use crate::display::fb;
 use crate::usb::hid;
-use crate::wm::{compositor, input, lock};
+use crate::wm::{compositor, cursor, input, lock};
 
 /// True when the greeter should be shown at boot: more than one login
 /// account, or any login account protected by a password.

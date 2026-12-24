@@ -142,11 +142,9 @@ pub fn init() {
     crate::println!("[apps] System Monitor initialized");
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Global System Monitor instance
 static mut SYSTEM_MONITOR: Option<SystemMonitor> = None;
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Get the global System Monitor instance
 fn get_system_monitor() -> &'static mut SystemMonitor {
     unsafe {
@@ -160,7 +158,6 @@ fn get_system_monitor() -> &'static mut SystemMonitor {
 }
 
 /// Render System Monitor to its window (QEMU direct-to-framebuffer mode)
-#[cfg(feature = "qemu_raspi5b")]
 pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
     // Find the System Monitor window by title
     if let Some(win_id) = crate::wm::window::find_by_title("System Monitor") {
