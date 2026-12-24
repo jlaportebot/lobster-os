@@ -234,8 +234,18 @@ fn flush_user_page(va: u64) {
     crate::arch::cpu::isb();
 }
 
+/// True when `va` is an address a process may have a page at. The table walk
+/// uses only the low 48 bits, so any other address would reach a different page.
+fn is_user_page(va: u64) -> bool {
+    (super::USER_WINDOW_START..super::USER_WINDOW_END).contains(&va)
+}
+
 /// Map a page into a user address space
 pub unsafe fn map_user_page(ttbr0_phys: u64, va: u64, pa: u64, flags: u64) {
+    if !is_user_page(va) {
+        println!("[vmem] refused a user mapping at {va:#x}");
+        return;
+    }
     if paging::set_page(&mut KernelTables, ttbr0_phys, va, pa | flags).is_none() {
         println!("[vmem] Out of frames for user page tables!");
     }
@@ -252,6 +262,9 @@ pub unsafe fn unmap_user_page(ttbr0_phys: u64, va: u64) -> Option<u64> {
 
 /// Get the PTE flags for a user page (returns None if not mapped)
 pub unsafe fn get_user_pte(ttbr0_phys: u64, va: u64) -> Option<u64> {
+    if !is_user_page(va) {
+        return None;
+    }
     paging::lookup(&KernelTables, ttbr0_phys, va).map(|(entry, _)| entry)
 }
 

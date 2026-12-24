@@ -16,6 +16,7 @@ use crate::memory::process_vmem::{
 use crate::memory::{PhysAddr, PAGE_SIZE};
 use crate::println;
 use crate::sched::elf;
+use crate::sched::uaccess::mapping_range;
 use crate::sched::{self, find_task_index, get_next_pid, Task, TaskState, TrapFrame, TASK_TABLE};
 
 /// Error codes for process operations
@@ -486,17 +487,12 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
         return -1;
     }
 
-    // Calculate page-aligned length
-    let len_pages = (len + PAGE_SIZE as usize - 1) / PAGE_SIZE as usize;
-    let len_aligned = (len_pages as u64) * PAGE_SIZE;
-
-    // Determine address
-    let map_addr = if addr == 0 {
-        // Use heap area
-        USER_HEAP_START
-    } else {
-        addr & !(PAGE_SIZE - 1)
+    // Address 0 asks the kernel to choose: the heap area.
+    let hint = if addr == 0 { USER_HEAP_START } else { addr };
+    let Some((map_addr, len_pages)) = mapping_range(hint, len) else {
+        return -1;
     };
+    let len_aligned = (len_pages as u64) * PAGE_SIZE;
 
     // Allocate frames and map them
     let prot_flags = if prot & 1 != 0 && prot & 2 != 0 {
@@ -561,8 +557,9 @@ pub fn munmap(addr: u64, len: usize) -> i64 {
         None => return -1,
     };
 
-    let page_addr = addr & !(PAGE_SIZE - 1);
-    let len_pages = (len + PAGE_SIZE as usize - 1) / PAGE_SIZE as usize;
+    let Some((page_addr, len_pages)) = mapping_range(addr, len) else {
+        return -1;
+    };
 
     unsafe {
         let task = TASK_TABLE[task_idx].as_mut().unwrap();

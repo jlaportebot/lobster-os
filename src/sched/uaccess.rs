@@ -21,6 +21,15 @@ pub fn range_in_user_window(ptr: u64, len: u64) -> bool {
     }
 }
 
+/// The page range a mapping call may act on for `[addr, addr + len)`: its
+/// first page and page count, or None when any of it is outside the EL0 window.
+#[must_use]
+pub fn mapping_range(addr: u64, len: usize) -> Option<(u64, usize)> {
+    let start = addr & !(PAGE - 1);
+    let bytes = (len as u64).checked_next_multiple_of(PAGE)?;
+    range_in_user_window(start, bytes).then_some((start, (bytes / PAGE) as usize))
+}
+
 /// `-EFAULT` as returned to EL0 (two's complement of 14).
 pub const EFAULT: u64 = (-14i64) as u64;
 
@@ -334,6 +343,16 @@ mod tests {
         ] {
             assert!(!range_in_user_window(kernel, 8), "{kernel:#x}");
         }
+    }
+
+    #[test]
+    fn a_mapping_call_cannot_reach_outside_the_window() {
+        for addr in [0, 0x1000, 0xFFFF_8000_0008_0000, USER_WINDOW_END] {
+            assert_eq!(mapping_range(addr, 0x1000), None, "{addr:#x}");
+        }
+        assert_eq!(mapping_range(USER_WINDOW_END - 0x1000, 0x2000), None);
+        assert_eq!(mapping_range(0x40_0000, usize::MAX), None);
+        assert_eq!(mapping_range(0x40_0123, 0x1001), Some((0x40_0000, 2)));
     }
 
     #[test]
