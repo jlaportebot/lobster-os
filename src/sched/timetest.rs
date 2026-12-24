@@ -127,7 +127,8 @@ pub fn sleeps(limits: Limits) -> Outcome {
         .wait_until_timeout(all_done, ALL_DONE, false);
     check(waited.is_ok(), "a sleeper was lost")?;
     join_all(threads);
-    judge_sleeps(&samples.all.lock(), limits)
+    let all = samples.all.lock();
+    judge_sleeps(&all, limits)
 }
 
 fn judge_sleeps(all: &[Slept], limits: Limits) -> Outcome {

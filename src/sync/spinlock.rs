@@ -8,28 +8,28 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex as StdMutex;
 
 /// Spinlocks each core holds, counted in debug builds only.
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(feature = "std")))]
 static HELD: [core::sync::atomic::AtomicU32; crate::smp::CORE_COUNT] =
     [const { core::sync::atomic::AtomicU32::new(0) }; crate::smp::CORE_COUNT];
 
-#[cfg(debug_assertions)]
+#[cfg(all(debug_assertions, not(feature = "std")))]
 fn held_slot() -> &'static core::sync::atomic::AtomicU32 {
     &HELD[crate::smp::current_core_id() as usize % crate::smp::CORE_COUNT]
 }
 
 fn note_locked() {
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(feature = "std")))]
     held_slot().fetch_add(1, Ordering::Relaxed);
 }
 
 fn note_unlocked() {
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(feature = "std")))]
     held_slot().fetch_sub(1, Ordering::Relaxed);
 }
 
 /// Panics in debug builds when the caller holds a spinlock: it may not sleep.
 pub fn assert_may_sleep() {
-    #[cfg(debug_assertions)]
+    #[cfg(all(debug_assertions, not(feature = "std")))]
     assert_eq!(
         held_slot().load(Ordering::Relaxed),
         0,

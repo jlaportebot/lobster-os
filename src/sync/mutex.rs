@@ -39,6 +39,12 @@ impl<T> Mutex<T> {
     }
 }
 
+impl<T: Default> Default for Mutex<T> {
+    fn default() -> Self {
+        Self::new(T::default())
+    }
+}
+
 /// The lock, held until dropped.
 pub struct MutexGuard<'a, T> {
     mutex: &'a Mutex<T>,
