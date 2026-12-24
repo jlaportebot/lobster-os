@@ -28,6 +28,8 @@ pub mod attr;
 pub mod cache;
 pub mod cred;
 pub mod dentry;
+// The disk drivers it sits on exist only on the target architecture.
+#[cfg(target_arch = "aarch64")]
 pub mod ext2;
 pub mod fdtable;
 pub mod file;

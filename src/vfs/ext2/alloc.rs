@@ -233,4 +233,4 @@ impl Disk {
     }
 }
 
-const _: () = assert!(SUPERBLOCK_LEN % SECTOR == 0);
+const _: () = assert!(SUPERBLOCK_LEN.is_multiple_of(SECTOR));

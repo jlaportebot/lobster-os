@@ -135,7 +135,6 @@ pub struct Found {
     pub pos: usize,
     prev: Option<usize>,
     pub ino: u32,
-    pub file_type: u8,
 }
 
 fn special(name: &[u8]) -> bool {
@@ -189,14 +188,13 @@ impl Dir<'_> {
         for record in records(self.disk.store.block(block)?) {
             let r = record?;
             if r.ino != 0 && r.name == name {
-                let (pos, prev, ino, file_type) = (r.pos, r.prev, r.ino, r.file_type);
+                let (pos, prev, ino) = (r.pos, r.prev, r.ino);
                 return Ok(Some(Found {
                     block,
                     lblock,
                     pos,
                     prev,
                     ino,
-                    file_type,
                 }));
             }
         }
