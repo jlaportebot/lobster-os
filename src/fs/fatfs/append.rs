@@ -3,6 +3,11 @@
 //! Old content is never rewritten with other bytes: an append writes only past
 //! the old end, then links new clusters, and the size changes last. A cut
 //! leaves the old size, possibly with a longer chain.
+//!
+//! One risk remains, the same as in Linux: when the old size ends inside a
+//! sector, that sector is written again with the old bytes followed by the new
+//! ones. If the card tears that sector write at a power cut, up to 511 bytes
+//! that were already saved can be lost.
 
 use super::directory::Found;
 use super::disk::{Block, BLOCK};
