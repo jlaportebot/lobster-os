@@ -69,6 +69,11 @@ impl PageCache {
         })
     }
 
+    /// Pages the cache may hold.
+    pub fn limit_pages(&self) -> u64 {
+        self.limit_pages
+    }
+
     pub fn now(&self) -> u64 {
         self.clock.now_ns()
     }

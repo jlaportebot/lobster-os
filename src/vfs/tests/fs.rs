@@ -22,6 +22,7 @@ pub const ROOMY: Limits = Limits {
 
 pub struct Tree {
     pub vfs: Vfs,
+    pub clock: Arc<TestClock>,
     pub root: Ctx,
 }
 
@@ -33,12 +34,12 @@ impl Tree {
     pub fn limited(limits: Limits) -> Tree {
         let clock = Arc::new(TestClock::default());
         let frames = Box::new(HeapFrames::new(1 << 16));
-        let cache = PageCache::with_limit(frames, clock, 1 << 24);
+        let cache = PageCache::with_limit(frames, clock.clone(), 1 << 24);
         let fs = TmpFs::new(cache.clone(), limits, 0o755);
         let vfs = Vfs::new(cache, fs, MountFlags::default(), 64).expect("vfs");
         let mut root = vfs.context(Cred::root());
         root.umask = 0;
-        Tree { vfs, root }
+        Tree { vfs, clock, root }
     }
 
     /// Another `tmpfs` for mounting.
