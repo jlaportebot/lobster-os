@@ -189,7 +189,7 @@ fn cut_rename(case: &Rename, base: &Image) {
     (case.run)(&mut vol).unwrap();
     vol.flush().unwrap();
     let new = tree_of(&disk, case.name);
-    for cut in 0..disk.writes.get() {
+    for cut in 0..=disk.writes.get() {
         for seed in 0..=CACHE_SEEDS {
             let disk = cut_disk(base, case.run, cut);
             if seed > 0 {

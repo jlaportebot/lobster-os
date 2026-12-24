@@ -303,7 +303,8 @@ fn cut_every_write(case: &Case) -> usize {
     let old = snapshot(&TestDisk::new(base.clone())).unwrap();
     let (new, _, writes, _) = reference(case, &base);
     let mut seen = Seen::new();
-    for cut in 0..writes {
+    // `writes` itself: everything written, the last barrier not reached.
+    for cut in 0..=writes {
         let disk = cut_run(case, &base, cut);
         check_state(case, &old, &new, &disk, &format!("cut after {cut}"));
         check_fsck(&disk.image(), case, &format!("cut after {cut}"), &mut seen);
@@ -342,6 +343,10 @@ fn fail_then_retry(case: &Case) {
             if is_write { "write" } else { "barrier" }
         );
         assert_eq!(vol.flush(), Err(FatError::Io), "{what}");
+        if !is_write {
+            // A device that fails a barrier may have dropped what it covered.
+            disk.lose_unsynced(index as u64 + 1);
+        }
         disk.heal();
         assert_eq!(vol.flush(), Ok(()), "{what} retry");
         assert!(
@@ -436,7 +441,7 @@ fn batched_operations_survive_a_cut_at_every_write() {
     let states = batch_states(&base);
     let (_, _, writes, _) = reference(&case, &base);
     let mut seen = Seen::new();
-    for cut in 0..writes {
+    for cut in 0..=writes {
         for seed in 0..=CACHE_SEEDS {
             let disk = cut_run(&case, &base, cut);
             if seed > 0 {

@@ -228,7 +228,9 @@ impl BlockDevice for TestDisk {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        if self.writes.get() > self.cut_after.get() {
+        // Power is lost right after the last write that got through, so the
+        // barrier that should cover it never completes.
+        if self.writes.get() >= self.cut_after.get() {
             return Err(BlockError::WriteError);
         }
         let index = self.barriers.get();
