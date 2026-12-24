@@ -81,6 +81,7 @@ impl WaitQueue {
         deadline: Option<u64>,
         interruptible: bool,
     ) -> Result<(), WaitError> {
+        crate::sync::spinlock::assert_may_sleep();
         loop {
             self.prepare(deadline, interruptible);
             // Only now: whoever makes it true from here on finds us queued.

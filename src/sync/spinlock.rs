@@ -7,6 +7,36 @@ use core::sync::atomic::{AtomicBool, Ordering};
 #[cfg(feature = "std")]
 use std::sync::Mutex as StdMutex;
 
+/// Spinlocks each core holds, counted in debug builds only.
+#[cfg(debug_assertions)]
+static HELD: [core::sync::atomic::AtomicU32; crate::smp::CORE_COUNT] =
+    [const { core::sync::atomic::AtomicU32::new(0) }; crate::smp::CORE_COUNT];
+
+#[cfg(debug_assertions)]
+fn held_slot() -> &'static core::sync::atomic::AtomicU32 {
+    &HELD[crate::smp::current_core_id() as usize % crate::smp::CORE_COUNT]
+}
+
+fn note_locked() {
+    #[cfg(debug_assertions)]
+    held_slot().fetch_add(1, Ordering::Relaxed);
+}
+
+fn note_unlocked() {
+    #[cfg(debug_assertions)]
+    held_slot().fetch_sub(1, Ordering::Relaxed);
+}
+
+/// Panics in debug builds when the caller holds a spinlock: it may not sleep.
+pub fn assert_may_sleep() {
+    #[cfg(debug_assertions)]
+    assert_eq!(
+        held_slot().load(Ordering::Relaxed),
+        0,
+        "sleeping while holding a spinlock"
+    );
+}
+
 /// Raw spinlock implementation (no data protection)
 pub struct SpinlockRaw {
     locked: AtomicBool,
@@ -29,10 +59,12 @@ impl SpinlockRaw {
         {
             core::hint::spin_loop();
         }
+        note_locked();
     }
 
     /// Release the spinlock
     pub fn unlock(&self) {
+        note_unlocked();
         self.locked.store(false, Ordering::Release);
     }
 }
@@ -78,6 +110,7 @@ impl IrqSafeSpinlock {
         {
             core::hint::spin_loop();
         }
+        note_locked();
 
         IrqSafeSpinlockGuard {
             spinlock: self,
@@ -100,6 +133,7 @@ pub struct IrqSafeSpinlockGuard<'a> {
 
 impl<'a> Drop for IrqSafeSpinlockGuard<'a> {
     fn drop(&mut self) {
+        note_unlocked();
         self.spinlock.locked.store(false, Ordering::Release);
 
         crate::arch::cpu::irq_restore(self.daif);

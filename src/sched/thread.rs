@@ -82,6 +82,8 @@ fn name_bytes(name: &str) -> [u8; NAME_BYTES] {
 /// Make the caller, on the boot stack, the first thread, and start the idle
 /// and reaper threads. Call once, with the heap up.
 pub fn init() {
+    // Thread alarms need the interrupt, with or without the old loop's tick.
+    enable_timer_interrupt();
     let core = crate::smp::current_core_id() as usize;
     let boot = Box::new(Thread {
         context: UnsafeCell::new(Context::default()),
@@ -297,7 +299,6 @@ pub fn stop_tick() {
 
 /// Start the periodic tick, the first one `first_us` from now.
 pub fn start_tick(first_us: u64) {
-    enable_timer_interrupt();
     with(|s| {
         let at = clock::ticks() + clock::ticks_in_us(first_us);
         s.dispatch.arm(at, Alarm::Tick);

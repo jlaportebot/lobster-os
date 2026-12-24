@@ -318,7 +318,11 @@ fn usable_ram_of(dtb: u64) -> crate::memory::ramlist::Ram {
 
 /// Kernel initialization entry point — called by the binary
 /// Delay of the first timer tick after boot.
-#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+#[cfg(all(
+    feature = "qemu_raspi5b",
+    target_arch = "aarch64",
+    not(feature = "std")
+))]
 const FIRST_TICK_US: u64 = 500_000;
 
 /// This is the real kernel initialization for AArch64
