@@ -79,6 +79,8 @@ jobs:
   kernel:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 20
+    env:
+      CARGO_PROFILE_RELEASE_DEBUG: '2'
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
