@@ -56,6 +56,10 @@ fn exclusive_creation_fails_on_any_existing_name() {
         .symlink(&t.root, b"gone", t.root.path("/l"))
         .expect("symlink");
     assert_eq!(t.open("/l", flags).map(drop), Err(Errno::EEXIST));
+    // `.` and `..` exist too.
+    assert_eq!(t.open("/.", flags).map(drop), Err(Errno::EEXIST));
+    let again = t.open("/..", O_RDONLY | O_CREAT).map(drop);
+    assert_eq!(again, Err(Errno::EISDIR));
     assert!(t.open("/l", O_WRONLY | O_CREAT).is_ok());
     assert!(t.stat("/gone").is_ok());
 }

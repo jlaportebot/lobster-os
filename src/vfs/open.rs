@@ -70,8 +70,13 @@ impl Vfs {
         let mut links = 0;
         let mut parent = self.walk_parent(ctx, at, &mut links)?;
         loop {
+            // `.`, `..` and `/` name directories that exist.
             let Last::Name(name) = &parent.last else {
-                return Err(Errno::EISDIR);
+                return Err(if flags & O_EXCL != 0 {
+                    Errno::EEXIST
+                } else {
+                    Errno::EISDIR
+                });
             };
             if parent.slash {
                 return Err(Errno::EISDIR);
