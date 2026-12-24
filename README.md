@@ -33,8 +33,10 @@ on a real Pi 5.
   reads the file it writes is refused. A file is written only after its command succeeded (`grep` with
   no match counts as a failure); output is held in memory, at most 512 KiB per file, and written over
   the file in place, so a power cut or full disk during that write can still damage it.
-- **Keyboard input in the Terminal.** A program that reads the keyboard is ended, and `python` needs a
-  script there. The Python prompt and `input()` work on the serial console only.
+- **Keyboard input in the Terminal.** A program that reads the keyboard is ended. The Python prompt and
+  `input()` work on the serial console only.
+- **Python scripts.** The built-in interpreter ignores its arguments: `python FILE` does not run the
+  file, it opens the prompt (which the Terminal ends at once).
 - **Command history.** Lines that carry a password, token or key in a recognised form are not kept.
   Do not rely on that for every command. The file's owner-only mode is not stored on disk.
 - **Line editors in the Terminal.** `vi`, `ed`, `nano`, `code`, typed `tee` input and password prompts

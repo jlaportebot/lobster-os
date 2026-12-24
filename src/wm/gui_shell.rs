@@ -667,7 +667,7 @@ mod tests {
         let _guard = crate::test_support::serial_guard();
         for command in ["python", "python3"] {
             let out = submit_pasted(&alloc::format!("{command}\necho MARK"));
-            assert!(out.contains("python FILE"), "{command}: {out:?}");
+            assert!(out.contains("serial console"), "{command}: {out:?}");
             assert!(!out.contains("MARK"), "{command}: {out:?}");
         }
     }

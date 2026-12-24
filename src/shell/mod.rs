@@ -72,7 +72,7 @@ fn keyboard_use(args: &[&str], is_piped: bool) -> Option<&'static str> {
             "this line editor reads only the serial console; here use the graphical editor: edit FILE",
         ),
         Some(&("python" | "python3")) if args.len() == 1 => Some(
-            "the Python prompt reads only the serial console; here run a script: python FILE",
+            "the Python prompt reads only the serial console; run it there",
         ),
         Some(&"tee") if !is_piped => Some(
             "typed input works only on the serial console; pipe into it, or use: edit FILE",
@@ -1417,7 +1417,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         "run" => cmd_run(args, argc),
         "cc" => cmd_cc(args, argc),
         // Python: run the embedded MicroPython interpreter directly,
-        // with optional script path (python [script.py]).
+        // which opens its prompt whatever follows the name.
         "python" | "python3" => cmd_python(args, argc),
         // S3: toggle architectural-timer preemption
         "preempt" => cmd_preempt(args, argc),
@@ -4075,9 +4075,8 @@ fn cmd_preempt(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 }
 
-/// `python [script.py]` — run the embedded MicroPython interpreter.
-/// No args: interactive REPL. With a script: C8 argv wiring passes
-/// ["/bin/python", "<script>"] so the interpreter executes the file.
+/// `python` — the MicroPython prompt. The built-in interpreter reads no
+/// arguments, so a script named on the line is not run.
 fn cmd_python(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let argv: Vec<&str> = if argc >= 2 {
         Vec::from(&["/bin/python", args[1]][..])
@@ -4087,10 +4086,9 @@ fn cmd_python(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     match crate::sched::spawn_from_path_args("/bin/python", crate::sched::Priority::Normal, &argv) {
         Some(pid) => {
             if argc >= 2 {
-                crate::println!("python: running {} as PID {}", args[1], pid);
-            } else {
-                crate::println!("python: MicroPython REPL spawned as PID {}", pid);
+                crate::println!("python: arguments are ignored; {} is not run", args[1]);
             }
+            crate::println!("python: MicroPython REPL spawned as PID {}", pid);
             let exit_code = unsafe { crate::sched::run_and_wait(pid as u64) };
             crate::println!("python: interpreter exited with code {}", exit_code);
             0
