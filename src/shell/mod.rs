@@ -571,6 +571,28 @@ fn clock_start_timer(secs: &str) {
     }
 }
 
+/// `frametimes [reset]`: percentiles of the desktop's frame timing.
+fn cmd_frametimes(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
+    use crate::wm::frame_probe;
+    if argc >= 2 && args[1] == "reset" {
+        frame_probe::reset();
+        return 0;
+    }
+    let report = frame_probe::report();
+    let (interval, work) = (report.interval, report.work);
+    out.puts(&alloc::format!(
+        "frametimes: n={} interval_us p50={} p95={} max={} work_us p50={} p95={} max={}\r\n",
+        report.frames,
+        interval.p50,
+        interval.p95,
+        interval.max,
+        work.p50,
+        work.p95,
+        work.max
+    ));
+    0
+}
+
 /// Builtin dispatch with the stage's output sink applied.
 fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     match cmd {
@@ -616,6 +638,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
                 0
             }
         }
+        "frametimes" => cmd_frametimes(args, argc, out),
         "frames" => {
             let (total, used, _) = crate::memory::frame_alloc::stats();
             out.puts(&alloc::format!(

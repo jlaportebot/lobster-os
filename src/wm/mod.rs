@@ -26,6 +26,7 @@ pub mod dialog;
 pub mod dirty;
 pub mod display_change;
 pub mod event_router;
+pub mod frame_probe;
 pub mod greeter;
 pub mod gui_shell;
 pub mod hit_region;
