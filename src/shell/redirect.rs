@@ -67,7 +67,18 @@ pub(super) fn refusal(stages: &[Stage<'_>]) -> Option<String> {
         .enumerate()
         .filter(|(_, stage)| stage.argc > 0)
         .find_map(|(index, stage)| stage_refusal(stage, index > 0, index + 1 != stages.len()))
+        .or_else(|| into_share(stages))
         .or_else(|| overwritten_input(stages))
+}
+
+/// The host share is not part of the VFS, where redirected output is written.
+fn into_share(stages: &[Stage<'_>]) -> Option<String> {
+    stages
+        .iter()
+        .filter_map(|stage| target_of(&stage.stdout))
+        .map(|target| super::normalize_path(&super::resolve_path(target)))
+        .find(|path| path == "/share" || path.starts_with("/share/"))
+        .map(|path| alloc::format!("{path}: redirecting into /share is not supported"))
 }
 
 /// Why one command cannot take the place it has in the line.
@@ -390,5 +401,16 @@ mod tests {
         }
         assert_eq!(after, bytes);
         assert_ne!(last_code(), 0);
+    }
+
+    #[test]
+    fn redirecting_into_the_host_share_is_refused_by_name() {
+        let _guard = crate::test_support::serial_guard();
+        setup();
+        for line in ["echo x > /share/note", "echo x >> /share/note"] {
+            let out = run(line);
+            assert!(out.contains("/share is not supported"), "{line}: {out:?}");
+            assert_ne!(last_code(), 0, "{line}");
+        }
     }
 }
