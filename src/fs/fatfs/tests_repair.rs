@@ -561,3 +561,26 @@ fn writes_after_a_failed_unmount_are_marked_dirty_again() {
     vol.unmount().unwrap();
     assert_eq!(state_bits(&disk), (false, false));
 }
+
+#[test]
+fn a_retry_after_a_failed_final_barrier_writes_the_free_count_again() {
+    let run = |fail: Option<usize>| {
+        let disk = TestDisk::formatted();
+        let mut vol = FatVolume::mount(&disk, 0).unwrap();
+        vol.write_file("/a", &content(b'a', 3 * CLUSTER)).unwrap();
+        vol.flush().unwrap();
+        let info = disk.image()[512..1024].to_vec();
+        vol.remove("/a").unwrap();
+        if let Some(index) = fail {
+            disk.fail_barrier.set(index);
+            assert!(vol.flush().is_err());
+            // The write cache is lost: the free count never reached the card.
+            disk.patch(512, &info);
+        }
+        vol.flush().unwrap();
+        (disk.barriers.get(), disk.image()[512..1024].to_vec())
+    };
+    let (barriers, good) = run(None);
+    let (_, retried) = run(Some(barriers - 1));
+    assert!(retried == good, "the free count is stale");
+}

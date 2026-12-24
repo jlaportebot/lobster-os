@@ -53,6 +53,8 @@ impl FatVolume<'_> {
         self.flush_frees()?;
         self.flush_fsinfo()?;
         self.disk.barrier()?;
+        // Only now: a failed barrier must make the retry write FSInfo again.
+        self.staged.fsinfo = false;
         self.staged.shrunk = false;
         Ok(())
     }
@@ -137,7 +139,6 @@ impl FatVolume<'_> {
                 self.disk.write(lba, &sector)?;
             }
         }
-        self.staged.fsinfo = false;
         Ok(())
     }
 }
