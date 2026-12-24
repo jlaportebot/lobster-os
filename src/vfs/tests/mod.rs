@@ -1,6 +1,9 @@
 //! Host tests of the file layer.
 
 mod disk;
+mod ext2_cut;
+mod ext2_disk;
+mod ext2_fs;
 mod files;
 mod fs;
 mod model;

@@ -312,7 +312,7 @@ impl Inode {
     /// `EISDIR`, `EINVAL`, `EFBIG`, or the file system's error.
     pub fn truncate(&self, size: u64) -> Result<()> {
         self.require_data()?;
-        if size > MAX_FILE_SIZE {
+        if size > self.ops.max_size() {
             return Err(Errno::EFBIG);
         }
         let _io = self.io.lock();

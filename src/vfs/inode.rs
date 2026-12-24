@@ -12,7 +12,7 @@ use crate::vfs::cache::PageCache;
 use crate::vfs::file::FileOps;
 use crate::vfs::page::PAGE_SIZE;
 use crate::vfs::page::{Page, PageCounts, PageData};
-use crate::vfs::types::{Attr, Errno, FileKind, Result, Stat, StatFs};
+use crate::vfs::types::{Attr, Errno, FileKind, Result, Stat, StatFs, MAX_FILE_SIZE};
 use crate::vfs::wait::SleepLock;
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -193,6 +193,10 @@ pub trait InodeOps: Send + Sync + 'static {
     /// inode's size are not part of the file.
     fn write_pages(&self, _inode: &Inode, _first: u64, _pages: &[Arc<Page>]) -> Result<()> {
         Err(Errno::EIO)
+    }
+    /// The largest size a file of this file system can have.
+    fn max_size(&self) -> u64 {
+        MAX_FILE_SIZE
     }
     /// Release the storage past `size`, and zero the tail of the last block
     /// on the device: the cache only zeroes pages it holds.

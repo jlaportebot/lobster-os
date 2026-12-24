@@ -28,6 +28,7 @@ pub mod attr;
 pub mod cache;
 pub mod cred;
 pub mod dentry;
+pub mod ext2;
 pub mod fdtable;
 pub mod file;
 pub mod inode;
