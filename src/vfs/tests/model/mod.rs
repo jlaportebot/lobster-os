@@ -13,12 +13,20 @@ use ops::{generate, Op, Outcome, World};
 const SEEDS: core::ops::Range<u64> = 1..161;
 const OPS_PER_SEED: usize = 120;
 
+/// A rename of a non-directory named with a trailing slash onto an ancestor
+/// of it has two errors to report, and Linux versions differ in which comes
+/// first: `ENOTDIR` (ours, and 6.18's) or `ENOTEMPTY`. Neither changes anything.
+fn either_order(op: &Op, ours: &Outcome, theirs: &Outcome) -> bool {
+    matches!(op, Op::Rename(from, _) if from.ends_with('/'))
+        && (ours, theirs) == (&Outcome::Err(20), &Outcome::Err(39))
+}
+
 /// Run one list on both worlds and stop at the first difference.
 fn compare(seed: u64, list: &[Op], ours: &mut dyn World, theirs: &mut dyn World) {
     for (step, op) in list.iter().enumerate() {
         let (a, b) = (ours.apply(op), theirs.apply(op));
         assert!(
-            a == b,
+            a == b || either_order(op, &a, &b),
             "seed {seed} step {step} {op:?}\n vfs: {a:?}\n ref: {b:?}\n before: {:#?}",
             &list[step.saturating_sub(12)..step]
         );
