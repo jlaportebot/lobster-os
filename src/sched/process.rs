@@ -551,6 +551,9 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
 
 /// Unmap memory
 pub fn munmap(addr: u64, len: usize) -> i64 {
+    if len == 0 {
+        return EINVAL;
+    }
     let pid = sched::current_pid();
     let task_idx = match find_task_index(pid) {
         Some(idx) => idx,
@@ -667,4 +670,14 @@ pub fn mmap_shm(ttbr0: u64, base_phys: u64, size_pages: usize, writable: bool) -
     }
 
     Some(map_addr)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unmapping_nothing_is_an_invalid_argument() {
+        assert_eq!(munmap(0x40_0000, 0), EINVAL);
+    }
 }

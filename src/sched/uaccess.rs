@@ -21,12 +21,19 @@ pub fn range_in_user_window(ptr: u64, len: u64) -> bool {
     }
 }
 
-/// The page range a mapping call may act on for `[addr, addr + len)`: its
-/// first page and page count, or None when any of it is outside the EL0 window.
+/// The page range a mapping call may act on for `[addr, addr + len)`: the
+/// first page it touches and the page count, or None when it is empty or any of
+/// it is outside the EL0 window.
 #[must_use]
 pub fn mapping_range(addr: u64, len: usize) -> Option<(u64, usize)> {
+    if len == 0 {
+        return None;
+    }
     let start = addr & !(PAGE - 1);
-    let bytes = (len as u64).checked_next_multiple_of(PAGE)?;
+    let end = addr
+        .checked_add(len as u64)?
+        .checked_next_multiple_of(PAGE)?;
+    let bytes = end - start;
     range_in_user_window(start, bytes).then_some((start, (bytes / PAGE) as usize))
 }
 
@@ -353,6 +360,14 @@ mod tests {
         assert_eq!(mapping_range(USER_WINDOW_END - 0x1000, 0x2000), None);
         assert_eq!(mapping_range(0x40_0000, usize::MAX), None);
         assert_eq!(mapping_range(0x40_0123, 0x1001), Some((0x40_0000, 2)));
+    }
+
+    #[test]
+    fn a_mapping_call_covers_every_page_its_bytes_touch() {
+        assert_eq!(mapping_range(0x40_0FFF, 2), Some((0x40_0000, 2)));
+        assert_eq!(mapping_range(0x40_0001, 0xFFF), Some((0x40_0000, 1)));
+        assert_eq!(mapping_range(0x40_0000, 0), None);
+        assert_eq!(mapping_range(0x40_0123, 0), None);
     }
 
     #[test]

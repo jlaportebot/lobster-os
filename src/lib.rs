@@ -292,15 +292,21 @@ extern "C" {
 
 /// The usable RAM listed by the device tree mapped at `dtb`.
 #[cfg(target_arch = "aarch64")]
-fn usable_ram_of(dtb: u64) -> crate::memory::ramlist::RangeList {
+fn usable_ram_of(dtb: u64) -> crate::memory::ramlist::Ram {
     use crate::memory::{devmap, ramlist};
     // SAFETY: `dtb::parse` accepted the tree, so its header is readable.
     let head = unsafe { core::slice::from_raw_parts(dtb as *const u8, 8) };
     let size = ramlist::blob_size(head).expect("[boot] no device tree");
     // SAFETY: the firmware placed `size` bytes of device tree here.
     let blob = unsafe { core::slice::from_raw_parts(dtb as *const u8, size) };
-    let ram = ramlist::usable_ram(blob, devmap::WINDOWS).expect("[boot] bad device tree");
-    assert!(ram.end() != 0, "[boot] the device tree lists no usable RAM");
+    let blob_at = crate::memory::virt_to_phys(crate::memory::VirtAddr::new(dtb))
+        .expect("[boot] device tree outside the linear map");
+    let ram =
+        ramlist::usable_ram(blob, blob_at.0, devmap::WINDOWS).expect("[boot] bad device tree");
+    assert!(
+        ram.mapped.end() != 0,
+        "[boot] the device tree lists no usable RAM"
+    );
     ram
 }
 
@@ -365,7 +371,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     let kernel_size = kernel_end - kernel_phys_start;
     // The RAM to map and allocate from, taken from the device tree once.
     let ram = usable_ram_of(dtb.0);
-    let ram_size = ram.end();
+    let ram_size = ram.mapped.end();
 
     crate::println!(
         "[boot] Kernel: {:#010x}..{:#010x} ({} KB)",
@@ -376,14 +382,14 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // Initialize MMU (this will set up page tables and enable virtual memory)
     unsafe {
-        crate::memory::mmu::init(ram.as_slice());
+        crate::memory::mmu::init(ram.mapped.as_slice());
 
         // Now running with virtual memory enabled!
         // Switch to high VA kernel addresses (the identity map is still there
         // for transition, but we'll use the direct phys map from now on)
 
         // Initialize frame allocator
-        crate::memory::frame_alloc::init(ram.as_slice(), kernel_end);
+        crate::memory::frame_alloc::init(ram.free.as_slice(), kernel_end);
 
         // Initialize heap
         crate::println!("[boot] About to init heap...");

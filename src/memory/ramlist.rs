@@ -1,6 +1,7 @@
 //! The RAM the kernel may map and allocate from, worked out from the device
-//! tree once: the memory nodes, less `/memreserve/`, less `no-map` reserved
-//! memory, less whatever is mapped as a device.
+//! tree once. Mapped: the memory nodes, less `/memreserve/`, less `no-map`
+//! reserved memory, less whatever is mapped as a device. Free to allocate: the
+//! mapped RAM, less the other reserved memory and the device tree itself.
 
 use super::kmap::PhysRange;
 use super::PAGE_SIZE;
@@ -233,10 +234,11 @@ fn add_memory(blob: &[u8], list: &mut RangeList) -> Option<()> {
     })
 }
 
-/// Take out the `no-map` children of `/reserved-memory`.
-fn remove_no_map(blob: &[u8], list: &mut RangeList) -> Option<()> {
+/// Take out of `list` the children of `/reserved-memory` whose `no-map` flag
+/// equals `no_map`.
+fn remove_reserved(blob: &[u8], no_map: bool, list: &mut RangeList) -> Option<()> {
     for_each_node(blob, &mut |path| match path {
-        [_, parent, node] if parent.name == b"reserved-memory" && node.no_map => {
+        [_, parent, node] if parent.name == b"reserved-memory" && node.no_map == no_map => {
             for_each_reg(node.reg, parent, &mut |r| list.remove(r))
         }
         _ => Some(()),
@@ -260,19 +262,38 @@ fn remove_memreserve(blob: &[u8], list: &mut RangeList) -> Option<()> {
     }
 }
 
+/// What the device tree leaves the kernel.
+#[derive(Clone, Copy, Debug)]
+pub struct Ram {
+    /// RAM to map.
+    pub mapped: RangeList,
+    /// The part of it the frame allocator may hand out.
+    pub free: RangeList,
+}
+
 /// The usable RAM of the board `blob` describes, with every range of `devices`
-/// taken out. None when the tree is malformed or has too many ranges.
+/// taken out. `blob_at` is the physical address of the tree itself. None when
+/// the tree is malformed or has too many ranges.
 #[must_use]
-pub fn usable_ram(blob: &[u8], devices: &[PhysRange]) -> Option<RangeList> {
-    blob_size(blob)?;
-    let mut list = RangeList::EMPTY;
-    add_memory(blob, &mut list)?;
-    remove_memreserve(blob, &mut list)?;
-    remove_no_map(blob, &mut list)?;
+pub fn usable_ram(blob: &[u8], blob_at: u64, devices: &[PhysRange]) -> Option<Ram> {
+    let size = blob_size(blob)? as u64;
+    let mut mapped = RangeList::EMPTY;
+    add_memory(blob, &mut mapped)?;
+    remove_memreserve(blob, &mut mapped)?;
+    remove_reserved(blob, true, &mut mapped)?;
     for &device in devices {
-        list.remove(device)?;
+        mapped.remove(device)?;
     }
-    Some(list.page_aligned())
+    let mut free = mapped;
+    remove_reserved(blob, false, &mut free)?;
+    free.remove(PhysRange {
+        start: blob_at,
+        end: blob_at.checked_add(size)?,
+    })?;
+    Some(Ram {
+        mapped: mapped.page_aligned(),
+        free: free.page_aligned(),
+    })
 }
 
 #[cfg(test)]
@@ -284,9 +305,16 @@ mod tests {
     const RESERVED: &[u8] = include_bytes!("../../tests/fixtures/fdt/reserved.dtb");
     const GIB: u64 = 1 << 30;
 
-    fn spans(blob: &[u8], devices: &[PhysRange]) -> Vec<(u64, u64)> {
-        let list = usable_ram(blob, devices).unwrap();
+    /// Where the tests say the firmware put the tree: inside every fixture's RAM.
+    const BLOB_AT: u64 = 0x10_0000 + 0x8_0000;
+
+    fn pairs(list: &RangeList) -> Vec<(u64, u64)> {
         list.as_slice().iter().map(|r| (r.start, r.end)).collect()
+    }
+
+    /// The ranges to map.
+    fn spans(blob: &[u8], devices: &[PhysRange]) -> Vec<(u64, u64)> {
+        pairs(&usable_ram(blob, BLOB_AT, devices).unwrap().mapped)
     }
 
     fn range(start: u64, end: u64) -> PhysRange {
@@ -319,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn memreserve_and_no_map_are_removed_and_other_reservations_stay() {
+    fn memreserve_and_no_map_are_not_mapped_and_other_reservations_are() {
         assert_eq!(
             spans(RESERVED, &[]),
             [
@@ -331,9 +359,25 @@ mod tests {
     }
 
     #[test]
+    fn a_mapped_reservation_and_the_tree_itself_are_never_allocated() {
+        let ram = usable_ram(RESERVED, BLOB_AT, &[]).unwrap();
+        let blob_end = (BLOB_AT + RESERVED.len() as u64).next_multiple_of(PAGE_SIZE);
+        assert_eq!(
+            pairs(&ram.free),
+            [
+                (0, 0x10_0000),
+                (0x10_2000, BLOB_AT),
+                (blob_end, 0x20_0000),
+                (0x20_1000, 0x30_0000),
+                (0x30_1000, 0x40_0000),
+            ]
+        );
+    }
+
+    #[test]
     fn something_that_is_not_a_device_tree_is_refused() {
-        assert!(usable_ram(&[0; 64], &[]).is_none());
-        assert!(usable_ram(&QEMU[..48], &[]).is_none());
+        assert!(usable_ram(&[0; 64], 0, &[]).is_none());
+        assert!(usable_ram(&QEMU[..48], 0, &[]).is_none());
         assert_eq!(blob_size(QEMU), Some(QEMU.len()));
     }
 }
