@@ -15,6 +15,9 @@ const BACKTRACE_DEPTH: usize = 8;
 /// Stack words searched for them.
 const SCAN_WORDS: u64 = 2048;
 
+/// Bytes of a saved trap frame (boot.S `SAVE_CONTEXT`).
+pub const FRAME_BYTES: u64 = 272;
+
 /// Faults each core has taken on the way down.
 static FAULTS: [AtomicU8; CORE_COUNT] = [const { AtomicU8::new(0) }; CORE_COUNT];
 
@@ -41,6 +44,7 @@ pub fn cause(esr: u64) -> &'static str {
     let is_write = esr & (1 << 6) != 0;
     match (esr >> 26) & 0x3F {
         0x00 => "undefined instruction",
+        0x15 => "supervisor call",
         0x21 => "instruction abort",
         0x22 => "misaligned program counter",
         0x25 if is_write => "data abort (write)",
@@ -49,6 +53,41 @@ pub fn cause(esr: u64) -> &'static str {
         0x3C => "breakpoint",
         _ => "unexpected exception",
     }
+}
+
+/// True when `sp` lies outside `stack`, or so close to the guard below it that
+/// not even a trap frame fits.
+#[must_use]
+fn overflowed(sp: u64, stack: &Range<u64>) -> bool {
+    sp < stack.start + FRAME_BYTES || sp > stack.end
+}
+
+/// The usable part of this core's kernel stack, above its guard page.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+fn core_stack(core: usize) -> Range<u64> {
+    extern "C" {
+        static __stack_start: u8;
+        static __stack_end: u8;
+    }
+    let start = core::ptr::addr_of!(__stack_start) as u64;
+    let stride = (core::ptr::addr_of!(__stack_end) as u64 - start) / CORE_COUNT as u64;
+    let bottom = start + core as u64 * stride;
+    // The guard is one page (linker.ld).
+    bottom + PAGE_SIZE..bottom + stride
+}
+
+/// Host builds have no kernel stack.
+#[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+fn core_stack(_core: usize) -> Range<u64> {
+    0..u64::MAX
+}
+
+/// True when `sp`, found by an exception vector, shows that this core's stack
+/// has overflowed or the stack pointer has gone wild.
+#[must_use]
+pub fn is_stack_overflow(sp: u64) -> bool {
+    let core = crate::smp::current_core_id() as usize % CORE_COUNT;
+    overflowed(sp, &core_stack(core))
 }
 
 /// True for BL and BLR, the instructions that leave a return address.
@@ -170,6 +209,29 @@ mod tests {
         assert_eq!(cause(0x9600_0004), "data abort (read)");
         assert_eq!(cause(0x8600_0004), "instruction abort");
         assert_eq!(cause(0x0200_0000), "undefined instruction");
+    }
+
+    #[test]
+    fn a_stack_overflow_is_a_pointer_outside_the_stack_or_a_frame_from_its_guard() {
+        let stack = 0x2000..0x6000;
+        for sp in [
+            0,
+            0x1FF0,
+            0x2000,
+            0x2000 + FRAME_BYTES - 16,
+            0x6010,
+            u64::MAX,
+        ] {
+            assert!(overflowed(sp, &stack), "{sp:#x}");
+        }
+        for sp in [0x2000 + FRAME_BYTES, 0x2200, 0x3000, 0x6000] {
+            assert!(!overflowed(sp, &stack), "{sp:#x}");
+        }
+    }
+
+    #[test]
+    fn a_supervisor_call_in_the_kernel_is_named() {
+        assert_eq!(cause(0x5600_0000), "supervisor call");
     }
 
     #[test]

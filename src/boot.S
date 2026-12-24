@@ -38,6 +38,8 @@
     // The guard below each stack (linker.ld) and the size of a trap frame.
     .equ GUARD_BYTES,        4096
     .equ FRAME_BYTES,        272
+    // Stack an IRQ or FIQ from EL1 must find free for its frame and handler.
+    .equ IRQ_HEADROOM_BYTES, 8192
     .equ GIB_SHIFT,          30
     .equ PSTATE_EL1H_MASKED, 0x3C5
     .equ PSTATE_EL2H_MASKED, 0x3C9
@@ -415,14 +417,25 @@ exception_vector_table:
     add     sp, sp, #272
 .endm
 
-// First thing on any exception from EL1: before anything is stored, make sure
-// SP points into this core's stack with room for a frame. If it does not
-// (overflow, or SP gone wild), move to the emergency stack and halt. x0 and x1
-// are parked in thread registers the kernel has no other use for; TPIDRRO_EL0
-// is EL0-readable, so it is cleared again.
-.macro CHECK_KERNEL_SP
+// Free x0 and x1 before anything is stored: they go to thread registers the
+// kernel has no other use for. TPIDRRO_EL0 is EL0-readable, so whoever takes
+// them back clears it again.
+.macro PARK_X0_X1
     msr     TPIDR_EL1, x0
     msr     TPIDRRO_EL0, x1
+.endm
+
+.macro UNPARK_X0_X1
+    mrs     x1, TPIDRRO_EL0
+    msr     TPIDRRO_EL0, xzr
+    mrs     x0, TPIDR_EL1
+.endm
+
+// First thing on an IRQ or FIQ from EL1: make sure SP points into this core's
+// stack with headroom for the handler. If it does not (overflow, or SP gone
+// wild), halt on the emergency stack.
+.macro CHECK_KERNEL_SP
+    PARK_X0_X1
     mrs     x0, MPIDR_EL1
     and     x0, x0, #0xFF
     ldr     x1, =__stack_stride
@@ -433,18 +446,20 @@ exception_vector_table:
     mov     x0, sp
     sub     x0, x0, x1
     sub     x0, x0, #GUARD_BYTES          // wraps if SP is in or below the guard
-    sub     x0, x0, #FRAME_BYTES          // wraps if no frame fits
+    sub     x0, x0, #IRQ_HEADROOM_BYTES   // wraps if the headroom is gone
     ldr     x1, =__stack_stride
     sub     x1, x1, #GUARD_BYTES
-    sub     x1, x1, #FRAME_BYTES
+    sub     x1, x1, #IRQ_HEADROOM_BYTES
     cmp     x0, x1
     b.hi    .Lbad_stack
-    mrs     x1, TPIDRRO_EL0
-    msr     TPIDRRO_EL0, xzr
-    mrs     x0, TPIDR_EL1
+    UNPARK_X0_X1
 .endm
 
-.Lbad_stack:
+// With x0 and x1 parked: move to the top of this core's emergency stack,
+// whatever SP says, and call \handler with the usual arguments and the SP that
+// was found in x5. It never returns. A fault raised while reporting lands here
+// again and reuses the stack, which the first report no longer needs.
+.macro HALT_ON_EMERGENCY_STACK handler
     mrs     x0, MPIDR_EL1
     and     x0, x0, #0xFF
     add     x0, x0, #1
@@ -456,21 +471,21 @@ exception_vector_table:
     mov     x0, sp
     mov     sp, x1
     str     x0, [sp, #-16]!               // the SP that was found
-    mrs     x1, TPIDRRO_EL0
-    msr     TPIDRRO_EL0, xzr
-    mrs     x0, TPIDR_EL1
+    UNPARK_X0_X1
     SAVE_CONTEXT
     ldr     x5, [sp, #FRAME_BYTES]
-    bl      handle_bad_stack
+    bl      \handler
     b       .Lhang
+.endm
 
+.Lbad_stack:
+    HALT_ON_EMERGENCY_STACK handle_bad_stack
+
+// A synchronous exception or SError from EL1 is always fatal, so it never
+// trusts the stack it was taken on.
 .Lsync_el1h:
-    CHECK_KERNEL_SP
-    SAVE_CONTEXT
-    add     x5, sp, #FRAME_BYTES
-    bl      handle_sync_exception
-    RESTORE_CONTEXT
-    eret
+    PARK_X0_X1
+    HALT_ON_EMERGENCY_STACK handle_sync_exception
 
 // SP0-slot entries: switch to the kernel stack bank (SPSel=1) BEFORE
 // saving context, then join the shared EL1h handler path.
@@ -502,12 +517,8 @@ exception_vector_table:
     eret
 
 .Lserror_el1h:
-    CHECK_KERNEL_SP
-    SAVE_CONTEXT
-    add     x5, sp, #FRAME_BYTES
-    bl      handle_serror
-    RESTORE_CONTEXT
-    eret
+    PARK_X0_X1
+    HALT_ON_EMERGENCY_STACK handle_serror
 
 .Lsync_el0_64:
     SAVE_CONTEXT
@@ -582,8 +593,7 @@ exception_vector_table:
     SAVE_CONTEXT
     add     x5, sp, #FRAME_BYTES
     bl      handle_serror
-    RESTORE_CONTEXT
-    eret
+    b       .Lhang
 
 .Lexception_unexpected:
     // Unexpected exception — hang with diagnostic

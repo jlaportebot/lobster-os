@@ -51,9 +51,36 @@ unsafe fn kernel_fault(spsr: u64, elr: u64, esr: u64, far: u64, regs: *mut u64, 
     }
 }
 
-/// Synchronous exception taken at EL1. The kernel has no recoverable faults:
-/// its accesses to user memory walk the page tables first. So anything but an
-/// SVC halts; resuming would only repeat it.
+/// What the report calls a stack that overflowed or went wild.
+const BAD_STACK: &str = "kernel stack pointer out of range (stack overflow?)";
+
+/// Report a fatal exception from EL1 and halt. `found_sp` is SP_EL1 as the
+/// vector found it, before moving to the emergency stack.
+///
+/// # Safety
+/// `regs` must be the live trap frame.
+unsafe fn fatal_exception(
+    spsr: u64,
+    elr: u64,
+    esr: u64,
+    far: u64,
+    regs: *mut u64,
+    found_sp: u64,
+    what: &str,
+) -> ! {
+    // SAFETY: the caller passes the frame the vector just wrote.
+    let fault = unsafe { kernel_fault(spsr, elr, esr, far, regs, found_sp) };
+    let what = if fatal::is_stack_overflow(found_sp) {
+        BAD_STACK
+    } else {
+        what
+    };
+    fatal::halt(&fault, what)
+}
+
+/// Synchronous exception taken at EL1, SVC included: the kernel has no
+/// recoverable faults (its accesses to user memory walk the page tables
+/// first), so resuming would only repeat it. Runs on the emergency stack.
 ///
 /// # Safety
 /// Called from the vector with the live trap frame.
@@ -65,21 +92,13 @@ pub unsafe extern "C" fn handle_sync_exception(
     far: u64,
     regs: *mut u64,
     sp: u64,
-) {
-    if ((esr >> 26) & 0x3F) as u32 == EC_SVC64 {
-        println!(
-            "[exception] SVC #{} from EL1 (unexpected in kernel)",
-            esr & 0xFFFF
-        );
-        return;
-    }
+) -> ! {
     // SAFETY: forwarded from the vector.
-    let fault = unsafe { kernel_fault(spsr, elr, esr, far, regs, sp) };
-    fatal::halt(&fault, fatal::cause(esr));
+    unsafe { fatal_exception(spsr, elr, esr, far, regs, sp, fatal::cause(esr)) }
 }
 
-/// An exception taken at EL1 with SP outside this core's stack; the vector has
-/// already moved to the emergency stack. `sp` is the value it found.
+/// An IRQ or FIQ taken at EL1 with too little stack left for its handler; the
+/// vector has already moved to the emergency stack. `sp` is the value it found.
 ///
 /// # Safety
 /// Called from the vector with the live trap frame.
@@ -94,10 +113,7 @@ pub unsafe extern "C" fn handle_bad_stack(
 ) -> ! {
     // SAFETY: forwarded from the vector.
     let fault = unsafe { kernel_fault(spsr, elr, esr, far, regs, sp) };
-    fatal::halt(
-        &fault,
-        "kernel stack pointer out of range (stack overflow?)",
-    )
+    fatal::halt(&fault, BAD_STACK)
 }
 
 /// Synchronous exception from EL0 — dispatches syscalls
@@ -403,6 +419,7 @@ pub unsafe extern "C" fn handle_fiq(_spsr: u64, _elr: u64, _esr: u64, _far: u64,
 }
 
 /// SError handler: the fault is asynchronous and the state unknown, so halt.
+/// Runs on the emergency stack when taken at EL1.
 ///
 /// # Safety
 /// Called from the vector with the live trap frame.
@@ -414,8 +431,7 @@ pub unsafe extern "C" fn handle_serror(
     far: u64,
     regs: *mut u64,
     sp: u64,
-) {
+) -> ! {
     // SAFETY: forwarded from the vector.
-    let fault = unsafe { kernel_fault(spsr, elr, esr, far, regs, sp) };
-    fatal::halt(&fault, "system error");
+    unsafe { fatal_exception(spsr, elr, esr, far, regs, sp, "system error") }
 }
