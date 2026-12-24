@@ -83,7 +83,6 @@ struct Survey {
     stale: Vec<Vec<Slot>>,
     /// Directories whose ".." must name the parent given.
     parents: Vec<(u32, u32)>,
-    /// Clusters that must become the end of their chain.
     report: RepairReport,
 }
 
