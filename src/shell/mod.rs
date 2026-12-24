@@ -71,6 +71,9 @@ fn keyboard_use(args: &[&str], is_piped: bool) -> Option<&'static str> {
         Some(&("vi" | "ed" | "nano" | "code")) => Some(
             "this line editor reads only the serial console; here use the graphical editor: edit FILE",
         ),
+        Some(&("python" | "python3")) if args.len() == 1 => Some(
+            "the Python prompt reads only the serial console; here run a script: python FILE",
+        ),
         Some(&"tee") if !is_piped => Some(
             "typed input works only on the serial console; pipe into it, or use: edit FILE",
         ),

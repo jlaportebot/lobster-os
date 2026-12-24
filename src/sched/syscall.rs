@@ -1221,9 +1221,24 @@ fn sys_read(fd: i32, buf_ptr: u64, len: usize) -> u64 {
         }
     }
     if fd == 0 {
+        if crate::shell::foreground::started_in_terminal(pid) {
+            return end_keyboard_reader(pid);
+        }
         return read_uart_to_user(buf_ptr, len);
     }
     u64::MAX // -1 (EBADF)
+}
+
+/// End a program that reads the keyboard from the Terminal window: the desktop
+/// does not run while it waits, so the wait would never end.
+fn end_keyboard_reader(pid: u64) -> u64 {
+    crate::console::with_terminal_mirror(|| {
+        println!(
+            "PID {pid} ended: a program cannot read the keyboard in the Terminal; \
+             run it on the serial console"
+        );
+    });
+    sys_exit(1)
 }
 
 /// Poll the console for a line (up to `len` bytes) and copy it out.

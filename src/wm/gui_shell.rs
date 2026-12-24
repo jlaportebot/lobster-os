@@ -658,4 +658,25 @@ mod tests {
         }
         crate::drivers::uart::fake::set_input(b"");
     }
+
+    #[test]
+    fn bare_python_is_refused_in_the_terminal() {
+        let _guard = crate::test_support::serial_guard();
+        for command in ["python", "python3"] {
+            let out = submit_pasted(&alloc::format!("{command}\necho MARK"));
+            assert!(out.contains("python FILE"), "{command}: {out:?}");
+            assert!(!out.contains("MARK"), "{command}: {out:?}");
+        }
+    }
+
+    #[test]
+    fn a_program_started_in_the_terminal_has_no_keyboard() {
+        let _guard = crate::test_support::serial_guard();
+        use crate::shell::foreground;
+        assert!(!foreground::started_in_terminal(7));
+        foreground::set_gui_executing(true);
+        let is_refused = foreground::started_in_terminal(7);
+        foreground::set_gui_executing(false);
+        assert!(is_refused);
+    }
 }
