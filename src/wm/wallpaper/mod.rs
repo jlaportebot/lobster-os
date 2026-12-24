@@ -487,7 +487,7 @@ pub fn paint_into(target: &crate::display::fb::FramebufferInfo) {
 }
 
 /// Pixels of a row handled at a time, to keep the stack frame small.
-const ROW_CHUNK: usize = 512;
+const ROW_CHUNK: usize = 256;
 
 /// Copy `width` wallpaper pixels of row `y`, from column `x0`, to the target.
 fn blit_row(fb: &crate::display::fb::FramebufferInfo, x0: u32, y: u32, width: u32) {

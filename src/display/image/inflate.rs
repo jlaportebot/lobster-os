@@ -27,7 +27,7 @@ struct HuffmanTable {
     fast: alloc::boxed::Box<[u32]>,
     /// Canonical decode arrays for slow path.
     counts: [u16; 16],
-    symbols: [u16; 288], // max 288 for lit/len
+    symbols: alloc::boxed::Box<[u16]>, // 288, the most for lit/len
     max_sym: usize,
 }
 
@@ -36,7 +36,7 @@ impl HuffmanTable {
         Self {
             fast: alloc::vec![FAST_INVALID; 1 << FAST_BITS].into_boxed_slice(),
             counts: [0; 16],
-            symbols: [0; 288],
+            symbols: alloc::vec![0; 288].into_boxed_slice(),
             max_sym: 0,
         }
     }
@@ -72,7 +72,7 @@ impl HuffmanTable {
     fn assign_symbols(
         lengths: &[u8],
         counts: &[u16; 16],
-        symbols: &mut [u16; 288],
+        symbols: &mut [u16],
     ) -> Result<(), ImageError> {
         let mut written = 0usize;
         for len in 1..=15usize {
@@ -100,7 +100,7 @@ impl HuffmanTable {
     /// Fills the fast/slow lookup table from canonical codes.
     fn fill_fast_table(
         counts: &[u16; 16],
-        symbols: &[u16; 288],
+        symbols: &[u16],
         fast: &mut [u32],
     ) -> Result<(), ImageError> {
         fast.fill(FAST_INVALID);

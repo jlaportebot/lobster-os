@@ -523,12 +523,14 @@ pub fn init() {
 
 /// Idle task — runs when nothing else is ready
 fn idle_task_entry() -> ! {
+    // Allocated once: on the stack it would add to what the drivers need.
+    let mut buf = alloc::vec![0u8; 1536];
     loop {
         // Poll WiFi data frames and process network events
         if crate::drivers::wifi::is_up() {
             crate::drivers::wifi::poll();
             // Process any received WiFi data frames through the network stack
-            let mut buf = [0u8; 1536];
+            buf.fill(0);
             if crate::net::iface::receive(
                 crate::net::iface::find_by_type(crate::net::iface::IfaceType::Wifi).unwrap_or(0),
                 &mut buf,

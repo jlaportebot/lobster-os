@@ -569,7 +569,7 @@ struct ScanComp {
 struct Decoder<'a> {
     data: &'a [u8],
     pos: usize,
-    dqt: [Option<[u32; 64]>; 4],
+    dqt: [Option<Box<[u32; 64]>>; 4],
     dc_huff: [Option<Box<HuffTable>>; 4],
     ac_huff: [Option<Box<HuffTable>>; 4],
     frame: Option<Frame>,
@@ -718,7 +718,7 @@ impl<'a> Decoder<'a> {
                 i += bytes;
                 table[ZIGZAG[z]] = v;
             }
-            self.dqt[tq] = Some(table);
+            self.dqt[tq] = Some(Box::new(table));
         }
         Ok(())
     }
