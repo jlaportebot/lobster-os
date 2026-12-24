@@ -207,7 +207,7 @@ pub fn tick() {
     static IN_TICK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     let is_nested = IN_TICK.swap(true, core::sync::atomic::Ordering::Relaxed);
 
-        tick_frame(is_nested);
+    tick_frame(is_nested);
 
     if !is_nested {
         IN_TICK.store(false, core::sync::atomic::Ordering::Relaxed);

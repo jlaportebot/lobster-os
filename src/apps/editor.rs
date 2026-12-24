@@ -258,12 +258,12 @@ mod editor_stub {
         }
     }
 
-        pub fn init() {
+    pub fn init() {
         crate::println!("[editor] Text editor initialized (qemu stub)");
     }
 
     /// The active buffer of the tabbed editor.
-        pub fn get_editor() -> &'static mut Editor {
+    pub fn get_editor() -> &'static mut Editor {
         super::tabs::active_buffer()
     }
 
@@ -831,7 +831,7 @@ mod tabs {
     }
 
     /// Render the Editor window (QEMU direct-FB path).
-        pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
+    pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
         use crate::display::graphics as g;
         let Some(win_id) = crate::wm::window::find_by_title(APP_NAME) else {
             return;
@@ -1028,5 +1028,3 @@ mod tabs {
 }
 
 pub use tabs::{feed_key, handle_click, handle_key, open_file, render_to_windows, MAX_BUFS};
-
-/// Non-QEMU builds have no tab strip; clicks are never consumed.

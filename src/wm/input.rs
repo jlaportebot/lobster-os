@@ -157,9 +157,7 @@ pub fn cursor_pos() -> (u32, u32) {
 /// Match a resize zone to its cursor shape.
 /// Left/Right ↔ horizontal, Top/Bottom ↔ vertical, TL/BR ↔ `\`, TR/BL ↔ `/`.
 #[must_use]
-fn resize_cursor_for_zone(
-    zone: crate::wm::window::ResizeZone,
-) -> crate::wm::cursor::CursorShape {
+fn resize_cursor_for_zone(zone: crate::wm::window::ResizeZone) -> crate::wm::cursor::CursorShape {
     match zone {
         crate::wm::window::ResizeZone::Left | crate::wm::window::ResizeZone::Right => {
             crate::wm::cursor::CursorShape::ResizeEw

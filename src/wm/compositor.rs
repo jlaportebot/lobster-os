@@ -60,7 +60,9 @@ impl Layers {
     }
 
     fn find_mut(&mut self, id: u32) -> Option<&mut Layer> {
-        self.items[..self.len].iter_mut().find(|layer| layer.id == id)
+        self.items[..self.len]
+            .iter_mut()
+            .find(|layer| layer.id == id)
     }
 }
 
