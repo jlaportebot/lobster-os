@@ -110,7 +110,7 @@ pub fn read_file(path: &str) -> Option<alloc::vec::Vec<u8>> {
     let size = stat(path)?;
     let mut out = alloc::vec::Vec::with_capacity(size as usize);
     let mut offset: u64 = 0;
-    let mut window = [0u8; DATA_SIZE];
+    let mut window = alloc::vec![0u8; DATA_SIZE];
     loop {
         if !set_path(path) {
             return None;
