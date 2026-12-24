@@ -260,7 +260,7 @@ mod tests {
         st.scroll = 0;
 
         // Mirror of `on_wheel` in `files::mod`.
-        let mut wheel = |st: &mut State, dy: i16| {
+        let wheel = |st: &mut State, dy: i16| {
             st.scroll = st.scroll.saturating_sub(scroll::WHEEL_STEP_PX * dy as i32);
             st.scroll = scroll::clamp_scroll(st.scroll, st.content_h, st.view_h);
         };

@@ -21,6 +21,7 @@ use crate::arch::timer::Timer;
 #[allow(dead_code, unused_imports)]
 use crate::println;
 use alloc::string::String;
+use alloc::vec;
 use alloc::vec::Vec;
 
 // ═══════════════════════════════════════════════════════════════
@@ -220,15 +221,11 @@ pub struct Ext2DirEntry {
     // name follows (up to 255 bytes)
 }
 
+#[cfg(test)]
 /// Directory entry file types
 const EXT2_FT_UNKNOWN: u8 = 0;
 const EXT2_FT_REG_FILE: u8 = 1;
 const EXT2_FT_DIR: u8 = 2;
-const EXT2_FT_CHRDEV: u8 = 3;
-const EXT2_FT_BLKDEV: u8 = 4;
-const EXT2_FT_FIFO: u8 = 5;
-const EXT2_FT_SOCK: u8 = 6;
-const EXT2_FT_SYMLINK: u8 = 7;
 
 /// Inode mode bits
 const EXT2_S_IFMT: u16 = 0xF000;
@@ -271,7 +268,6 @@ struct JournalEntry {
     block_num: u64,  // Block number being written
     inode_num: u32,  // Inode number (for inode updates)
     data_len: usize, // Length of data
-    sequence: u32,   // Sequence number for ordering
 }
 
 /// ext2 filesystem instance
@@ -286,7 +282,7 @@ pub struct Ext2FileSystem {
     pub num_groups: u32,
     pub superblock: Ext2Superblock,
     pub group_descs: [Ext2GroupDesc; MAX_BLOCK_GROUPS],
-    pub inode_cache: [InodeCacheEntry; INODE_CACHE_SIZE],
+    pub(crate) inode_cache: [InodeCacheEntry; INODE_CACHE_SIZE],
     pub inode_cache_idx: usize,
     /// Block bitmap cache, one full bitmap block per group. A group's entry
     /// stays empty until `bitmap_loaded` says it was read from disk.
@@ -300,7 +296,6 @@ pub struct Ext2FileSystem {
     journal_data: alloc::vec::Vec<[u8; JOURNAL_BLOCK_SIZE]>,
     journal_head: usize,
     journal_tail: usize,
-    journal_seq: u32,
     journal_enabled: bool,
 }
 
@@ -370,7 +365,7 @@ fn parse_dirent(block: &[u8], pos: usize) -> Result<RawDirEntry, VfsError> {
     }
     let rec_len = u16::from_le_bytes([block[pos + 4], block[pos + 5]]) as usize;
     let name_len = block[pos + 6] as usize;
-    let valid = rec_len % DIRENT_ALIGN == 0
+    let valid = rec_len.is_multiple_of(DIRENT_ALIGN)
         && rec_len >= DIRENT_HEADER_LEN + DIRENT_ALIGN
         && pos + rec_len <= block.len()
         && DIRENT_HEADER_LEN + name_len <= rec_len;
@@ -545,8 +540,7 @@ pub fn read_backing_file(ino: u32) -> Result<alloc::vec::Vec<u8>, VfsError> {
         let size = u32::from_le(inode.i_size) as usize;
         // resize() zero-fills: set_len on a reserved buffer would expose
         // uninitialized memory to read_file's fill loop (clippy: uninit).
-        let mut buf = Vec::new();
-        buf.resize(size, 0);
+        let mut buf = vec![0; size];
         if size > 0 {
             fs.read_file(ino, 0, &mut buf)?;
         }
@@ -712,11 +706,7 @@ pub fn dev_write(
 
 /// Read a single block (block_size bytes) from the filesystem
 fn read_block(fs: &Ext2FileSystem, block_num: u64, buf: &mut [u8]) -> Result<(), VfsError> {
-    let byte_offset = if fs.superblock.s_first_data_block == 0 {
-        block_num * fs.block_size as u64
-    } else {
-        block_num * fs.block_size as u64
-    };
+    let byte_offset = block_num * fs.block_size as u64;
     if buf.len() < fs.block_size as usize {
         return Err(VfsError::IOError);
     }
@@ -874,12 +864,10 @@ impl Ext2FileSystem {
                 block_num: 0,
                 inode_num: 0,
                 data_len: 0,
-                sequence: 0,
             }; JOURNAL_SIZE],
             journal_data: alloc::vec![[0u8; JOURNAL_BLOCK_SIZE]; JOURNAL_SIZE],
             journal_head: 0,
             journal_tail: 0,
-            journal_seq: 0,
             journal_enabled: true,
         };
 
@@ -1956,11 +1944,9 @@ impl Ext2FileSystem {
             block_num,
             inode_num: 0,
             data_len: len,
-            sequence: self.journal_seq,
         };
         self.journal_data[idx][..len].copy_from_slice(&data[..len]);
 
-        self.journal_seq += 1;
         self.journal_head = (self.journal_head + 1) % JOURNAL_SIZE;
         if self.journal_head == self.journal_tail {
             // Journal full — commit (replay all entries)
@@ -1979,13 +1965,11 @@ impl Ext2FileSystem {
             block_num: 0,
             inode_num,
             data_len: core::mem::size_of::<Ext2Inode>(),
-            sequence: self.journal_seq,
         };
         let inode_bytes =
             unsafe { core::slice::from_raw_parts(inode as *const Ext2Inode as *const u8, 128) };
         self.journal_data[idx][..128].copy_from_slice(inode_bytes);
 
-        self.journal_seq += 1;
         self.journal_head = (self.journal_head + 1) % JOURNAL_SIZE;
         if self.journal_head == self.journal_tail {
             self.journal_commit()?;
@@ -2324,7 +2308,7 @@ pub fn probe_and_mount_etc() {
         }
     }
 
-    println!("[fs] No mountable /etc filesystem found, /etc will be on initrd (read-only)");
+    println!("[fs] No mountable /etc filesystem found, /etc stays in RAM");
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -2737,11 +2721,7 @@ pub fn mkfs(
             let root_inode_offset =
                 inode_table_offset + (EXT2_ROOT_INO - 1) as u64 * inode_size as u64;
             let root_inode = Ext2Inode {
-                i_mode: (EXT2_S_IFDIR
-                    | EXT2_S_IRUSR
-                    | EXT2_S_IWUSR
-                    | EXT2_S_IXUSR
-                    | 0x0000u16
+                i_mode: ((EXT2_S_IFDIR | EXT2_S_IRUSR | EXT2_S_IWUSR | EXT2_S_IXUSR)
                     | 0x0010u16
                     | 0x0008u16
                     | 0x0004u16

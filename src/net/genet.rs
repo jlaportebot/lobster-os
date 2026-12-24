@@ -891,22 +891,19 @@ impl Genet {
                     anar & anlpar & (ANAR_100BASE_TX_FD as u16 | ANAR_100BASE_TX_HD as u16);
                 let common_10 = anar & anlpar & (ANAR_10BASE_T_FD as u16 | ANAR_10BASE_T_HD as u16);
 
-                if (common_1000 & GSTATUS_1000BASET_FD as u16) != 0 {
+                if (common_1000 & GSTATUS_1000BASET_FD as u16) != 0
+                    || (common_1000 & GSTATUS_1000BASET_HD as u16) != 0
+                {
                     self.link_speed = 1000;
                     self.link_up = true;
-                } else if (common_1000 & GSTATUS_1000BASET_HD as u16) != 0 {
-                    self.link_speed = 1000;
-                    self.link_up = true;
-                } else if (common_100 & ANAR_100BASE_TX_FD as u16) != 0 {
+                } else if (common_100 & ANAR_100BASE_TX_FD as u16) != 0
+                    || (common_100 & ANAR_100BASE_TX_HD as u16) != 0
+                {
                     self.link_speed = 100;
                     self.link_up = true;
-                } else if (common_100 & ANAR_100BASE_TX_HD as u16) != 0 {
-                    self.link_speed = 100;
-                    self.link_up = true;
-                } else if (common_10 & ANAR_10BASE_T_FD as u16) != 0 {
-                    self.link_speed = 10;
-                    self.link_up = true;
-                } else if (common_10 & ANAR_10BASE_T_HD as u16) != 0 {
+                } else if (common_10 & ANAR_10BASE_T_FD as u16) != 0
+                    || (common_10 & ANAR_10BASE_T_HD as u16) != 0
+                {
                     self.link_speed = 10;
                     self.link_up = true;
                 } else {

@@ -11,6 +11,9 @@
 //! Note: This is a foundational implementation. Full Bluetooth stack
 //! requires extensive firmware interaction with the CYW43455.
 
+// No transport yet (ADR 0004); the device records are filled but never read back.
+#![allow(dead_code)]
+
 use crate::println;
 use crate::sync::spinlock::Spinlock;
 use alloc::string::String;

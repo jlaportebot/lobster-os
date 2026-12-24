@@ -103,6 +103,7 @@ pub fn mark_start() {
 
 /// Draw the uniform frame for a window (themed chrome). Returns the client
 /// area (x, y, w, h) the app should render into.
+#[allow(clippy::too_many_arguments)]
 pub fn draw_frame(
     fb: &crate::display::fb::FramebufferInfo,
     win_id: u32,

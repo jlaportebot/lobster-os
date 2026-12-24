@@ -361,11 +361,12 @@ pub fn wait(pid: u64) -> i64 {
     unsafe {
         for i in 0..sched::MAX_TASKS {
             if let Some(ref task) = TASK_TABLE[i] {
-                if task.parent_pid == parent_pid && task.state == TaskState::Zombie {
-                    if pid == 0 || task.pid == pid || pid == u64::MAX {
-                        found_zombie = Some(i);
-                        break;
-                    }
+                if task.parent_pid == parent_pid
+                    && task.state == TaskState::Zombie
+                    && (pid == 0 || task.pid == pid || pid == u64::MAX)
+                {
+                    found_zombie = Some(i);
+                    break;
                 }
             }
         }
@@ -434,29 +435,29 @@ pub fn wait(pid: u64) -> i64 {
         unsafe {
             for i in 0..sched::MAX_TASKS {
                 if let Some(ref task) = TASK_TABLE[i] {
-                    if task.parent_pid == parent_pid && task.state == TaskState::Zombie {
-                        if pid == 0 || pid == u64::MAX || task.pid == pid {
-                            let exit_code = task.exit_code;
-                            if task.is_user && task.ttbr0_phys != 0 {
-                                let space = AddressSpace {
-                                    ttbr0_phys: task.ttbr0_phys,
-                                    vmas: [process_vmem::Vma {
-                                        start: 0,
-                                        size: 0,
-                                        prot: 0,
-                                        file_offset: 0,
-                                        shared: false,
-                                        in_use: false,
-                                    };
-                                        process_vmem::MAX_VMAS],
-                                    vma_count: 0,
-                                    brk: 0,
-                                };
-                                destroy_address_space(&space);
-                            }
-                            TASK_TABLE[i] = None;
-                            return exit_code;
+                    if task.parent_pid == parent_pid
+                        && task.state == TaskState::Zombie
+                        && (pid == 0 || pid == u64::MAX || task.pid == pid)
+                    {
+                        let exit_code = task.exit_code;
+                        if task.is_user && task.ttbr0_phys != 0 {
+                            let space = AddressSpace {
+                                ttbr0_phys: task.ttbr0_phys,
+                                vmas: [process_vmem::Vma {
+                                    start: 0,
+                                    size: 0,
+                                    prot: 0,
+                                    file_offset: 0,
+                                    shared: false,
+                                    in_use: false,
+                                }; process_vmem::MAX_VMAS],
+                                vma_count: 0,
+                                brk: 0,
+                            };
+                            destroy_address_space(&space);
                         }
+                        TASK_TABLE[i] = None;
+                        return exit_code;
                     }
                 }
             }
@@ -502,10 +503,8 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
         PTE_USER_RW // PROT_READ | PROT_WRITE
     } else if prot & 1 != 0 && prot & 4 != 0 {
         PTE_USER_RX // PROT_READ | PROT_EXEC
-    } else if prot & 1 != 0 {
-        PTE_USER_RW // PROT_READ (use RW since RO not exported)
     } else {
-        PTE_USER_RW // Default to readable/writable
+        PTE_USER_RW // Read-only also maps RW (RO not exported); this is the default too
     };
 
     unsafe {

@@ -71,6 +71,7 @@ fn scan_dir(
 
 /// Decode one directory cluster's entries into `out`, appending LFN chunks to
 /// `lfn_chunks`. Returns `true` when a `0x00` first byte ends the directory.
+#[allow(clippy::too_many_arguments)]
 fn scan_cluster(
     out: &mut Vec<FoundEntry>,
     lfn_chunks: &mut Vec<DirEntryView>,
@@ -385,6 +386,7 @@ fn clear_preceding_zeros(buffer: &mut [u8], start_idx: u32) {
 }
 
 /// Append a fresh zeroed cluster to `chain` and link it after `last`.
+#[allow(clippy::too_many_arguments)]
 fn append_dir_cluster(
     dev: &dyn BlockDevice,
     geo: &FatGeometry,
@@ -500,7 +502,7 @@ fn resolve_existing_inner(vol: &mut FatVolume, path: &str) -> Result<FoundEntry,
         &vol.pending,
         dir,
     )?;
-    find_entry(&entries, &comps[comps.len() - 1])
+    find_entry(&entries, comps[comps.len() - 1])
         .cloned()
         .ok_or(FatError::NotFound)
 }
@@ -517,6 +519,7 @@ fn name_taken(entries: &[FoundEntry], name: &str) -> bool {
 /// that fall before index 0 of `loc.cluster` live at the end of the previous
 /// cluster in the directory's chain, so they are marked there too. This keeps
 /// a deleted long name from leaving orphaned LFN parts behind.
+#[allow(clippy::too_many_arguments)]
 fn stage_delete(
     dev: &dyn BlockDevice,
     geo: &FatGeometry,
@@ -567,6 +570,7 @@ fn find_cluster_position(chain: &[u32], cluster: u32) -> Result<usize, FatError>
 }
 
 /// Mark remaining LFN entries at the end of the previous cluster, when needed.
+#[allow(clippy::too_many_arguments)]
 fn stage_delete_prev_cluster_if_needed(
     dev: &dyn BlockDevice,
     geo: &FatGeometry,
@@ -601,6 +605,7 @@ fn stage_delete_prev_cluster_if_needed(
 }
 
 /// Mark entry slots `[first ..= last]` (inclusive) of one cluster as 0xE5.
+#[allow(clippy::too_many_arguments)]
 fn mark_range(
     dev: &dyn BlockDevice,
     geo: &FatGeometry,
@@ -630,6 +635,7 @@ fn dotdot_cluster(geo: &FatGeometry, parent: u32) -> u32 {
 }
 
 /// Create "." and ".." entries in a newly allocated directory cluster.
+#[allow(clippy::too_many_arguments)]
 fn init_new_dir(
     dev: &dyn BlockDevice,
     geo: &FatGeometry,
@@ -656,6 +662,7 @@ fn init_new_dir(
 }
 
 /// Update the ".." entry of a directory cluster to point to `new_parent`.
+#[allow(clippy::too_many_arguments)]
 fn update_dotdot(
     dev: &dyn BlockDevice,
     geo: &FatGeometry,
@@ -1573,7 +1580,7 @@ mod unit_tests {
     #[test]
     fn mount_reads_label() {
         let disk = MockDev(RefCell::new(formatted_image()));
-        let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+        let vol = FatVolume::mount(&disk, 0).expect("mount");
         assert_eq!(vol.label(), "LOBSTER");
     }
 

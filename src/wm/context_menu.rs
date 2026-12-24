@@ -59,7 +59,6 @@ struct MenuState {
     items: [MenuItem; MAX_ITEMS],
     item_count: usize,
     width: u32,
-    item_height: u32,
 }
 
 const ITEM_H: u32 = 24;
@@ -75,7 +74,6 @@ static MENU: Spinlock<MenuState> = Spinlock::new(MenuState {
     items: [MenuItem::empty(); MAX_ITEMS],
     item_count: 0,
     width: MENU_W,
-    item_height: ITEM_H,
 });
 
 /// Show a context menu at (x, y) with the given items

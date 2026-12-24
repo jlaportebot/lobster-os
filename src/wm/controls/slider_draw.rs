@@ -189,10 +189,6 @@ impl Ui<'_> {
         }
         self.register(key, r, HitKind::TextInput, true);
     }
-
-    fn viewport_bottom(&self) -> i32 {
-        self.viewport_rect().bottom()
-    }
 }
 
 /// Height of a standard control row.

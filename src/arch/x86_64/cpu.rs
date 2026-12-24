@@ -29,7 +29,7 @@ pub fn cpu_vendor() -> [u8; 12] {
 }
 
 /// Check if a specific CPUID feature is supported
-pub fn cpuid_feature(eax: u32, ecx: u32, bit: u32) -> bool {
+pub fn cpuid_feature(_eax: u32, _ecx: u32, _bit: u32) -> bool {
     #[cfg(not(test))]
     {
         let mut edx: u32;

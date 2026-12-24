@@ -208,20 +208,14 @@ mod aarch64_uart {
 
     // PL011 Register offsets (relative to base)
     const UART_DR_OFF: u64 = 0x000;
-    const UART_RSRECR_OFF: u64 = 0x004;
     const UART_FR_OFF: u64 = 0x018;
-    const UART_ILPR_OFF: u64 = 0x020;
     const UART_IBRD_OFF: u64 = 0x024;
     const UART_FBRD_OFF: u64 = 0x028;
     const UART_LCRH_OFF: u64 = 0x02C;
     const UART_CR_OFF: u64 = 0x030;
     const UART_IFLS_OFF: u64 = 0x034;
     const UART_IMSC_OFF: u64 = 0x038;
-    const UART_RIS_OFF: u64 = 0x03C;
-    const UART_MIS_OFF: u64 = 0x040;
     const UART_ICR_OFF: u64 = 0x044;
-    const UART_DMACR_OFF: u64 = 0x048;
-    const UART_PERIPHID0_OFF: u64 = 0xFE0;
 
     /// Get register address using current base (physical or virtual)
     #[inline]
@@ -238,14 +232,10 @@ mod aarch64_uart {
     const CR_UARTEN: u32 = 1 << 0;
     const CR_TXE: u32 = 1 << 8;
     const CR_RXE: u32 = 1 << 9;
-    const CR_RTSEN: u32 = 1 << 14;
-    const CR_CTSEN: u32 = 1 << 15;
 
     // Line Control Register bits
     const LCRH_FEN: u32 = 1 << 4;
     const LCRH_WLEN_8BIT: u32 = 0b11 << 5;
-    const LCRH_STP2: u32 = 1 << 3;
-    const LCRH_PEN: u32 = 1 << 1;
 
     /// UART clock frequency
     #[cfg(all(not(feature = "qemu"), not(feature = "qemu_raspi5b")))]

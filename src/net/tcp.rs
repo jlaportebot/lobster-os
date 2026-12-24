@@ -21,8 +21,9 @@ pub const FLAG_ACK: u8 = 0x10;
 pub const FLAG_URG: u8 = 0x20;
 
 /// TCP state enum
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub enum TcpState {
+    #[default]
     Closed,
     Listen,
     SynSent,
@@ -34,12 +35,6 @@ pub enum TcpState {
     Closing,
     LastAck,
     TimeWait,
-}
-
-impl Default for TcpState {
-    fn default() -> Self {
-        TcpState::Closed
-    }
 }
 
 /// TCP header structure
@@ -254,35 +249,29 @@ pub fn handle_packet(ip_hdr: &Ipv4Header, data: &[u8]) {
 
             // Handle based on state and flags
             match tcb.state {
-                TcpState::SynReceived => {
-                    if tcp.is_ack() {
-                        // Move to established
-                        tcb.state = TcpState::Established;
-                        crate::println!("tcp: connection established on port {}", tcb.local_port);
-                    }
+                TcpState::SynReceived if tcp.is_ack() => {
+                    // Move to established
+                    tcb.state = TcpState::Established;
+                    crate::println!("tcp: connection established on port {}", tcb.local_port);
                 }
-                TcpState::Established => {
-                    if tcp.is_fin() {
-                        tcb.state = TcpState::FinWait1;
-                        // Send FIN+ACK
-                        send_tcp_packet(
-                            ip_hdr.src_addr,
-                            ip_hdr.dst_addr,
-                            tcb.local_port,
-                            tcb.remote_port,
-                            tcb.snd_nxt,
-                            tcb.rcv_nxt,
-                            FLAG_FIN | FLAG_ACK,
-                            &[],
-                        );
-                        tcb.snd_nxt += 1;
-                    }
+                TcpState::Established if tcp.is_fin() => {
+                    tcb.state = TcpState::FinWait1;
+                    // Send FIN+ACK
+                    send_tcp_packet(
+                        ip_hdr.src_addr,
+                        ip_hdr.dst_addr,
+                        tcb.local_port,
+                        tcb.remote_port,
+                        tcb.snd_nxt,
+                        tcb.rcv_nxt,
+                        FLAG_FIN | FLAG_ACK,
+                        &[],
+                    );
+                    tcb.snd_nxt += 1;
                 }
-                TcpState::FinWait1 => {
-                    if tcp.is_fin() && tcp.is_ack() {
-                        tcb.state = TcpState::TimeWait;
-                        tcb.rcv_nxt += 1;
-                    }
+                TcpState::FinWait1 if tcp.is_fin() && tcp.is_ack() => {
+                    tcb.state = TcpState::TimeWait;
+                    tcb.rcv_nxt += 1;
                 }
                 _ => {}
             }
@@ -319,6 +308,7 @@ pub fn handle_packet(ip_hdr: &Ipv4Header, data: &[u8]) {
 }
 
 /// Build and send a TCP packet
+#[allow(clippy::too_many_arguments)]
 fn send_tcp_packet(
     dst_ip: [u8; 4],
     src_ip: [u8; 4],
@@ -403,7 +393,7 @@ fn send_tcp_packet(
     );
 
     crate::println!("tcp: sending packet flags={:02X}", flags);
-    genet::transmit(&eth_buf[..eth_len]);
+    let _ = genet::transmit(&eth_buf[..eth_len]);
 }
 
 /// Find a TCB by socket fd (port-based lookup).

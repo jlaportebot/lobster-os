@@ -11,6 +11,9 @@
 //! - dhcp: DHCP client for auto-configuration
 //! - socket: Socket API for userspace
 
+// Replaced by ADR 0003 step K6 (sockets) and the ADR 0004 NIC driver; not pruned before then.
+#![allow(dead_code)]
+
 #[cfg(target_arch = "aarch64")]
 pub mod arp;
 #[cfg(target_arch = "aarch64")]
@@ -137,13 +140,12 @@ pub fn process_frame(frame: eth::EthernetFrame, data: &[u8]) {
                 process_ipv4(ip_hdr, &data[eth::HEADER_LEN..]);
             }
         }
-        eth::ETHER_TYPE_EAPOL => {
+        eth::ETHER_TYPE_EAPOL
             // EAPOL frames for WPA 4-way handshake
             // Delegate to WiFi driver for handshake processing
-            if iface::find_by_type(iface::IfaceType::Wifi).is_some() {
+            if iface::find_by_type(iface::IfaceType::Wifi).is_some() => {
                 crate::drivers::wifi::process_eapol_frame(&data[eth::HEADER_LEN..], frame.src_mac);
             }
-        }
         eth::ETHER_TYPE_IPV6 => {
             // IPv6 not supported yet
         }

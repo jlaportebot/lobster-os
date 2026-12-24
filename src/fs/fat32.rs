@@ -73,13 +73,11 @@ const ATTR_HIDDEN: u8 = 0x02;
 const ATTR_SYSTEM: u8 = 0x04;
 const ATTR_VOLUME_ID: u8 = 0x08;
 const ATTR_DIRECTORY: u8 = 0x10;
-const ATTR_ARCHIVE: u8 = 0x20;
 const ATTR_LFN: u8 = ATTR_READ_ONLY | ATTR_HIDDEN | ATTR_SYSTEM | ATTR_VOLUME_ID;
 
 /// FAT32 end-of-chain markers
 const FAT32_EOC: u32 = 0x0FFFFFF8;
 const FAT32_EOC_MAX: u32 = 0x0FFFFFFF;
-const FAT32_FREE: u32 = 0x00000000;
 const FAT32_BAD: u32 = 0x0FFFFFF7;
 
 /// FAT32 cluster cache (4 entries)
@@ -98,11 +96,9 @@ pub struct Fat32FileSystem {
     bpb: Fat32Bpb,
     fat_start_sector: u64,
     data_start_sector: u64,
-    total_clusters: u32,
     cluster_cache: [ClusterCacheEntry; CLUSTER_CACHE_SIZE],
     cache_idx: usize,
-    device_index: usize,  // Which block device
-    partition_start: u64, // LBA offset for partition
+    device_index: usize, // Which block device
 }
 
 static mut FAT32_INSTANCE: Option<Fat32FileSystem> = None;
@@ -141,14 +137,14 @@ impl Fat32FileSystem {
         println!("[fat32] Bytes/sector: {}", bytes_per_sector);
         println!("[fat32] Sectors/cluster: {}", sectors_per_cluster);
         println!("[fat32] Reserved sectors: {}", unsafe {
-            core::ptr::addr_of!((*bpb).reserved_sectors).read_unaligned()
+            core::ptr::addr_of!(bpb.reserved_sectors).read_unaligned()
         });
         println!("[fat32] Number of FATs: {}", bpb.num_fats);
         println!("[fat32] FAT size: {} sectors", unsafe {
-            core::ptr::addr_of!((*bpb).fat_size_32).read_unaligned()
+            core::ptr::addr_of!(bpb.fat_size_32).read_unaligned()
         });
         println!("[fat32] Root cluster: {}", unsafe {
-            core::ptr::addr_of!((*bpb).root_cluster).read_unaligned()
+            core::ptr::addr_of!(bpb.root_cluster).read_unaligned()
         });
         println!("[fat32] Total clusters: {}", total_clusters);
         println!("[fat32] Data start sector: {}", data_start);
@@ -160,7 +156,6 @@ impl Fat32FileSystem {
             bpb: *bpb,
             fat_start_sector: fat_start,
             data_start_sector: data_start,
-            total_clusters,
             cluster_cache: [ClusterCacheEntry {
                 cluster: 0,
                 next_cluster: 0,
@@ -168,7 +163,6 @@ impl Fat32FileSystem {
             }; CLUSTER_CACHE_SIZE],
             cache_idx: 0,
             device_index,
-            partition_start,
         })
     }
 
@@ -212,7 +206,7 @@ impl Fat32FileSystem {
 
     /// Check if a cluster is end-of-chain
     pub fn is_eoc(cluster: u32) -> bool {
-        cluster >= FAT32_EOC && cluster <= FAT32_EOC_MAX
+        (FAT32_EOC..=FAT32_EOC_MAX).contains(&cluster)
     }
 
     /// Convert cluster number to absolute sector number
@@ -436,7 +430,7 @@ pub fn mount(device_index: usize, partition_start: u64, mount_path: &str) -> Res
     }
 
     // Read root directory and populate VFS
-    let root_entries = if let Some(ref fs) = unsafe { FAT32_INSTANCE.as_ref() } {
+    let root_entries = if let Some(fs) = unsafe { FAT32_INSTANCE.as_ref() } {
         fs.read_dir(root_cluster)?
     } else {
         return Err(VfsError::IOError);

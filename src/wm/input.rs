@@ -344,11 +344,9 @@ fn handle_key_press(scancode: u8, _extended: bool) {
     let ch = hid::scancode_to_ascii(scancode, shift);
 
     // Modal dialog: consumes all keys when open
-    if crate::wm::dialog::is_open() {
-        if crate::wm::dialog::handle_key(scancode) {
-            crate::wm::dirty::mark();
-            return;
-        }
+    if crate::wm::dialog::is_open() && crate::wm::dialog::handle_key(scancode) {
+        crate::wm::dirty::mark();
+        return;
     }
 
     // Alt+Tab: window switcher overlay
@@ -454,7 +452,7 @@ fn handle_key_press(scancode: u8, _extended: bool) {
 
     // Log printable characters (debug)
     if let Some(c) = ch {
-        if c >= ' ' && c <= '~' {
+        if (' '..='~').contains(&c) {
             // Printable — could feed to text input widget
         }
     }

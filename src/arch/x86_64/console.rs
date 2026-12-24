@@ -1,7 +1,6 @@
 //! x86_64 Console — Serial port (COM1) and VGA text mode output
 
 use crate::arch::x86_64::cpu;
-use core::fmt;
 
 /// COM1 serial port base address
 const COM1: u16 = 0x3F8;
@@ -12,7 +11,7 @@ pub fn init() {
         // Disable all interrupts
         cpu::outb(COM1 + 1, 0x00); // Disable all interrupts
         cpu::outb(COM1 + 3, 0x80); // Enable DLAB (set baud rate divisor)
-        cpu::outb(COM1 + 0, 0x03); // Set divisor to 3 (lo byte) 38400 baud
+        cpu::outb(COM1, 0x03); // Set divisor to 3 (lo byte) 38400 baud
         cpu::outb(COM1 + 1, 0x00); //                  (hi byte)
         cpu::outb(COM1 + 3, 0x03); // 8 bits, no parity, one stop bit
         cpu::outb(COM1 + 2, 0xC7); // Enable FIFO, clear them, with 14-byte threshold

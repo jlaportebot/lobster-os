@@ -85,7 +85,7 @@ static mut DHCP_STATE: DhcpState = DhcpState {
 };
 
 /// DHCP packet structure (minimal)
-#[repr(packed)]
+#[repr(C, packed)]
 #[derive(Clone, Copy)]
 struct DhcpPacket {
     op: u8,
@@ -188,10 +188,11 @@ fn build_dhcp_packet(msg_type: u8, chaddr: &[u8; 6], _dst: [u8; 4]) -> ([u8; 300
     (pkt, 236 + pos + 1)
 }
 
+/// The option values `parse_dhcp_options` returns, in its fixed order.
+type DhcpOptions = (u8, [u8; 4], [u8; 4], [u8; 4], [u8; 4], u32, [u8; 4]);
+
 /// Parse DHCP options from packet
-fn parse_dhcp_options(
-    opts: &[u8],
-) -> Option<(u8, [u8; 4], [u8; 4], [u8; 4], [u8; 4], u32, [u8; 4])> {
+fn parse_dhcp_options(opts: &[u8]) -> Option<DhcpOptions> {
     if opts.len() < 4 {
         return None;
     }
@@ -226,33 +227,29 @@ fn parse_dhcp_options(
         }
 
         match code {
-            53 => {
+            53
                 // DHCP Message Type
-                if len >= 1 {
+                if len >= 1 => {
                     msg_type = opts[pos + 2];
                 }
-            }
-            1 => {
+            1
                 // Subnet Mask
-                if len >= 4 {
+                if len >= 4 => {
                     netmask.copy_from_slice(&opts[pos + 2..pos + 6]);
                 }
-            }
-            3 => {
+            3
                 // Router/Gateway
-                if len >= 4 {
+                if len >= 4 => {
                     gateway.copy_from_slice(&opts[pos + 2..pos + 6]);
                 }
-            }
-            6 => {
+            6
                 // DNS
-                if len >= 4 {
+                if len >= 4 => {
                     dns.copy_from_slice(&opts[pos + 2..pos + 6]);
                 }
-            }
-            51 => {
+            51
                 // Lease Time
-                if len >= 4 {
+                if len >= 4 => {
                     lease_time = u32::from_be_bytes([
                         opts[pos + 2],
                         opts[pos + 3],
@@ -260,13 +257,11 @@ fn parse_dhcp_options(
                         opts[pos + 5],
                     ]);
                 }
-            }
-            54 => {
+            54
                 // Server Identifier
-                if len >= 4 {
+                if len >= 4 => {
                     server_ip.copy_from_slice(&opts[pos + 2..pos + 6]);
                 }
-            }
             _ => {}
         }
 
@@ -327,7 +322,7 @@ fn send_discover() {
     );
 
     crate::println!("[dhcp] sending DISCOVER");
-    genet::transmit(&eth_buf[..eth_len]);
+    let _ = genet::transmit(&eth_buf[..eth_len]);
 }
 
 /// Initialize DHCP client - registers UDP socket for port 68
@@ -455,7 +450,7 @@ fn send_request() {
 
     let offered = unsafe { DHCP_STATE.offered_ip };
     crate::println!("dhcp: sending REQUEST for {:?}", offered);
-    genet::transmit(&eth_buf[..eth_len]);
+    let _ = genet::transmit(&eth_buf[..eth_len]);
 }
 
 /// Handle DHCP offer (called from UDP handler)
@@ -625,7 +620,7 @@ fn send_renew() {
         &mut eth_buf,
     );
 
-    crate::net::genet::transmit(&eth_buf[..eth_len]);
+    let _ = crate::net::genet::transmit(&eth_buf[..eth_len]);
     crate::println!("dhcp: sent RENEW to {:?}", server_ip);
 }
 

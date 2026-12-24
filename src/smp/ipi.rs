@@ -47,16 +47,6 @@ impl IpiQueue {
         self.count += 1;
         true
     }
-
-    fn drain(&mut self) -> [Option<IpiCallback>; MAX_PENDING_CALLBACKS] {
-        let result = self.callbacks;
-        self.callbacks = [None; MAX_PENDING_CALLBACKS];
-        let _count = self.count;
-        self.count = 0;
-        // Return count via a side-channel... or just process inline
-        // We'll process inline in process_pending_callbacks
-        result
-    }
 }
 
 /// Per-core IPI queues

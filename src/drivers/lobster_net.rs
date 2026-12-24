@@ -9,6 +9,7 @@
 
 use crate::drivers::uart::Uart10;
 use crate::net::fetch::{classify, Completion, DeviceState, FetchError};
+use alloc::vec;
 
 /// MMIO base address for the lobster-net device
 const LOBSTER_NET_BASE: u64 = 0x7D00_9000;
@@ -16,9 +17,6 @@ const LOBSTER_NET_BASE: u64 = 0x7D00_9000;
 /// Register offsets
 const LOBSTER_NET_MAGIC: u64 = 0x00; // 0x4C4E4554 ("LNET")
 const LOBSTER_NET_VERSION: u64 = 0x04; // 0x00020000 (v1.1)
-const LOBSTER_NET_BUF_SIZE: u64 = 0x08;
-const LOBSTER_NET_URL_OFFSET: u64 = 0x10; // 0x100
-const LOBSTER_NET_RESP_OFFSET: u64 = 0x14; // 0x1000
 const LOBSTER_NET_URL_MAX: u64 = 0x18; // 3840
 const LOBSTER_NET_RESP_MAX: u64 = 0x1C; // 65536
 const LOBSTER_NET_URL_LEN: u64 = 0x20; // read/write
@@ -34,9 +32,6 @@ const LOBSTER_NET_RESP_DATA: u64 = 0x1000; // response body/ELF (read)
 const AUTH_NONE: u32 = 0;
 const AUTH_BEARER: u32 = 1;
 
-/// Status codes
-const NET_STATUS_IDLE: u32 = 0;
-const NET_STATUS_FETCHING: u32 = 1;
 const NET_STATUS_DONE: u32 = 2;
 const NET_STATUS_ERROR: u32 = 3;
 
@@ -63,11 +58,6 @@ unsafe fn mmio_read32(offset: u64) -> u32 {
 #[inline]
 unsafe fn mmio_write32(offset: u64, val: u32) {
     core::ptr::write_volatile((LOBSTER_NET_BASE + offset) as *mut u32, val)
-}
-
-#[inline]
-unsafe fn mmio_read_bytes(offset: u64, buf: &mut [u8]) {
-    crate::drivers::mmio::read_bytes(LOBSTER_NET_BASE + offset, buf);
 }
 
 #[inline]
@@ -226,8 +216,7 @@ fn wait_for_response() -> Result<(u16, alloc::vec::Vec<u8>, bool), FetchError> {
 }
 
 fn read_body(len: usize) -> alloc::vec::Vec<u8> {
-    let mut body = alloc::vec::Vec::new();
-    body.resize(len, 0);
+    let mut body = vec![0; len];
     // SAFETY: `len` was validated against the device's response buffer size.
     unsafe {
         crate::drivers::mmio::read_bytes(LOBSTER_NET_BASE + LOBSTER_NET_RESP_DATA, &mut body);

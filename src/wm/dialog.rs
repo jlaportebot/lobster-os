@@ -173,6 +173,7 @@ pub fn is_open() -> bool {
     unsafe { STACK_DEPTH > 0 }
 }
 
+#[cfg(test)]
 /// Get the current stack depth
 fn depth() -> usize {
     unsafe { STACK_DEPTH }
@@ -776,12 +777,10 @@ pub fn handle_key(scancode: u8) -> bool {
             // Route printable keys to text input
             let shift = crate::usb::hid::shift_held();
             if let Some(ch) = crate::usb::hid::scancode_to_ascii(scancode, shift) {
-                if ch.is_ascii_graphic() || ch == ' ' {
-                    if input.text_len < 127 {
-                        input.insert_char(ch as u8);
-                        crate::wm::compositor::mark_full_redraw();
-                        return true;
-                    }
+                if (ch.is_ascii_graphic() || ch == ' ') && input.text_len < 127 {
+                    input.insert_char(ch as u8);
+                    crate::wm::compositor::mark_full_redraw();
+                    return true;
                 }
             }
             // Backspace
@@ -1175,25 +1174,23 @@ pub fn draw(fb: &FramebufferInfo) {
     }
 
     // Draw buttons
-    for btn_opt in &dialog.buttons {
-        if let Some(btn) = btn_opt {
-            let theme = theme::current();
-            let bg = match btn.state {
-                WidgetState::Focused => theme.btn_bg_hover,
-                WidgetState::Pressed => theme.btn_bg_pressed,
-                WidgetState::Hovered => theme.btn_bg_hover,
-                _ => theme.btn_bg,
-            };
-            draw_rect(fb, btn.x, btn.y, btn.w, btn.h, bg);
-            draw_rect_outline(fb, btn.x, btn.y, btn.w, btn.h, theme.btn_border);
+    for btn in dialog.buttons.iter().flatten() {
+        let theme = theme::current();
+        let bg = match btn.state {
+            WidgetState::Focused => theme.btn_bg_hover,
+            WidgetState::Pressed => theme.btn_bg_pressed,
+            WidgetState::Hovered => theme.btn_bg_hover,
+            _ => theme.btn_bg,
+        };
+        draw_rect(fb, btn.x, btn.y, btn.w, btn.h, bg);
+        draw_rect_outline(fb, btn.x, btn.y, btn.w, btn.h, theme.btn_border);
 
-            if btn.text_len > 0 {
-                let text = btn.text_str();
-                let style = dialog_text(Face::UiBold, BUTTON_PX, theme.btn_text, btn.h);
-                let room = btn.w.saturating_sub(2 * INPUT_PAD_X);
-                let text_x = btn.x + btn.w.saturating_sub(text::width(text, &style).min(room)) / 2;
-                draw_row_text(fb, text_x, btn.y, btn.h, room, text, &style);
-            }
+        if btn.text_len > 0 {
+            let text = btn.text_str();
+            let style = dialog_text(Face::UiBold, BUTTON_PX, theme.btn_text, btn.h);
+            let room = btn.w.saturating_sub(2 * INPUT_PAD_X);
+            let text_x = btn.x + btn.w.saturating_sub(text::width(text, &style).min(room)) / 2;
+            draw_row_text(fb, text_x, btn.y, btn.h, room, text, &style);
         }
     }
 }
@@ -1379,7 +1376,7 @@ mod tests {
             PENDING_RESULT = None;
         }
 
-        let mut dialog = Dialog {
+        let dialog = Dialog {
             kind: DialogKind::Confirm {
                 title: "Test".into(),
                 message: "Are you sure?".into(),
@@ -1404,7 +1401,7 @@ mod tests {
         assert!(!is_open());
 
         // Push again for Escape test
-        let mut dialog2 = Dialog {
+        let dialog2 = Dialog {
             kind: DialogKind::Confirm {
                 title: "Test".into(),
                 message: "Are you sure?".into(),
@@ -1444,7 +1441,7 @@ mod tests {
         let mut input = TextInput::ZERO;
         input.set_text("default");
 
-        let mut dialog = Dialog {
+        let dialog = Dialog {
             kind: DialogKind::Prompt {
                 title: "Test".into(),
                 message: "Enter value:".into(),
@@ -1479,7 +1476,7 @@ mod tests {
         // Test Cancel
         let mut input2 = TextInput::ZERO;
         input2.set_text("default");
-        let mut dialog2 = Dialog {
+        let dialog2 = Dialog {
             kind: DialogKind::Prompt {
                 title: "Test".into(),
                 message: "Enter value:".into(),
@@ -1551,7 +1548,7 @@ mod tests {
     #[test]
     fn file_picker_listing() {
         // Test file entry sorting
-        let mut entries = vec![
+        let mut entries = [
             FileEntry {
                 name: "z.txt".into(),
                 is_dir: false,

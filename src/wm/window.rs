@@ -46,7 +46,7 @@ impl ContentPtr {
 
 impl Clone for ContentPtr {
     fn clone(&self) -> Self {
-        ContentPtr(self.0)
+        *self
     }
 }
 impl Copy for ContentPtr {}
@@ -286,6 +286,7 @@ fn moves_bottom(z: ResizeZone) -> bool {
 /// Compute the new window geometry for a resize drag, keeping the opposite
 /// edge fixed and clamping to the minimum size and the screen.
 /// Returns `(x, y, w, h)`. Pure and host-testable.
+#[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn resize_zone_geometry(
     zone: ResizeZone,
@@ -820,29 +821,6 @@ fn is_on_minimize_button(cx: u32, cy: u32, win_x: u32, win_y: u32, win_w: u32) -
 /// Check if point is on the title bar (for dragging)
 fn is_on_title_bar(cy: u32, win_y: u32) -> bool {
     cy >= win_y && cy < win_y + TITLE_BAR_H
-}
-
-/// Check if point is on a resize edge
-/// Returns: Some(edge) where 0=right, 1=bottom, 2=bottom-right corner
-fn resize_edge_at(cx: u32, cy: u32, x: u32, y: u32, w: u32, h: u32) -> Option<u8> {
-    let on_right = cx >= x + w - RESIZE_HANDLE && cx < x + w;
-    let on_bottom = cy >= y + h - RESIZE_HANDLE && cy < y + h;
-    let in_window = cx >= x && cx < x + w && cy >= y && cy < y + h;
-
-    if !in_window {
-        return None;
-    }
-
-    if on_right && on_bottom {
-        return Some(2); // corner
-    }
-    if on_right {
-        return Some(0); // right edge
-    }
-    if on_bottom {
-        return Some(1); // bottom edge
-    }
-    None
 }
 
 /// Handle a keyboard press

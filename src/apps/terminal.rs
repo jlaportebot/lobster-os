@@ -13,7 +13,10 @@
 
 use crate::ipc::{pty_ioctl, pty_master_read, pty_master_write};
 use crate::println;
-use crate::terminal::{parser::Parser, screen::ScreenBuffer, NlFilter, COLS, ROWS};
+#[cfg(feature = "qemu_raspi5b")]
+use crate::terminal::NlFilter;
+use crate::terminal::{parser::Parser, screen::ScreenBuffer, COLS, ROWS};
+#[cfg(feature = "qemu_raspi5b")]
 use crate::wm::hit_region::{self, HitKind};
 use crate::wm::widget::{WidgetId, WidgetTable};
 use alloc::boxed::Box;
@@ -36,13 +39,13 @@ fn shell_task_entry() -> ! {
     }
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Greeting shown at the top of a fresh Terminal.
 const TERMINAL_BANNER: &str = "LobsterOS Terminal\r\nType 'help' for commands.\r\n";
 
 /// Terminal dimensions
 pub const TERM_COLS: u32 = COLS as u32;
 pub const TERM_ROWS: u32 = ROWS as u32;
-const SCROLLBACK_LINES: usize = 10000;
 
 /// Maximum number of terminal tabs
 pub const MAX_TABS: usize = 4;
@@ -74,12 +77,6 @@ pub struct Terminal {
     /// Terminal size
     width: u32,
     height: u32,
-    /// Input buffer for keyboard
-    input_buf: [u8; 256],
-    input_len: usize,
-    /// DEC private mode flags
-    dec_ckm: bool, // Cursor key mode
-    dec_colm: bool, // Column mode (80/132)
     dec_tcem: bool, // Text cursor enable mode
     /// OSC 52 clipboard buffer
     clipboard: Option<String>,
@@ -92,6 +89,7 @@ pub struct Terminal {
     saved: [Option<Box<(ScreenBuffer, Parser)>>; MAX_TABS],
     /// Font scale: 1 = 8x16 glyphs, 2 = 16x32
     font_scale: u32,
+    #[cfg(feature = "qemu_raspi5b")]
     /// Turns the bare LF of kernel `println!` output into CR LF.
     nl_filter: NlFilter,
 }
@@ -109,10 +107,6 @@ impl Terminal {
             shell_pid: None,
             width: TERM_COLS,
             height: TERM_ROWS,
-            input_buf: [0; 256],
-            input_len: 0,
-            dec_ckm: false,
-            dec_colm: false,
             dec_tcem: true,
             clipboard: None,
             tab_count: 1,
@@ -120,6 +114,7 @@ impl Terminal {
             saved: [None, None, None, None],
             shown_input: Default::default(),
             font_scale: 1,
+            #[cfg(feature = "qemu_raspi5b")]
             nl_filter: NlFilter::new(),
         }
     }
@@ -153,7 +148,7 @@ impl Terminal {
             tab.1.feed(b, &mut tab.0);
         }
         self.saved[idx] = Some(tab);
-        self.shown_input[idx] = crate::wm::gui_shell::current_line();
+        self.shown_input[idx] = crate::wm::gui_shell::prompt_with_line();
         self.tab_count += 1;
         self.switch_tab(idx);
         true
@@ -168,20 +163,21 @@ impl Terminal {
             core::mem::swap(&mut self.screen, &mut other.0);
             core::mem::swap(&mut self.parser, &mut other.1);
             self.saved[self.active_tab] = Some(other);
-            self.shown_input[self.active_tab] = crate::wm::gui_shell::current_line();
+            self.shown_input[self.active_tab] = crate::wm::gui_shell::prompt_with_line();
             self.active_tab = idx;
             self.scrollback_offset = 0;
             self.redraw_stale_input();
         }
     }
 
-    /// The typed line is shared by all tabs: if it changed since this tab was
-    /// last shown, draw a new prompt with it.
+    /// The typed line and the working directory are shared by all tabs: if the
+    /// prompt changed since this tab was last shown, draw it again.
     fn redraw_stale_input(&mut self) {
-        if self.shown_input[self.active_tab] == crate::wm::gui_shell::current_line() {
+        let current = crate::wm::gui_shell::prompt_with_line();
+        if self.shown_input[self.active_tab] == current {
             return;
         }
-        let prompt = alloc::format!("\r\n{}", crate::wm::gui_shell::prompt_with_line());
+        let prompt = alloc::format!("\r\n{current}");
         for byte in prompt.bytes() {
             self.parser.feed(byte, &mut self.screen);
         }
@@ -228,20 +224,6 @@ impl Terminal {
         let id = registry.add_text_input(x, y, w, h);
         self.widget_id = id;
         println!("[terminal] Terminal widget created with id {:?}", id);
-    }
-
-    /// Spawn shell process with PTY slave as stdio
-    fn spawn_shell_on_pty(&mut self, slave_fd: usize) {
-        // We need to set up the shell with the PTY slave fd
-        // For now, we'll set up the current process to use the PTY
-        // In a full implementation, we'd spawn a new process with the PTY fd
-
-        // Store the slave fd for reference
-        self.pty_slave_fd = Some(slave_fd);
-
-        // TODO: Actually spawn a shell process with the PTY slave
-        // For now, the shell runs in the main kernel task and we
-        // manually pump the PTY in tick()
     }
 
     /// Main tick: read from PTY master, update screen
@@ -293,7 +275,7 @@ impl Terminal {
                 // ESC - start of escape sequence
                 self.send_input(b"\x1b");
             }
-            c if c >= 32 && c <= 126 => {
+            c if (32..=126).contains(&c) => {
                 self.send_input(&[c]);
             }
             _ => {}
@@ -326,11 +308,8 @@ impl Terminal {
                 _ => {}
             }
         } else if alt {
-            match scancode {
-                0x2B => {
-                    // Alt+Tab - cycle focus (handled by WM)
-                }
-                _ => {}
+            if scancode == 0x2B {
+                // Alt+Tab - cycle focus (handled by WM)
             }
         } else {
             // Regular key
@@ -355,59 +334,57 @@ impl Terminal {
     /// Render the terminal to the framebuffer using ScreenBuffer cells
     pub fn render(&self, fb: &crate::display::fb::FramebufferInfo, registry: &WidgetTable) {
         if let Some(id) = self.widget_id {
-            if let Some(widget) = registry.get(id) {
-                if let crate::wm::widget::WidgetKind::TextInput(input) = widget {
-                    let theme = crate::wm::theme::current();
-                    let px = input.x;
-                    let py = input.y;
+            if let Some(crate::wm::widget::WidgetKind::TextInput(input)) = registry.get(id) {
+                let theme = crate::wm::theme::current();
+                let px = input.x;
+                let py = input.y;
 
-                    // Draw background
-                    crate::wm::widget::fill_rect(fb, px, py, input.w, input.h, theme.input_bg);
+                // Draw background
+                crate::wm::widget::fill_rect(fb, px, py, input.w, input.h, theme.input_bg);
 
-                    // Draw visible screen lines from ScreenBuffer
-                    let line_height = 16;
-                    let char_width = 8;
-                    let visible_rows = (input.h / line_height) as usize;
+                // Draw visible screen lines from ScreenBuffer
+                let line_height = 16;
+                let char_width = 8;
+                let visible_rows = (input.h / line_height) as usize;
 
-                    for i in 0..visible_rows.min(self.screen.rows) {
-                        let row_idx = self.scrollback_offset + i;
-                        if row_idx < self.screen.rows {
-                            let y = py + 4 + (i as u32 * line_height);
-                            // Draw each cell in the row
-                            for col in 0..self.screen.cols.min((input.w / char_width) as usize) {
-                                let cell = &self.screen.cells[row_idx][col];
-                                let x = px + 4 + (col as u32 * char_width);
-                                if cell.ch != ' ' {
-                                    crate::display::graphics::draw_text(
-                                        fb,
-                                        x,
-                                        y,
-                                        &cell.ch.to_string(),
-                                        cell.fg,
-                                        cell.bg,
-                                    );
-                                }
+                for i in 0..visible_rows.min(self.screen.rows) {
+                    let row_idx = self.scrollback_offset + i;
+                    if row_idx < self.screen.rows {
+                        let y = py + 4 + (i as u32 * line_height);
+                        // Draw each cell in the row
+                        for col in 0..self.screen.cols.min((input.w / char_width) as usize) {
+                            let cell = &self.screen.cells[row_idx][col];
+                            let x = px + 4 + (col as u32 * char_width);
+                            if cell.ch != ' ' {
+                                crate::display::graphics::draw_text(
+                                    fb,
+                                    x,
+                                    y,
+                                    &cell.ch.to_string(),
+                                    cell.fg,
+                                    cell.bg,
+                                );
                             }
                         }
                     }
+                }
 
-                    // Draw cursor if not in scrollback and cursor is enabled
-                    if self.scrollback_offset == 0 && self.dec_tcem {
-                        let cursor_row = self.screen.cursor_row;
-                        let cursor_col = self.screen.cursor_col;
-                        if cursor_row < self.screen.rows && cursor_col < self.screen.cols {
-                            let cx = px + 4 + (cursor_col as u32 * char_width);
-                            let cy = py + 4 + (cursor_row as u32 * line_height);
-                            // Draw cursor block
-                            crate::wm::widget::fill_rect(
-                                fb,
-                                cx,
-                                cy,
-                                char_width,
-                                line_height,
-                                theme.input_text,
-                            );
-                        }
+                // Draw cursor if not in scrollback and cursor is enabled
+                if self.scrollback_offset == 0 && self.dec_tcem {
+                    let cursor_row = self.screen.cursor_row;
+                    let cursor_col = self.screen.cursor_col;
+                    if cursor_row < self.screen.rows && cursor_col < self.screen.cols {
+                        let cx = px + 4 + (cursor_col as u32 * char_width);
+                        let cy = py + 4 + (cursor_row as u32 * line_height);
+                        // Draw cursor block
+                        crate::wm::widget::fill_rect(
+                            fb,
+                            cx,
+                            cy,
+                            char_width,
+                            line_height,
+                            theme.input_text,
+                        );
                     }
                 }
             }
@@ -515,17 +492,15 @@ pub fn create_terminal_window(
 
     // Initialize terminal PTY if not already done
     // On QEMU, PTY may fail (no scheduler task context) — still create the window
-    if term.pty_master_fd.is_none() {
-        if term.init().is_err() {
-            #[cfg(feature = "qemu_raspi5b")]
-            {
-                println!("[terminal] PTY unavailable on QEMU — creating window without PTY");
-            }
-            #[cfg(not(feature = "qemu"))]
-            {
-                println!("[terminal] Failed to initialize PTY");
-                return None;
-            }
+    if term.pty_master_fd.is_none() && term.init().is_err() {
+        #[cfg(feature = "qemu_raspi5b")]
+        {
+            println!("[terminal] PTY unavailable on QEMU — creating window without PTY");
+        }
+        #[cfg(not(feature = "qemu"))]
+        {
+            println!("[terminal] Failed to initialize PTY");
+            return None;
         }
     }
 
@@ -606,12 +581,14 @@ pub fn font_scale_down() {
     set_font_scale(font_scale().saturating_sub(1));
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Router entry point: the strip region already matched, so the app's own
 /// geometry in `handle_click` picks the button.
 fn on_tab_strip_hit(hit: &hit_region::Hit) -> bool {
     handle_click(hit.screen_x, hit.screen_y)
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Re-register the tab strip after `window_target` cleared the regions.
 fn register_tab_strip(win_id: u32, client_w: u32) {
     hit_region::set_handler(win_id, on_tab_strip_hit);

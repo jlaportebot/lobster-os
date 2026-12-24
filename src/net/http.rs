@@ -355,7 +355,7 @@ fn is_chunked(data: &[u8]) -> bool {
     let needle = b"Transfer-Encoding: chunked";
     for i in 0..data.len().saturating_sub(needle.len()) {
         // Case-insensitive check for the header
-        if &data[i..i + needle.len()].to_ascii_lowercase() == needle.to_ascii_lowercase().as_slice()
+        if data[i..i + needle.len()].to_ascii_lowercase() == needle.to_ascii_lowercase().as_slice()
         {
             return true;
         }
@@ -379,13 +379,13 @@ fn decode_chunked(data: &[u8], out: &mut [u8; MAX_BODY_SIZE]) -> usize {
                 read_pos += 2;
                 break;
             }
-            if b >= b'0' && b <= b'9' {
+            if b.is_ascii_digit() {
                 chunk_size = chunk_size * 16 + (b - b'0') as usize;
                 hex_digits += 1;
-            } else if b >= b'a' && b <= b'f' {
+            } else if (b'a'..=b'f').contains(&b) {
                 chunk_size = chunk_size * 16 + (b - b'a' + 10) as usize;
                 hex_digits += 1;
-            } else if b >= b'A' && b <= b'F' {
+            } else if (b'A'..=b'F').contains(&b) {
                 chunk_size = chunk_size * 16 + (b - b'A' + 10) as usize;
                 hex_digits += 1;
             }

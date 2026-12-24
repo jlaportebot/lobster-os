@@ -8,7 +8,20 @@
 
 use crate::cmdline::{LineError, LineQueue, SerialLine};
 use crate::drivers::uart::Uart10;
-use core::sync::atomic::{AtomicBool, Ordering};
+use crate::shell::history::{self, Recall};
+use crate::sync::spinlock::Spinlock;
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+
+/// Progress through an escape sequence from an arrow or other special key.
+static ESCAPE: AtomicU8 = AtomicU8::new(ESCAPE_NONE);
+const ESCAPE_NONE: u8 = 0;
+/// ESC has arrived.
+const ESCAPE_STARTED: u8 = 1;
+/// `ESC [` has arrived; parameters and the final byte follow.
+const ESCAPE_CSI: u8 = 2;
+
+/// Where the console keyboard is in the history.
+static RECALL: Spinlock<Recall> = Spinlock::new(Recall::new());
 
 /// UART10 GIC SPI number
 pub const UART10_SPI: u32 = 121;
@@ -84,7 +97,7 @@ pub unsafe fn handle_irq() {
     const UART10_BASE: u64 = 0x7D00_1000;
     #[cfg(not(feature = "qemu_raspi5b"))]
     const UART10_BASE: u64 = 0x10_7D00_1000;
-    const UART_DR: u64 = UART10_BASE + 0x000;
+    const UART_DR: u64 = UART10_BASE;
     const UART_FR: u64 = UART10_BASE + 0x018;
     const UART_RIS: u64 = UART10_BASE + 0x03C;
     const UART_ICR: u64 = UART10_BASE + 0x044;
@@ -147,13 +160,18 @@ fn drain(next: &mut impl FnMut() -> Option<u8>) -> bool {
     use crate::arch::timer::Timer;
     let start = Timer::counter_ms();
     let (mut last, mut had_text) = (start, false);
+    let mut at_line_end = true;
     loop {
         let now = Timer::counter_ms();
-        if now - last >= DRAIN_QUIET_MS || now - start >= DRAIN_LIMIT_MS {
+        // Past the limit, stop only between lines: the rest of a cut line
+        // would run as a command.
+        let is_over = now - start >= DRAIN_LIMIT_MS && at_line_end;
+        if now - last >= DRAIN_QUIET_MS || is_over {
             return had_text;
         }
         if let Some(byte) = next() {
-            had_text |= byte != b'\r' && byte != b'\n';
+            at_line_end = byte == b'\r' || byte == b'\n';
+            had_text |= !at_line_end;
             last = now;
         }
     }
@@ -264,16 +282,15 @@ fn refuse(err: LineError) {
 
 /// Process a single byte through the line editor
 unsafe fn process_byte(byte: u8) {
-    if is_crlf_tail(byte) {
+    if is_crlf_tail(byte) || take_escape(byte) {
         return;
+    }
+    if matches!(byte, b'\r' | b'\n' | 0x03) {
+        RECALL.lock().reset();
     }
     match byte {
         // Backspace / Delete
-        0x7F | 0x08 => {
-            if input().backspace() {
-                erase_echoed(1);
-            }
-        }
+        0x7F | 0x08 if input().backspace() => erase_echoed(1),
         b'\r' | b'\n' => submit_line(),
         // Ctrl+C — cancel current input
         0x03 => {
@@ -295,6 +312,40 @@ unsafe fn process_byte(byte: u8) {
     }
 }
 
+/// Consume `byte` if it belongs to an escape sequence; Up and Down recall.
+unsafe fn take_escape(byte: u8) -> bool {
+    let state = ESCAPE.load(Ordering::Relaxed);
+    let (next, is_taken) = match (state, byte) {
+        (_, 0x1B) => (ESCAPE_STARTED, true),
+        (ESCAPE_STARTED, b'[') => (ESCAPE_CSI, true),
+        (ESCAPE_CSI, 0x20..=0x3F) => (ESCAPE_CSI, true),
+        (ESCAPE_CSI, 0x40..=0x7E) => (ESCAPE_NONE, true),
+        _ => (ESCAPE_NONE, false),
+    };
+    ESCAPE.store(next, Ordering::Relaxed);
+    if state == ESCAPE_CSI && matches!(byte, b'A' | b'B') {
+        recall(byte == b'A');
+    }
+    is_taken
+}
+
+/// Replace the typed line with the one before or after it in the history.
+unsafe fn recall(is_older: bool) {
+    // Replacing a line that will be refused would forget why, and what is left
+    // of it would then run.
+    if input().is_refused() {
+        return;
+    }
+    let typed = alloc::string::String::from(input().as_str());
+    let Some(line) = history::step(&mut RECALL.lock(), is_older, &typed) else {
+        return;
+    };
+    erase_echoed(input().clear());
+    for byte in line.bytes() {
+        type_byte(byte);
+    }
+}
+
 /// Check if a complete line is available (non-blocking)
 pub fn has_line() -> bool {
     // SAFETY: reads the fill level only.
@@ -312,15 +363,21 @@ pub fn read_line(buf: &mut [u8]) -> usize {
 
 /// Blocking read of a full line (waits for Enter key).
 /// Echoes characters if echo is enabled. Processes backspace.
-/// Returns the line length (excluding the newline).
-pub fn read_line_blocking(buf: &mut [u8]) -> usize {
+/// Returns the line length (excluding the newline), or `None` without
+/// waiting when the command being run came from the Terminal window: its
+/// keys arrive through the main loop, which this would stop.
+pub fn read_line_blocking(buf: &mut [u8]) -> Option<usize> {
+    if crate::shell::foreground::is_gui_executing() {
+        Uart10::puts("this command reads only the serial console; run it there\r\n");
+        return None;
+    }
     let mut line = PromptLine { len: 0, excess: 0 };
     loop {
         // Poll UART directly (same path as shell::poll uses); the line
         // editor is bypassed because this line answers a prompt.
         while let Some(byte) = Uart10::read_byte_nb() {
             if !is_crlf_tail(byte) && line.feed(buf, byte) {
-                return line.len;
+                return Some(line.len);
             }
         }
         // Wait for more input
@@ -405,8 +462,8 @@ mod x86_64_stubs {
         0
     }
 
-    pub fn read_line_blocking(_buf: &mut [u8]) -> usize {
-        0
+    pub fn read_line_blocking(_buf: &mut [u8]) -> Option<usize> {
+        None
     }
 
     pub fn set_echo(_enabled: bool) {}

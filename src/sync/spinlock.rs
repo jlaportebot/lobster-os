@@ -1,5 +1,6 @@
 //! AArch64 spinlock implementation using atomic operations
 
+#[cfg(not(feature = "std"))]
 use core::cell::UnsafeCell;
 use core::ops::{Deref, DerefMut};
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -47,12 +48,7 @@ pub struct SpinlockRawGuard<'a> {
     spinlock: &'a SpinlockRaw,
 }
 
-impl<'a> SpinlockRawGuard<'a> {
-    fn new(spinlock: &'a SpinlockRaw) -> Self {
-        spinlock.lock();
-        Self { spinlock }
-    }
-}
+impl<'a> SpinlockRawGuard<'a> {}
 
 impl<'a> Drop for SpinlockRawGuard<'a> {
     fn drop(&mut self) {

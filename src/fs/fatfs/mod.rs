@@ -7,6 +7,9 @@
 //! The implementation is written for `#![no_std]` + `alloc` and is fully
 //! host-testable via an in-memory `BlockDevice`.
 
+// Held back while this driver is being changed; prune its uncalled items with the ADR 0003 step K5 VFS work.
+#![allow(dead_code)]
+
 mod bpb;
 mod dir;
 mod fat;
@@ -58,7 +61,7 @@ mod tests {
     use super::dir::DIR_ENTRY_SIZE;
     use super::*;
     use crate::fs::block_dev::{BlockDevice, BlockError};
-    use crate::fs::fatfs::tests_support::{expand_fixture, formatted_image, FIXTURE_MAGIC};
+    use crate::fs::fatfs::tests_support::formatted_image;
     use alloc::vec::Vec;
     use core::cell::RefCell;
 
@@ -102,7 +105,7 @@ mod tests {
     fn mount_valid_volume() {
         let image = formatted_image();
         let disk = RamDisk::new(image);
-        let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+        let vol = FatVolume::mount(&disk, 0).expect("mount");
         assert_eq!(vol.label(), "LOBSTER");
         assert_eq!(vol.cluster_size(), 512);
     }
@@ -336,7 +339,7 @@ mod tests {
             for i in 0..12usize {
                 let name = format!("/many/g{:03} with a long name.bin", i);
                 vol.write_file(&name, &[i as u8; 8])
-                    .expect(&format!("write {name}"));
+                    .unwrap_or_else(|_| panic!("write {name}"));
             }
             vol.flush().expect("flush");
         }

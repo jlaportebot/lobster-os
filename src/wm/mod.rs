@@ -108,10 +108,10 @@ fn render_app(render: fn(&crate::display::fb::FramebufferInfo)) {
 #[cfg(feature = "qemu_raspi5b")]
 fn render_apps(content_dirty: bool) {
     let frame = dirty::frame();
-    if content_dirty || frame % TERMINAL_IDLE_FRAMES == 0 {
+    if content_dirty || frame.is_multiple_of(TERMINAL_IDLE_FRAMES) {
         render_app(crate::apps::terminal::render_to_windows);
     }
-    if content_dirty || frame % MONITOR_IDLE_FRAMES == 0 {
+    if content_dirty || frame.is_multiple_of(MONITOR_IDLE_FRAMES) {
         render_app(crate::apps::sysmon::render_to_windows);
         render_app(crate::apps::process_manager::render_to_windows);
         render_app(crate::apps::task_manager::render_to_windows);
@@ -137,7 +137,7 @@ fn render_apps(content_dirty: bool) {
 fn damage_live_regions(content_dirty: bool) {
     let screen = crate::display::fb::device_info();
     let panel_h = panel::PANEL_HEIGHT;
-    if content_dirty || dirty::frame() % PANEL_REFRESH_FRAMES == 0 {
+    if content_dirty || dirty::frame().is_multiple_of(PANEL_REFRESH_FRAMES) {
         scene::damage(scene::Rect::from_xywh(
             0,
             screen.height.saturating_sub(panel_h),

@@ -379,7 +379,6 @@ pub(super) fn build_entry_set(
 #[cfg(test)]
 mod unit_tests {
     use super::*;
-    use alloc::string::String;
 
     #[test]
     fn parses_short_entry() {

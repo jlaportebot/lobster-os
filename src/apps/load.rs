@@ -21,8 +21,7 @@ pub fn read_for_edit(path: &str) -> Result<Option<Vec<u8>>, VfsError> {
         match vfs::resolve_path(path) {
             Err(VfsError::NotFound) => return Ok(None),
             Err(err) => return Err(err),
-            // `read_file` ignores a failed disk load and returns no bytes.
-            Ok(id) => vfs::hydrate_node(id)?,
+            Ok(_) => {}
         }
     }
     vfs::read_file(path).map(Some)

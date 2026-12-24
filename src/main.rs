@@ -5,50 +5,11 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 #![cfg_attr(not(feature = "std"), no_main)]
 #![allow(
-    dead_code,
     static_mut_refs,
-    clippy::unusual_byte_groupings,
-    private_interfaces,
-    clippy::precedence,
-    unused_results,
-    clippy::multiple_crate_versions,
-    clippy::wildcard_imports,
-    renamed_and_removed_lints,
-    clippy::identity_op,
-    clippy::needless_range_loop,
-    clippy::manual_is_multiple_of,
-    clippy::unnecessary_cast,
     clippy::manual_div_ceil,
-    clippy::never_loop,
-    clippy::doc_lazy_continuation,
-    clippy::manual_range_contains,
-    clippy::collapsible_if,
-    clippy::collapsible_match,
-    clippy::manual_memcpy,
-    clippy::manual_rotate,
-    clippy::option_map_unit_fn,
-    clippy::unnecessary_map_or,
-    clippy::non_canonical_clone_impl,
-    clippy::if_same_then_else,
-    clippy::derivable_impls,
-    clippy::fn_to_numeric_cast,
-    clippy::too_many_arguments,
-    clippy::manual_flatten,
-    clippy::slow_vector_initialization,
-    clippy::explicit_auto_deref,
-    clippy::needless_borrow,
-    clippy::clone_on_copy,
-    clippy::manual_strip,
-    clippy::char_lit_as_u8,
-    clippy::single_match,
-    clippy::repr_packed_without_abi,
-    clippy::type_complexity,
-    clippy::op_ref,
-    clippy::let_and_return,
-    clippy::manual_contains,
     clippy::missing_safety_doc,
-    unused_must_use,
-    dropping_references
+    clippy::needless_range_loop,
+    clippy::unnecessary_cast
 )]
 
 extern crate alloc;
@@ -58,9 +19,6 @@ use lobster_os::kernel_main;
 
 #[cfg(target_arch = "aarch64")]
 global_asm!(include_str!("boot.S"));
-
-#[cfg(all(target_arch = "x86_64", not(test)))]
-global_asm!(include_str!("boot_x86_64.S"));
 
 // Linker symbols for kernel boundaries
 extern "C" {
@@ -75,16 +33,6 @@ extern "C" {
 #[no_mangle]
 pub extern "C" fn _start(dtb_ptr: *const u8) -> ! {
     kernel_main(dtb_ptr)
-}
-
-/// Panic handler for x86_64 test builds
-#[cfg(all(target_arch = "x86_64", test))]
-#[panic_handler]
-fn panic(info: &core::panic::PanicInfo) -> ! {
-    // In test mode, we can't really halt
-    loop {
-        core::hint::spin_loop();
-    }
 }
 
 /// Kernel initialization — called from boot.S with x0 = DTB pointer

@@ -751,17 +751,13 @@ impl WidgetTable {
                 continue;
             }
             match &mut self.entries[i].kind {
-                WidgetKind::Button(b) => {
-                    if b.hit_test(px, py) {
-                        b.clicked = true;
-                        return Some(self.entries[i].id);
-                    }
+                WidgetKind::Button(b) if b.hit_test(px, py) => {
+                    b.clicked = true;
+                    return Some(self.entries[i].id);
                 }
-                WidgetKind::Checkbox(c) => {
-                    if c.hit_test(px, py) {
-                        c.toggle();
-                        return Some(self.entries[i].id);
-                    }
+                WidgetKind::Checkbox(c) if c.hit_test(px, py) => {
+                    c.toggle();
+                    return Some(self.entries[i].id);
                 }
                 WidgetKind::TextInput(t) => {
                     if t.hit_test(px, py) {

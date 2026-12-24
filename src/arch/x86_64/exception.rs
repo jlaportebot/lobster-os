@@ -9,7 +9,6 @@
 use crate::arch::x86_64::cpu;
 use crate::println;
 use crate::sched;
-use core::arch::global_asm;
 
 /// IDT entry (16 bytes for 64-bit interrupt gate)
 #[repr(C, packed)]
@@ -56,6 +55,12 @@ impl IdtEntry {
 /// IDT with 256 entries
 pub struct Idt {
     entries: [IdtEntry; 256],
+}
+
+impl Default for Idt {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Idt {
@@ -134,92 +139,127 @@ pub unsafe fn init_idt() {
     // Exception handlers (IST=0 for most, IST=1 for double fault)
     idt.set_handler(
         vector::DIVIDE_ERROR,
-        handle_divide_error as u64,
+        handle_divide_error as *const () as u64,
         0,
         ist::NORMAL,
     );
-    idt.set_handler(vector::DEBUG, handle_debug as u64, 0, ist::NORMAL);
-    idt.set_handler(vector::NMI, handle_nmi as u64, 0, ist::NMI);
-    idt.set_handler(vector::BREAKPOINT, handle_breakpoint as u64, 3, ist::NORMAL); // DPL=3 for user breakpoints
-    idt.set_handler(vector::OVERFLOW, handle_overflow as u64, 0, ist::NORMAL);
+    idt.set_handler(
+        vector::DEBUG,
+        handle_debug as *const () as u64,
+        0,
+        ist::NORMAL,
+    );
+    idt.set_handler(vector::NMI, handle_nmi as *const () as u64, 0, ist::NMI);
+    idt.set_handler(
+        vector::BREAKPOINT,
+        handle_breakpoint as *const () as u64,
+        3,
+        ist::NORMAL,
+    ); // DPL=3 for user breakpoints
+    idt.set_handler(
+        vector::OVERFLOW,
+        handle_overflow as *const () as u64,
+        0,
+        ist::NORMAL,
+    );
     idt.set_handler(
         vector::BOUND_RANGE,
-        handle_bound_range as u64,
+        handle_bound_range as *const () as u64,
         0,
         ist::NORMAL,
     );
     idt.set_handler(
         vector::INVALID_OPCODE,
-        handle_invalid_opcode as u64,
+        handle_invalid_opcode as *const () as u64,
         0,
         ist::NORMAL,
     );
     idt.set_handler(
         vector::DEVICE_NOT_AVAILABLE,
-        handle_device_not_available as u64,
+        handle_device_not_available as *const () as u64,
         0,
         ist::NORMAL,
     );
     idt.set_handler(
         vector::DOUBLE_FAULT,
-        handle_double_fault as u64,
+        handle_double_fault as *const () as u64,
         0,
         ist::DOUBLE_FAULT,
     );
     idt.set_handler(
         vector::INVALID_TSS,
-        handle_invalid_tss as u64,
+        handle_invalid_tss as *const () as u64,
         0,
         ist::NORMAL,
     );
     idt.set_handler(
         vector::SEGMENT_NOT_PRESENT,
-        handle_segment_not_present as u64,
+        handle_segment_not_present as *const () as u64,
         0,
         ist::NORMAL,
     );
     idt.set_handler(
         vector::STACK_SEGMENT_FAULT,
-        handle_stack_segment_fault as u64,
+        handle_stack_segment_fault as *const () as u64,
         0,
         ist::NORMAL,
     );
     idt.set_handler(
         vector::GENERAL_PROTECTION,
-        handle_general_protection as u64,
+        handle_general_protection as *const () as u64,
         0,
         ist::NORMAL,
     );
-    idt.set_handler(vector::PAGE_FAULT, handle_page_fault as u64, 0, ist::NORMAL);
-    idt.set_handler(vector::X87_FPU, handle_x87_fpu as u64, 0, ist::NORMAL);
+    idt.set_handler(
+        vector::PAGE_FAULT,
+        handle_page_fault as *const () as u64,
+        0,
+        ist::NORMAL,
+    );
+    idt.set_handler(
+        vector::X87_FPU,
+        handle_x87_fpu as *const () as u64,
+        0,
+        ist::NORMAL,
+    );
     idt.set_handler(
         vector::ALIGNMENT_CHECK,
-        handle_alignment_check as u64,
+        handle_alignment_check as *const () as u64,
         0,
         ist::NORMAL,
     );
     idt.set_handler(
         vector::MACHINE_CHECK,
-        handle_machine_check as u64,
+        handle_machine_check as *const () as u64,
         0,
         ist::NORMAL,
     );
-    idt.set_handler(vector::SIMD, handle_simd as u64, 0, ist::NORMAL);
+    idt.set_handler(
+        vector::SIMD,
+        handle_simd as *const () as u64,
+        0,
+        ist::NORMAL,
+    );
     idt.set_handler(
         vector::VIRTUALIZATION,
-        handle_virtualization as u64,
+        handle_virtualization as *const () as u64,
         0,
         ist::NORMAL,
     );
     idt.set_handler(
         vector::CONTROL_PROTECTION,
-        handle_control_protection as u64,
+        handle_control_protection as *const () as u64,
         0,
         ist::NORMAL,
     );
 
     // Syscall entry (DPL=3 so userspace can call it)
-    idt.set_handler(vector::SYSCALL, syscall_entry as u64, 3, ist::NORMAL);
+    idt.set_handler(
+        vector::SYSCALL,
+        syscall_entry as *const () as u64,
+        3,
+        ist::NORMAL,
+    );
 
     // Hardware IRQs will be set up by LAPIC initialization
     // Vectors 0x20-0x2F for IRQ0-15 (legacy PIC remapped)
@@ -429,7 +469,7 @@ pub unsafe extern "C" fn handle_page_fault(frame: *mut ExceptionFrame) {
     let is_write = write;
     if !crate::sched::process::handle_page_fault(cr2, is_write) {
         println!("[exception] Unhandled page fault, killing current process");
-        sched::kill(sched::current_pid());
+        let _ = sched::kill(sched::current_pid());
     }
 }
 

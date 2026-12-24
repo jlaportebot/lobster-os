@@ -233,23 +233,6 @@ fn parse_structure_block(struct_start: u64, strings_start: u64, struct_end: u64)
     }
 }
 
-fn parse_mem_property(ptr: u64, len: u32) -> u64 {
-    if len >= 16 {
-        let addr = unsafe { core::ptr::read_volatile(ptr as *const u64) };
-        let size = unsafe { core::ptr::read_volatile((ptr + 8) as *const u64) };
-        // Convert from big-endian if needed
-        // On aarch64, device tree values are big-endian
-        let size_le = u64::from_be(size);
-        let _ = u64::from_be(addr);
-        size_le
-    } else if len >= 8 {
-        let size = unsafe { core::ptr::read_volatile(ptr as *const u64) };
-        u64::from_be(size)
-    } else {
-        0
-    }
-}
-
 /// Parse a reg property respecting the parent node's #address-cells and #size-cells
 fn parse_reg_property(ptr: u64, len: u64, addr_cells: u32, size_cells: u32) -> (u64, u64) {
     // Each cell is 4 bytes (u32, big-endian)

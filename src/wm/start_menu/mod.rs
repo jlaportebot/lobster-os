@@ -82,9 +82,7 @@ pub static APPS: &[AppEntry] = &[
     AppEntry {
         name: "Network",
         launch: || {
-            focus_or_create("Network", 420, 300, || {
-                let _ = window::create(240, 220, 420, 300, "Network");
-            });
+            crate::apps::settings::open_page(crate::apps::settings::Page::Network);
         },
     },
     AppEntry {

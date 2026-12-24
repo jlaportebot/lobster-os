@@ -153,9 +153,8 @@ impl Terminal {
             }
         } else if alt {
             // Alt+key combinations
-            match scancode {
-                0x2B => self.cycle_focus(), // Alt+Tab
-                _ => {}
+            if scancode == 0x2B {
+                self.cycle_focus(); // Alt+Tab
             }
         }
 
@@ -165,7 +164,7 @@ impl Terminal {
                 '\n' | '\r' => self.send_key(0x0A),     // Enter (LF)
                 '\x7F' | '\x08' => self.send_key(0x7F), // Backspace (DEL)
                 '\t' => self.send_key(0x09),            // Tab
-                c if c >= ' ' && c <= '~' => {
+                c if (' '..='~').contains(&c) => {
                     self.send_byte(c as u8);
                 }
                 _ => {}
@@ -294,7 +293,7 @@ mod tests {
         // Terminal embeds a 10k-line scrollback (~10 MB) — construct it on the
         // HEAP, not the stack, or the test thread's stack overflows.
         // Box::leak avoids a drop at 10 MB; process exit reclaims it.
-        let mut term = Box::leak(Terminal::new_boxed());
+        let term = Box::leak(Terminal::new_boxed());
         term.feed_byte(b'H');
         term.feed_byte(b'i');
         term.feed_byte(b'\n');
