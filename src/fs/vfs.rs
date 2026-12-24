@@ -807,7 +807,9 @@ fn open_handle(inode_id: u64, flags: u32) -> Result<usize, VfsError> {
     let slot = slot.ok_or(VfsError::OutOfMemory)?;
     // Lazy-load content from the ext2 backing store on first open
     // so reads see the persistent file.
-    let _ = hydrate_node(inode_id);
+    // A file that cannot be loaded must not be taken for an empty one, or
+    // what is written next would replace it.
+    hydrate_node(inode_id)?;
     let node = get_node_mut(inode_id).ok_or(VfsError::NotFound)?;
     // O_APPEND starts at end-of-file so `>> file` extends it.
     let offset = if flags & O_APPEND != 0 {
@@ -1017,7 +1019,7 @@ pub fn read_file(path: &str) -> Result<alloc::vec::Vec<u8>, VfsError> {
     }
     let inode_id = resolve_path(path)?;
     // Materialize ext2-backed content before reading the inline buffer.
-    let _ = hydrate_node(inode_id);
+    hydrate_node(inode_id)?;
     let node = get_node(inode_id).ok_or(VfsError::NotFound)?;
     if node.metadata.file_type != FileType::RegularFile {
         return Err(VfsError::NotAFile);
@@ -1026,6 +1028,18 @@ pub fn read_file(path: &str) -> Result<alloc::vec::Vec<u8>, VfsError> {
     let mut buf = vec![0; len];
     node.read(0, &mut buf)?;
     Ok(buf)
+}
+
+/// Turn "there is no such file" into an empty value and pass every other
+/// failure on: a caller that rewrites a file it could not read destroys it.
+///
+/// # Errors
+/// `err`, unless it is [`VfsError::NotFound`].
+pub fn missing_as_empty<T: Default>(err: VfsError) -> Result<T, VfsError> {
+    match err {
+        VfsError::NotFound => Ok(T::default()),
+        other => Err(other),
+    }
 }
 
 /// Create the VFS node for a file that does not exist yet.
@@ -1064,7 +1078,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<usize, VfsError> {
         Ok(id) => {
             // Hydrate ext2-backed files first so truncation applies to the
             // real content.
-            let _ = hydrate_node(id);
+            hydrate_node(id)?;
             id
         }
         Err(VfsError::NotFound) => create_new_file(path)?,
@@ -1694,6 +1708,7 @@ pub fn ftruncate(fd: usize, length: u64) -> Result<(), VfsError> {
 /// Truncate a file to a specific length
 pub fn truncate(path: &str, length: u64) -> Result<(), VfsError> {
     let inode_id = resolve_path(path)?;
+    hydrate_node(inode_id)?;
     let node = get_node_mut(inode_id).ok_or(VfsError::NotFound)?;
 
     if node.metadata.file_type != FileType::RegularFile {

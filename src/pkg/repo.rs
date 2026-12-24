@@ -160,10 +160,11 @@ impl RepositoryManager {
 
         let data = match read_file("/etc/pkg/repos.conf") {
             Ok(d) => d,
-            Err(_) => return Ok(()), // No config file yet, return empty
+            Err(crate::fs::vfs::VfsError::NotFound) => return Ok(()),
+            Err(_) => return Err(RepoError::IoError),
         };
 
-        let content = core::str::from_utf8(&data).unwrap_or("");
+        let content = core::str::from_utf8(&data).map_err(|_| RepoError::ParseError)?;
         // The file is the whole truth: loading twice must not duplicate repos.
         self.repos.clear();
         for line in content.lines() {

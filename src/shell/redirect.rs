@@ -328,4 +328,67 @@ mod tests {
             assert_ne!(last_code(), 0, "{line}");
         }
     }
+
+    /// A file the disk cannot give: its backing inode does not exist.
+    fn unloadable(path: &str) -> u64 {
+        assert!(vfs::write_file(path, b"old").is_ok());
+        let id = vfs::resolve_path(path).unwrap_or_default();
+        vfs::set_node_backing(id, 99, u32::MAX);
+        id
+    }
+
+    fn contents(id: u64) -> alloc::vec::Vec<u8> {
+        vfs::get_node(id)
+            .map(|n| n.data().to_vec())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_loaded_is_never_taken_for_empty() {
+        let _guard = crate::test_support::serial_guard();
+        setup();
+        let _ = vfs::remove("/tmp/big");
+        let _ = vfs::remove("/tmp/copy");
+        let id = unloadable("/tmp/big");
+        assert!(vfs::read_file("/tmp/big").is_err());
+        assert!(vfs::open("/tmp/big", vfs::O_WRONLY | vfs::O_APPEND).is_err());
+        assert!(vfs::write_file("/tmp/big", b"new").is_err());
+        assert!(vfs::truncate("/tmp/big", 1).is_err());
+        for line in [
+            "echo new >> /tmp/big",
+            "echo new > /tmp/big",
+            "echo new | tee /tmp/big",
+            "cat /tmp/big",
+            "cat /tmp/big > /tmp/copy",
+            "cp /tmp/big /tmp/copy",
+            "cp /tmp/notes /tmp/big",
+            "touch /tmp/big",
+        ] {
+            run(line);
+            assert_ne!(last_code(), 0, "{line}");
+            assert_eq!(contents(id), b"old", "{line}");
+            assert!(vfs::stat("/tmp/copy").is_none(), "{line}");
+        }
+        vfs::set_node_backing(id, 0, 0);
+    }
+
+    #[test]
+    fn a_list_that_cannot_be_read_is_not_rewritten() {
+        let _guard = crate::test_support::serial_guard();
+        setup();
+        let _ = vfs::mkdir("/etc");
+        let bytes = b"caf\xe9:x:1:\n";
+        let before = vfs::read_file("/etc/group").ok();
+        assert!(vfs::write_file("/etc/group", bytes).is_ok());
+        run("groupadd extra");
+        // Boot must not put the default list over it either.
+        crate::users::init();
+        let after = read("/etc/group");
+        match before {
+            Some(data) => assert!(vfs::write_file("/etc/group", &data).is_ok()),
+            None => assert!(vfs::remove("/etc/group").is_ok()),
+        }
+        assert_eq!(after, bytes);
+        assert_ne!(last_code(), 0);
+    }
 }

@@ -3503,8 +3503,11 @@ fn cmd_useradd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     // Create user's primary group
     let group_entry = crate::users::group::GroupEntry::new(username, next_gid);
 
+    let Some((mut users, mut shadows, mut groups)) = load_accounts("useradd") else {
+        return 1;
+    };
+
     // Write passwd file
-    let mut users = crate::users::passwd::read_passwd_file().unwrap_or_default();
     users.push(user_entry);
     if let Err(e) = crate::users::passwd::write_passwd_file(&users) {
         crate::println!("useradd: failed to write /etc/passwd: {:?}", e);
@@ -3512,7 +3515,6 @@ fn cmd_useradd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Write shadow file
-    let mut shadows = crate::users::shadow::read_shadow_file().unwrap_or_default();
     shadows.push(shadow_entry);
     if let Err(e) = crate::users::shadow::write_shadow_file(&shadows) {
         crate::println!("useradd: failed to write /etc/shadow: {:?}", e);
@@ -3520,7 +3522,6 @@ fn cmd_useradd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Write group file
-    let mut groups = crate::users::group::read_group_file().unwrap_or_default();
     groups.push(group_entry);
     if let Err(e) = crate::users::group::write_group_file(&groups) {
         crate::println!("useradd: failed to write /etc/group: {:?}", e);
@@ -3575,8 +3576,11 @@ fn cmd_userdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
         return 1;
     }
 
+    let Some((mut users, mut shadows, mut groups)) = load_accounts("userdel") else {
+        return 1;
+    };
+
     // Remove from passwd
-    let mut users = crate::users::passwd::read_passwd_file().unwrap_or_default();
     let user_idx = users.iter().position(|u| u.username == username);
     if let Some(idx) = user_idx {
         users.remove(idx);
@@ -3587,7 +3591,6 @@ fn cmd_userdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Remove from shadow
-    let mut shadows = crate::users::shadow::read_shadow_file().unwrap_or_default();
     let shadow_idx = shadows.iter().position(|s| s.username == username);
     if let Some(idx) = shadow_idx {
         shadows.remove(idx);
@@ -3598,7 +3601,6 @@ fn cmd_userdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Remove from group (user's primary group and memberships)
-    let mut groups = crate::users::group::read_group_file().unwrap_or_default();
     // Remove user from group memberships
     for group in &mut groups {
         group.remove_member(username);
@@ -3621,6 +3623,15 @@ fn cmd_userdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 
     crate::println!("[userdel] User '{}' deleted", username);
     0
+}
+
+/// The account lists, or `None` after saying why `command` changes nothing.
+fn load_accounts(command: &str) -> Option<crate::users::Accounts> {
+    crate::users::load_accounts()
+        .map_err(|err| {
+            crate::println!("{command}: cannot read the account files: {err:?}; nothing changed");
+        })
+        .ok()
 }
 
 /// Groupadd command
@@ -3651,7 +3662,9 @@ fn cmd_groupadd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let group_entry = crate::users::group::GroupEntry::new(groupname, next_gid);
 
     // Add to group
-    let mut groups = crate::users::group::read_group_file().unwrap_or_default();
+    let Some((_, _, mut groups)) = load_accounts("groupadd") else {
+        return 1;
+    };
     groups.push(group_entry);
     if let Err(e) = crate::users::group::write_group_file(&groups) {
         crate::println!("[groupadd] Failed to write /etc/group: {:?}", e);
@@ -3695,7 +3708,9 @@ fn cmd_groupdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Remove from group
-    let mut groups = crate::users::group::read_group_file().unwrap_or_default();
+    let Some((_, _, mut groups)) = load_accounts("groupdel") else {
+        return 1;
+    };
     let group_idx = groups.iter().position(|g| g.name == groupname);
     if let Some(idx) = group_idx {
         groups.remove(idx);

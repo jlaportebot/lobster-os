@@ -1,5 +1,6 @@
 //! User and group management for LobsterOS
 
+use crate::fs::vfs::{missing_as_empty, VfsError};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -27,10 +28,26 @@ pub use session::{
 #[allow(unused_imports)]
 pub use shadow::{parse_shadow, read_shadow_file, ShadowEntry};
 
+/// The three account lists, for a caller that rewrites them.
+pub type Accounts = (Vec<PasswdEntry>, Vec<ShadowEntry>, Vec<GroupEntry>);
+
+/// Load every account list before any of them is written. A missing file is an
+/// empty list.
+///
+/// # Errors
+/// A list exists but cannot be read, so none of them may be rewritten.
+pub fn load_accounts() -> Result<Accounts, VfsError> {
+    Ok((
+        read_passwd_file().or_else(missing_as_empty)?,
+        read_shadow_file().or_else(missing_as_empty)?,
+        read_group_file().or_else(missing_as_empty)?,
+    ))
+}
+
 /// Initialize user database — create default /etc/passwd, /etc/shadow, /etc/group if missing
 pub fn init() {
     // Create default /etc/passwd if missing
-    if read_passwd_file().is_err() {
+    if matches!(read_passwd_file(), Err(VfsError::NotFound)) {
         let default_users = alloc::vec![
             passwd::PasswdEntry::new("root", 0, 0, "/root", "/bin/sh"),
             passwd::PasswdEntry::new("nobody", 65534, 65534, "/nonexistent", "/bin/false"),
@@ -39,7 +56,7 @@ pub fn init() {
     }
 
     // Create default /etc/shadow if missing
-    if read_shadow_file().is_err() {
+    if matches!(read_shadow_file(), Err(VfsError::NotFound)) {
         // Root with no password (empty hash = no password required)
         let default_shadows = alloc::vec![
             shadow::ShadowEntry::new("root", ""),
@@ -49,7 +66,7 @@ pub fn init() {
     }
 
     // Create default /etc/group if missing
-    if read_group_file().is_err() {
+    if matches!(read_group_file(), Err(VfsError::NotFound)) {
         let default_groups = alloc::vec![
             group::GroupEntry::new("root", 0),
             group::GroupEntry::new("wheel", 10),

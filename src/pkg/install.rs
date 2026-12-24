@@ -95,13 +95,14 @@ impl PackageDatabase {
         let mut db = Self::new();
 
         // Try to read the database file
-        let data = match read_file(PKG_DB_PATH) {
-            Ok(d) => d,
-            Err(_) => return Ok(db), // No database file yet, return empty
-        };
+        // No database yet is an empty one; an unreadable one must not be
+        // overwritten as if it were.
+        let data: Vec<u8> = read_file(PKG_DB_PATH)
+            .or_else(crate::fs::vfs::missing_as_empty)
+            .map_err(|_| InstallError::IoError)?;
 
         // Parse database using from_db_string format
-        let content = core::str::from_utf8(&data).unwrap_or("");
+        let content = core::str::from_utf8(&data).map_err(|_| InstallError::IoError)?;
         for line in content.lines() {
             if line.is_empty() || line.starts_with('#') {
                 continue;
