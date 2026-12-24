@@ -6,7 +6,6 @@ use super::FatVolume;
 use crate::fs::block_dev::{BlockDevice, BlockError};
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::time::Duration;
 use std::sync::mpsc::{channel, Sender};
