@@ -7,19 +7,41 @@
 //! The implementation is written for `#![no_std]` + `alloc` and is fully
 //! host-testable via an in-memory `BlockDevice`.
 
-// Held back while this driver is being changed; prune its uncalled items with the ADR 0003 step K5 VFS work.
-#![allow(dead_code)]
-
+mod append;
 mod bpb;
+mod chain;
 mod dir;
+mod directory;
+mod disk;
 mod fat;
+mod flush;
 mod names;
+mod ops;
 mod path;
+mod repair;
+mod staged;
+mod state;
+#[cfg(test)]
+mod tests_cut;
+#[cfg(test)]
+mod tests_disk;
+#[cfg(test)]
+mod tests_fuzz;
+#[cfg(test)]
+mod tests_interop;
+#[cfg(test)]
+mod tests_probes;
+#[cfg(test)]
+mod tests_repair;
+#[cfg(test)]
 mod tests_support;
+#[cfg(test)]
+mod tests_volume;
 mod volume;
 
 use alloc::string::String;
 
+pub use repair::RepairReport;
 pub use volume::FatVolume;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,6 +58,10 @@ pub enum FatError {
     NoSpace,
     /// A single write would exceed the FAT32 4 GiB per-file size limit.
     FileTooLarge,
+    /// The kernel heap could not hold a buffer.
+    OutOfMemory,
+    /// The volume was mounted read-only; `read_only_reason` says why.
+    ReadOnly,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -88,6 +114,9 @@ mod tests {
                 .get_mut(start..start + 512)
                 .ok_or(BlockError::InvalidBlock)?;
             slice.copy_from_slice(buf);
+            Ok(())
+        }
+        fn flush(&self) -> Result<(), BlockError> {
             Ok(())
         }
         fn block_size(&self) -> usize {
@@ -148,28 +177,6 @@ mod tests {
         vol.write_file("/f.txt", b"new").expect("write2");
         let data = vol.read_file("/f.txt").expect("read");
         assert_eq!(&data, b"new");
-    }
-
-    #[test]
-    fn lowercase_8_3_name_writes_case_bits_without_lfn() {
-        // All-lowercase 8.3 names are stored as a short entry with NT case
-        // bits (no LFN), so they round-trip with their original case.
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
-        {
-            let mut vol = FatVolume::mount(&disk, 0).expect("mount");
-            vol.write_file("/one.bin", b"data").expect("write");
-            vol.flush().expect("flush");
-        }
-        {
-            let mut vol = FatVolume::mount(&disk, 0).expect("remount");
-            let root = vol.read_dir("/").expect("read_dir");
-            assert!(root.iter().any(|e| e.name == "one.bin"), "{root:?}");
-            assert!(!root.iter().any(|e| e.name == "ONE.BIN"));
-            let st = vol.stat("/one.bin").expect("stat one.bin");
-            assert_eq!(st.size, 4);
-            assert_eq!(&vol.read_file("/one.bin").expect("read"), b"data");
-        }
     }
 
     #[test]
@@ -348,29 +355,15 @@ mod tests {
             let many = vol.read_dir("/many").expect("read_dir");
             assert_eq!(many.len(), 12, "all grown entries must be listed: {many:?}");
             let parent = vol.dir_cluster_of("/many").expect("cluster of /many");
-            let chain = super::fat::walk_chain(
-                vol.dev,
-                &vol.geo,
-                vol.start_lba,
-                &mut vol.fat,
-                &vol.pending,
-                parent,
-            )
-            .expect("walk /many");
+            let chain = vol.chain(parent, u32::MAX).expect("walk /many");
             let epc = vol.geo.cluster_bytes() / DIR_ENTRY_SIZE;
             let mut slot = 0usize;
             let mut last_used: Option<usize> = None;
             let mut zero_before_last = false;
             for cluster in &chain {
-                let sector = vol.geo.cluster_sector(*cluster);
-                let dev_lba = vol.start_lba + sector * vol.geo.dev_blocks_per_sector() as u64;
                 let mut buf = vec![0u8; vol.geo.cluster_bytes()];
-                vol.dev
-                    .read_blocks(
-                        dev_lba,
-                        &mut buf,
-                        vol.geo.cluster_sectors() * vol.geo.dev_blocks_per_sector(),
-                    )
+                vol.disk
+                    .read_run(vol.geo.cluster_block(*cluster), &mut buf)
                     .expect("read dir cluster");
                 for idx in 0..epc {
                     let off = idx * DIR_ENTRY_SIZE;

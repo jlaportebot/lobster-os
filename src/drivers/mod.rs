@@ -8,6 +8,8 @@ pub mod bluetooth;
 #[cfg(target_arch = "aarch64")]
 pub mod emmc;
 #[cfg(target_arch = "aarch64")]
+pub mod emmc_status;
+#[cfg(target_arch = "aarch64")]
 pub mod gpio;
 #[cfg(target_arch = "aarch64")]
 pub mod gpio_user;
