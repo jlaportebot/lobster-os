@@ -57,6 +57,8 @@ pub struct Browser {
     pub note: String,
     pub(super) history: History,
     pub(super) bookmarks: Vec<String>,
+    /// Why the saved bookmarks were not read; nothing overwrites them while set.
+    bookmarks_problem: Option<String>,
     /// Content width of the last drawn frame.
     pub(super) content_w: u32,
     /// Page viewport height of the last drawn frame.
@@ -99,6 +101,7 @@ impl Browser {
             note: String::new(),
             history: History::new(),
             bookmarks: Vec::new(),
+            bookmarks_problem: None,
             content_w: DEFAULT_CONTENT_W,
             view_h: 0,
             queued: None,
@@ -108,7 +111,16 @@ impl Browser {
 
     /// Load the persisted bookmarks.
     pub fn load_bookmarks(&mut self) {
-        self.bookmarks = bookmarks::load();
+        match bookmarks::load() {
+            Ok(saved) => {
+                self.bookmarks = saved;
+                self.bookmarks_problem = None;
+            }
+            Err(why) => {
+                crate::wm::notifications::error("Browser", &why);
+                self.bookmarks_problem = Some(why);
+            }
+        }
     }
 
     /// Number of saved bookmarks.
@@ -126,6 +138,10 @@ impl Browser {
     /// Add or remove a bookmark for the current page.
     pub fn toggle_bookmark(&mut self) {
         if self.url.is_empty() {
+            return;
+        }
+        if let Some(why) = &self.bookmarks_problem {
+            self.note = why.clone();
             return;
         }
         if let Some(pos) = self.bookmarks.iter().position(|b| *b == self.url) {

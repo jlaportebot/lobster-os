@@ -8,6 +8,7 @@
 use crate::ipc::{O_CLOEXEC, O_NONBLOCK};
 use crate::println;
 use alloc::string::{String, ToString};
+use alloc::vec;
 use alloc::vec::Vec;
 
 /// Maximum filename length in bytes (the ext2 limit).
@@ -257,7 +258,7 @@ impl VfsNode {
         self.data_len = 0;
     }
 
-    /// Replace the entire file contents with `src` (used by initrd loader,
+    /// Replace the entire file contents with `src` (used by
     /// symlink targets, and on-demand writers).
     pub fn set_data(&mut self, src: &[u8]) -> Result<(), VfsError> {
         if src.len() > MAX_FILE_DATA {
@@ -423,7 +424,6 @@ pub const O_APPEND: u32 = 0x400;
 
 /// Global open file table
 static mut OPEN_FILES: [Option<FileHandle>; MAX_OPEN_FILES] = [const { None }; MAX_OPEN_FILES];
-static mut NEXT_FD: usize = 0;
 
 /// Permission bits of a freshly created directory / file.
 const DEFAULT_DIR_MODE: u32 = 0o755;
@@ -807,7 +807,9 @@ fn open_handle(inode_id: u64, flags: u32) -> Result<usize, VfsError> {
     let slot = slot.ok_or(VfsError::OutOfMemory)?;
     // Lazy-load content from the ext2 backing store on first open
     // so reads see the persistent file.
-    let _ = hydrate_node(inode_id);
+    // A file that cannot be loaded must not be taken for an empty one, or
+    // what is written next would replace it.
+    hydrate_node(inode_id)?;
     let node = get_node_mut(inode_id).ok_or(VfsError::NotFound)?;
     // O_APPEND starts at end-of-file so `>> file` extends it.
     let offset = if flags & O_APPEND != 0 {
@@ -1017,16 +1019,27 @@ pub fn read_file(path: &str) -> Result<alloc::vec::Vec<u8>, VfsError> {
     }
     let inode_id = resolve_path(path)?;
     // Materialize ext2-backed content before reading the inline buffer.
-    let _ = hydrate_node(inode_id);
+    hydrate_node(inode_id)?;
     let node = get_node(inode_id).ok_or(VfsError::NotFound)?;
     if node.metadata.file_type != FileType::RegularFile {
         return Err(VfsError::NotAFile);
     }
     let len = node.data_len as usize;
-    let mut buf = alloc::vec::Vec::with_capacity(len);
-    buf.resize(len, 0);
+    let mut buf = vec![0; len];
     node.read(0, &mut buf)?;
     Ok(buf)
+}
+
+/// Turn "there is no such file" into an empty value and pass every other
+/// failure on: a caller that rewrites a file it could not read destroys it.
+///
+/// # Errors
+/// `err`, unless it is [`VfsError::NotFound`].
+pub fn missing_as_empty<T: Default>(err: VfsError) -> Result<T, VfsError> {
+    match err {
+        VfsError::NotFound => Ok(T::default()),
+        other => Err(other),
+    }
 }
 
 /// Create the VFS node for a file that does not exist yet.
@@ -1065,7 +1078,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<usize, VfsError> {
         Ok(id) => {
             // Hydrate ext2-backed files first so truncation applies to the
             // real content.
-            let _ = hydrate_node(id);
+            hydrate_node(id)?;
             id
         }
         Err(VfsError::NotFound) => create_new_file(path)?,
@@ -1204,10 +1217,11 @@ pub fn chmod(path: &str, mode: u32) -> Result<(), VfsError> {
                     .map(|t| t.euid)
                     .unwrap_or(0)
             };
-            if euid != 0 && euid != node.metadata.uid {
-                if !crate::security::has_capability(crate::security::CAP_FOWNER) {
-                    return Err(VfsError::PermissionDenied);
-                }
+            if euid != 0
+                && euid != node.metadata.uid
+                && !crate::security::has_capability(crate::security::CAP_FOWNER)
+            {
+                return Err(VfsError::PermissionDenied);
             }
         }
     }
@@ -1232,10 +1246,8 @@ pub fn chown(path: &str, uid: u32, gid: u32) -> Result<(), VfsError> {
                     .map(|t| t.euid)
                     .unwrap_or(0)
             };
-            if euid != 0 {
-                if !crate::security::has_capability(crate::security::CAP_CHOWN) {
-                    return Err(VfsError::PermissionDenied);
-                }
+            if euid != 0 && !crate::security::has_capability(crate::security::CAP_CHOWN) {
+                return Err(VfsError::PermissionDenied);
             }
         }
     }
@@ -1453,26 +1465,23 @@ pub fn check_permission(node: &VfsNode, access: u32) -> bool {
     if (access
         & (security::PERM_OWNER_READ | security::PERM_GROUP_READ | security::PERM_OTHERS_READ))
         != 0
+        && !security::check_access(file_uid, file_gid, perm, AccessMode::Read)
     {
-        if !security::check_access(file_uid, file_gid, perm, AccessMode::Read) {
-            return false;
-        }
+        return false;
     }
     if (access
         & (security::PERM_OWNER_WRITE | security::PERM_GROUP_WRITE | security::PERM_OTHERS_WRITE))
         != 0
+        && !security::check_access(file_uid, file_gid, perm, AccessMode::Write)
     {
-        if !security::check_access(file_uid, file_gid, perm, AccessMode::Write) {
-            return false;
-        }
+        return false;
     }
     if (access
         & (security::PERM_OWNER_EXEC | security::PERM_GROUP_EXEC | security::PERM_OTHERS_EXEC))
         != 0
+        && !security::check_access(file_uid, file_gid, perm, AccessMode::Execute)
     {
-        if !security::check_access(file_uid, file_gid, perm, AccessMode::Execute) {
-            return false;
-        }
+        return false;
     }
 
     true
@@ -1526,8 +1535,7 @@ pub fn readlink(path: &str) -> Result<alloc::string::String, VfsError> {
     // Since we don't have a dedicated field yet, we'll use a simple approach
     // The target is stored in the node's backing data
     // We'll read from the node's data
-    let mut buf = alloc::vec::Vec::with_capacity(node.data_len as usize);
-    buf.resize(node.data_len as usize, 0);
+    let mut buf = vec![0; node.data_len as usize];
     node.read(0, &mut buf)?;
 
     core::str::from_utf8(&buf)
@@ -1700,6 +1708,7 @@ pub fn ftruncate(fd: usize, length: u64) -> Result<(), VfsError> {
 /// Truncate a file to a specific length
 pub fn truncate(path: &str, length: u64) -> Result<(), VfsError> {
     let inode_id = resolve_path(path)?;
+    hydrate_node(inode_id)?;
     let node = get_node_mut(inode_id).ok_or(VfsError::NotFound)?;
 
     if node.metadata.file_type != FileType::RegularFile {

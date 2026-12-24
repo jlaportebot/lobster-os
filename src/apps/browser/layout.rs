@@ -295,7 +295,6 @@ enum Exit {
 }
 
 struct Frame {
-    node: usize,
     /// Next child to visit, or [`NO_NODE`].
     next: u32,
     inline: Inline,
@@ -689,7 +688,6 @@ impl<'a> Engine<'a> {
         };
         self.record_anchor(node);
         Some(Frame {
-            node,
             next: self.doc.nodes[node].first_child,
             inline: inner,
             exit,
@@ -870,7 +868,6 @@ impl<'a> Engine<'a> {
     fn walk(&mut self) {
         let doc = self.doc;
         let mut stack = alloc::vec![Frame {
-            node: 0,
             next: doc.nodes[0].first_child,
             inline: Inline::BODY,
             exit: Exit::Nothing

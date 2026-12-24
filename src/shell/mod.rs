@@ -12,20 +12,18 @@
 //! - Integrates with scheduler, memory, and process subsystems
 
 pub mod foreground;
+pub mod history;
+mod redirect;
+mod text_cmds;
 
+use crate::cmdline::{expand_vars, parse_pipeline, LineError, Stage};
+use crate::cmdline::{MAX_ARGS, MAX_CMD_LEN};
 use crate::drivers::serial_input;
+use crate::drivers::serial_input::read_line_blocking;
 use crate::drivers::uart::Uart10;
-use alloc::string::String;
+use alloc::string::{String, ToString};
 use alloc::vec::Vec;
-
-/// Shell prompt string
-const PROMPT: &str = "lobster> ";
-
-/// Maximum command line length
-const MAX_CMD_LEN: usize = 512;
-
-/// Maximum number of arguments per command
-const MAX_ARGS: usize = 32;
+use redirect::ShellOut;
 
 /// Set by the line parser when a command ends with `&` (background).
 /// The command handler consumes it (run spawns sliced; others ignore).
@@ -34,24 +32,68 @@ static BG_PENDING: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBo
 /// Maximum environment variables
 const MAX_ENV: usize = 32;
 
-/// Maximum command history entries
-const MAX_HISTORY: usize = 64;
-
 /// Maximum name/value length for env vars
 const MAX_ENV_NAME: usize = 16;
-const MAX_ENV_VALUE: usize = 64;
+/// A value comes from a command line, so any value a line can hold fits.
+const MAX_ENV_VALUE: usize = MAX_CMD_LEN;
+/// Longest working directory path in bytes.
+const MAX_CWD_LEN: usize = 255;
 
-/// Maximum pipeline depth (cmd1 | cmd2 | cmd3 ...)
-const MAX_PIPELINE: usize = 8;
+/// Set when a line was refused: what was typed or pasted behind it must not
+/// run.
+static LINE_REFUSED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
-/// Maximum redirect filename length
-const MAX_REDIRECT_PATH: usize = 128;
+/// Note that the current line was refused.
+fn refuse_line() {
+    LINE_REFUSED.store(true, core::sync::atomic::Ordering::Relaxed);
+}
 
-/// Command handler result
-enum CmdResult {
-    Ok,
-    Exit,   // Shell should exit
-    Reboot, // System reboot requested
+/// Whether the last line was refused; consumes the flag.
+fn take_refused() -> bool {
+    LINE_REFUSED.swap(false, core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Whether the command asks for a password or token.
+fn reads_secret(args: &[&str]) -> bool {
+    matches!(
+        args,
+        ["login" | "su" | "passwd", ..] | ["gh", "auth", "login", ..]
+    )
+}
+
+/// Why the command cannot run from the Terminal window, if it reads the
+/// keyboard. `is_piped`: its input comes from the command before it.
+fn keyboard_use(args: &[&str], is_piped: bool) -> Option<&'static str> {
+    if reads_secret(args) {
+        return Some("a secret can only be typed on the serial console; run it there");
+    }
+    match args.first() {
+        Some(&("vi" | "ed" | "nano" | "code")) => Some(
+            "this line editor reads only the serial console; here use the graphical editor: edit FILE",
+        ),
+        Some(&("python" | "python3")) if args.len() == 1 => Some(
+            "the Python prompt reads only the serial console; run it there",
+        ),
+        Some(&"tee") if !is_piped => Some(
+            "typed input works only on the serial console; pipe into it, or use: edit FILE",
+        ),
+        _ => None,
+    }
+}
+
+/// The serial console is the only keyboard a command can read. From the
+/// Terminal window, refuse a command that would wait for it: the desktop would
+/// freeze, and what is typed or pasted next would run as commands.
+fn refused_in_terminal(args: &[&str], is_piped: bool) -> bool {
+    if !foreground::is_gui_executing() {
+        return false;
+    }
+    let Some(reason) = keyboard_use(args, is_piped) else {
+        return false;
+    };
+    Uart10::puts(&alloc::format!("{}: {reason}\r\n", args[0]));
+    refuse_line();
+    true
 }
 
 // ═══════════════════════════════════════════════
@@ -112,26 +154,39 @@ fn set_last_exit_code(code: i32) {
     }
 }
 
-/// Set an environment variable
-fn env_set(name: &str, value: &str) {
-    if name.is_empty() || name.len() > MAX_ENV_NAME {
-        return;
+/// Set an environment variable.
+///
+/// # Errors
+/// Why it was not stored; a shortened name or value is never stored.
+fn env_set(name: &str, value: &str) -> Result<(), String> {
+    if name.len() > MAX_ENV_NAME {
+        let len = name.len();
+        return Err(alloc::format!(
+            "variable name too long ({len} bytes, limit {MAX_ENV_NAME})"
+        ));
     }
+    if value.len() > MAX_ENV_VALUE {
+        return Err(LineError::TooLong(value.len()).to_string());
+    }
+    if name.is_empty() {
+        return Err(String::from("variable name is empty"));
+    }
+    // SAFETY: the shell runs only from the single-core main loop.
     unsafe {
-        // Search for existing
         for i in 0..ENV_COUNT {
             if ENV_TABLE[i].name_str() == name {
                 ENV_TABLE[i].set_value(value);
-                return;
+                return Ok(());
             }
         }
-        // Add new
-        if ENV_COUNT < MAX_ENV {
-            ENV_TABLE[ENV_COUNT].set_name(name);
-            ENV_TABLE[ENV_COUNT].set_value(value);
-            ENV_COUNT += 1;
+        if ENV_COUNT == MAX_ENV {
+            return Err(alloc::format!("too many variables (limit {MAX_ENV})"));
         }
+        ENV_TABLE[ENV_COUNT].set_name(name);
+        ENV_TABLE[ENV_COUNT].set_value(value);
+        ENV_COUNT += 1;
     }
+    Ok(())
 }
 
 /// Get an environment variable's value
@@ -170,265 +225,6 @@ fn env_export(name: &str) {
                 ENV_TABLE[i].exported = true;
                 return;
             }
-        }
-    }
-}
-
-/// Expand $VAR and ${VAR} references in a string
-fn expand_vars(input: &str, output: &mut [u8]) -> usize {
-    let mut out_pos = 0;
-    let bytes = input.as_bytes();
-    let mut i = 0;
-
-    while i < bytes.len() && out_pos < output.len() - 1 {
-        if bytes[i] == b'$' {
-            i += 1;
-            if i >= bytes.len() {
-                break;
-            }
-            // $$ → PID
-            if bytes[i] == b'$' {
-                let pid_str = u64_to_str(crate::sched::current_pid());
-                for &b in pid_str.as_bytes() {
-                    if out_pos < output.len() - 1 {
-                        output[out_pos] = b;
-                        out_pos += 1;
-                    }
-                }
-                i += 1;
-                continue;
-            }
-            // $? → last exit code
-            if bytes[i] == b'?' {
-                let code_str = i32_to_str(unsafe { LAST_EXIT_CODE });
-                for &b in code_str.as_bytes() {
-                    if out_pos < output.len() - 1 {
-                        output[out_pos] = b;
-                        out_pos += 1;
-                    }
-                }
-                i += 1;
-                continue;
-            }
-            // ${VAR} form
-            let var_name;
-            if bytes[i] == b'{' {
-                let end = input[i + 1..].find('}').map(|p| p + i + 1);
-                if let Some(end_idx) = end {
-                    var_name = &input[i + 1..end_idx];
-                    i = end_idx + 1;
-                } else {
-                    output[out_pos] = b'$';
-                    out_pos += 1;
-                    continue;
-                }
-            } else {
-                // $VAR form — read alphanumeric/underscore
-                let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
-                    i += 1;
-                }
-                var_name = &input[start..i];
-            }
-            if let Some(val) = env_get(var_name) {
-                for &b in val.as_bytes() {
-                    if out_pos < output.len() - 1 {
-                        output[out_pos] = b;
-                        out_pos += 1;
-                    }
-                }
-            }
-            // If var not found, expand to empty string
-        } else {
-            output[out_pos] = bytes[i];
-            out_pos += 1;
-            i += 1;
-        }
-    }
-    output[out_pos] = 0;
-    out_pos
-}
-
-// ═══════════════════════════════════════════════
-// Command history
-// ═══════════════════════════════════════════════
-
-/// History ring buffer
-struct History {
-    entries: [[u8; MAX_CMD_LEN]; MAX_HISTORY],
-    lengths: [usize; MAX_HISTORY],
-    count: usize,
-    head: usize, // Next write position
-}
-
-impl History {
-    const fn new() -> Self {
-        Self {
-            entries: [[0; MAX_CMD_LEN]; MAX_HISTORY],
-            lengths: [0; MAX_HISTORY],
-            count: 0,
-            head: 0,
-        }
-    }
-
-    fn push(&mut self, line: &str) {
-        if line.is_empty() {
-            return;
-        }
-        // Don't duplicate the last entry
-        if self.count > 0 {
-            let last = if self.head == 0 {
-                MAX_HISTORY - 1
-            } else {
-                self.head - 1
-            };
-            if self.lengths[last] == line.len()
-                && self.entries[last][..line.len()] == line.as_bytes()[..line.len()]
-            {
-                return;
-            }
-        }
-        let len = line.len().min(MAX_CMD_LEN);
-        self.entries[self.head][..len].copy_from_slice(&line.as_bytes()[..len]);
-        self.lengths[self.head] = len;
-        self.head = (self.head + 1) % MAX_HISTORY;
-        if self.count < MAX_HISTORY {
-            self.count += 1;
-        }
-    }
-
-    /// Get entry at offset from newest (0 = most recent)
-    fn get(&self, offset: usize) -> Option<&str> {
-        if offset >= self.count {
-            return None;
-        }
-        let idx = if self.head > offset {
-            self.head - offset - 1
-        } else {
-            MAX_HISTORY - (offset + 1 - self.head)
-        };
-        core::str::from_utf8(&self.entries[idx][..self.lengths[idx]]).ok()
-    }
-}
-
-static mut CMD_HISTORY: History = History::new();
-
-// ═══════════════════════════════════════════════
-// Pipeline and redirection structures
-// ═══════════════════════════════════════════════
-
-/// I/O redirection target
-enum Redirect {
-    None,
-    Write(StringBuf<MAX_REDIRECT_PATH>),  // >
-    Append(StringBuf<MAX_REDIRECT_PATH>), // >>
-    Read(StringBuf<MAX_REDIRECT_PATH>),   // <
-}
-
-/// A single pipeline stage (command + its redirections)
-struct PipelineStage {
-    args: [&'static str; MAX_ARGS],
-    argc: usize,
-    stdout_redir: Redirect,
-    stdin_redir: Redirect,
-}
-
-/// Parsed command line (pipeline of stages + background flag)
-struct ParsedLine {
-    stages: [PipelineStage; MAX_PIPELINE],
-    stage_count: usize,
-    background: bool,
-}
-
-// ═══════════════════════════════════════════════
-// String buffer helper
-// ═══════════════════════════════════════════════
-
-/// Quote-aware whitespace tokenizer (sh-style):
-/// `a "b c" d` -> ["a", "b c", "d"]; surrounding quotes are stripped.
-/// Quotes inside a token are preserved as literal characters.
-fn split_args_shell(line: &str) -> alloc::vec::Vec<&str> {
-    let mut out: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
-    let bytes = line.as_bytes();
-    let mut i = 0usize;
-    let n = bytes.len();
-    // Leaked-arena approach is not available; we can only return subslices of
-    // the input line, so quoted spans that need dequoting cannot be returned
-    // as &str without allocation. Handle by returning the span INCLUDING the
-    // quotes stripped only when they wrap the whole token — which requires an
-    // owned buffer. To keep lifetimes simple we instead strip quotes in-place
-    // is impossible; so build owned Strings only when a token contains quotes.
-    while i < n {
-        while i < n && bytes[i].is_ascii_whitespace() {
-            i += 1;
-        }
-        if i >= n {
-            break;
-        }
-        let start = i;
-        let mut end;
-        if bytes[i] == b'"' || bytes[i] == b'\'' {
-            let q = bytes[i];
-            i += 1;
-            let inner_start = i;
-            while i < n && bytes[i] != q {
-                i += 1;
-            }
-            end = i.min(n);
-            let inner = &line[inner_start..end];
-            // Skip past closing quote
-            if i < n {
-                i += 1;
-            }
-            // If there is trailing non-space content glued to the quote,
-            // extend to include it (rare; keep simple).
-            while i < n && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-                end = i;
-            }
-            out.push(inner);
-            let _ = start;
-        } else {
-            while i < n && !bytes[i].is_ascii_whitespace() {
-                i += 1;
-            }
-            let tok = &line[start..i];
-            out.push(tok);
-            end = i;
-        }
-        let _ = end;
-    }
-    out
-}
-
-struct StringBuf<const N: usize> {
-    buf: [u8; N],
-    len: usize,
-}
-
-impl<const N: usize> StringBuf<N> {
-    const fn new() -> Self {
-        Self {
-            buf: [0; N],
-            len: 0,
-        }
-    }
-
-    fn set(&mut self, s: &str) {
-        self.len = s.len().min(N);
-        self.buf[..self.len].copy_from_slice(&s.as_bytes()[..self.len]);
-    }
-
-    fn as_str(&self) -> &str {
-        core::str::from_utf8(&self.buf[..self.len]).unwrap_or("")
-    }
-}
-
-impl<const N: usize> Clone for StringBuf<N> {
-    fn clone(&self) -> Self {
-        Self {
-            buf: self.buf,
-            len: self.len,
         }
     }
 }
@@ -519,20 +315,7 @@ pub fn run_with_pty(pty_slave_fd: Option<usize>) -> ! {
                 let cmd_str = core::str::from_utf8(&line_buf[..len]).unwrap_or("");
 
                 // Execute the command
-                let result = execute_command(cmd_str.trim());
-
-                match result {
-                    CmdResult::Exit => {
-                        print_line(pty_slave_fd, "Shell exiting.\r\n");
-                        break;
-                    }
-                    CmdResult::Reboot => {
-                        print_line(pty_slave_fd, "Rebooting...\r\n");
-                        #[cfg(target_arch = "aarch64")]
-                        crate::drivers::power::reset();
-                    }
-                    CmdResult::Ok => {}
-                }
+                execute_command(cmd_str.trim());
                 break;
             }
 
@@ -548,13 +331,8 @@ pub fn poll() -> bool {
     foreground::poll();
     // On QEMU, the UART RX interrupt (SPI 121) doesn't fire reliably.
     // Poll the UART directly for input bytes instead.
-    let byte_avail = crate::drivers::uart::Uart10::has_data();
-
-    if byte_avail {
-        while let Some(b) = crate::drivers::uart::Uart10::read_byte_nb() {
-            unsafe { crate::drivers::serial_input::feed_byte(b) };
-        }
-    }
+    // One line at a time: what follows it stays in the FIFO until the next call.
+    serial_input::take_input(crate::drivers::uart::Uart10::read_byte_nb);
 
     let mut line_buf = [0u8; MAX_CMD_LEN];
     // has_line() distinguishes "no complete line yet" from "an empty line
@@ -565,7 +343,10 @@ pub fn poll() -> bool {
     let len = serial_input::read_line(&mut line_buf);
     {
         let cmd_str = core::str::from_utf8(&line_buf[..len]).unwrap_or("");
-        let _result = execute_command(cmd_str.trim());
+        execute_command(cmd_str.trim());
+        if take_refused() {
+            serial_input::discard_waiting_input();
+        }
         // A foreground job owns the terminal until it ends; its exit
         // brings the prompt back (foreground::poll).
         if !foreground::holds_prompt() {
@@ -604,15 +385,6 @@ fn print_prompt(pty_slave_fd: Option<usize>) {
         print_to_pty(fd, &prompt);
     } else {
         Uart10::puts(&prompt);
-    }
-}
-
-/// Print a line to the appropriate output
-fn print_line(pty_slave_fd: Option<usize>, line: &str) {
-    if let Some(fd) = pty_slave_fd {
-        print_to_pty(fd, line);
-    } else {
-        Uart10::puts(line);
     }
 }
 
@@ -658,250 +430,103 @@ pub fn print_initial_prompt() {
 /// Public GUI entry: execute a command line from the GUI shell input.
 /// Output flows through println! (UART), which mirrors into the terminal
 /// window's VT screen.
-pub fn execute_for_gui(line: &str) -> i32 {
+/// Returns false if the line was refused.
+pub fn execute_for_gui(line: &str) -> bool {
     foreground::set_gui_executing(true);
-    let _ = execute_command(line);
+    execute_command(line);
     foreground::set_gui_executing(false);
-    0
+    !take_refused()
 }
 
-fn execute_command(line: &str) -> CmdResult {
-    if line.is_empty() {
-        return CmdResult::Ok;
-    }
-
-    // 1. Expand environment variables ($VAR, ${VAR}, $?, $$)
-    let mut expanded = [0u8; MAX_CMD_LEN];
-    let expanded_len = expand_vars(line, &mut expanded);
-    let expanded_str = core::str::from_utf8(&expanded[..expanded_len]).unwrap_or("");
-
-    // 2. Check for trailing & (background)
-    let (cmd_line, background) = {
-        let trimmed = expanded_str.trim_end();
-        if trimmed.ends_with('&') {
-            (trimmed[..trimmed.len() - 1].trim_end(), true)
-        } else {
-            (trimmed, false)
+fn execute_command(line: &str) {
+    if !line.is_empty() {
+        if let Err(err) = run_line(line) {
+            Uart10::puts(&alloc::format!("{err}\r\n"));
+            set_last_exit_code(1);
+            refuse_line();
         }
-    };
-    // Publish the flag BEFORE dispatch so the command handler (cmd_run)
-    // can consume it. Cleared unconditionally first so stale flags from
-    // crashed lines never leak into the next command.
-    BG_PENDING.store(background, core::sync::atomic::Ordering::Relaxed);
+    }
+}
 
-    // 3. Split into pipeline stages on |
-    let mut stages: [&str; MAX_PIPELINE] = [""; MAX_PIPELINE];
-    let mut stage_count = 0;
-    for part in cmd_line.split('|') {
-        if stage_count >= MAX_PIPELINE {
+/// Expand, parse and run one line.
+///
+/// # Errors
+/// The line cannot be carried whole, so none of it was run.
+fn run_line(line: &str) -> Result<(), LineError> {
+    let expanded = expand_vars(line, var_value)?;
+    let trimmed = expanded.trim_end();
+    let (cmd_line, background) = match trimmed.strip_suffix('&') {
+        Some(rest) => (rest.trim_end(), true),
+        None => (trimmed, false),
+    };
+    let stages = parse_pipeline(cmd_line)?;
+    if !history::takes_secret(cmd_line) && !is_refused_line(&stages) {
+        history::record(line);
+    }
+    // Published before dispatch so `run` can consume it, and always stored
+    // so a flag from an earlier line never reaches this one.
+    BG_PENDING.store(background, core::sync::atomic::Ordering::Relaxed);
+    run_stages(&stages);
+    Ok(())
+}
+
+/// Whether the Terminal will refuse a command of this line.
+fn is_refused_line(stages: &[Stage<'_>]) -> bool {
+    foreground::is_gui_executing()
+        && stages
+            .iter()
+            .enumerate()
+            .any(|(index, stage)| keyboard_use(&stage.args[..stage.argc], index > 0).is_some())
+}
+
+/// The value `$name` expands to.
+fn var_value(name: &str) -> Option<String> {
+    match name {
+        "$" => Some(u64_to_str(crate::sched::current_pid())),
+        // SAFETY: the shell runs only from the single-core main loop.
+        "?" => Some(i32_to_str(unsafe { LAST_EXIT_CODE })),
+        _ => env_get(name).map(String::from),
+    }
+}
+
+/// Run the commands of a pipeline in order. Each one's output is collected and
+/// handed to the next; only `tee` reads it so far. A failure ends the line, so
+/// that nothing is written from the output of a failed command.
+fn run_stages(stages: &[Stage<'_>]) {
+    if let Some(why) = redirect::refusal(stages) {
+        Uart10::puts(&alloc::format!("{why}; nothing was run\r\n"));
+        set_last_exit_code(1);
+        refuse_line();
+        return;
+    }
+    let mut piped: Option<Vec<u8>> = None;
+    for (index, stage) in stages.iter().enumerate() {
+        if stage.argc == 0 {
+            continue;
+        }
+        let pipes_on = index + 1 != stages.len();
+        let (code, output) = run_builtin(stage, piped.as_deref(), pipes_on);
+        set_last_exit_code(code);
+        if code != 0 && pipes_on {
             break;
         }
-        stages[stage_count] = part.trim();
-        stage_count += 1;
-    }
-
-    // 4. For each pipeline stage, parse redirections and args
-    //    (we execute builtins sequentially; pipe data is buffered via IPC pipes)
-    let mut pipe_read_fd: i32 = -1; // Input from previous stage
-
-    for stage_idx in 0..stage_count {
-        let stage_str = stages[stage_idx];
-        if stage_str.is_empty() {
-            continue;
-        }
-
-        // Parse redirections from the stage string
-        let mut stdout_redir = Redirect::None;
-        let mut stdin_redir = Redirect::None;
-        let mut clean_parts: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
-        // Tokenize with quote-awareness: split on whitespace, but keep
-        // quoted runs together and strip the quotes (sh-style).
-        let tokens: alloc::vec::Vec<&str> = split_args_shell(stage_str);
-        let mut i = 0;
-
-        while i < tokens.len() {
-            let tok = tokens[i];
-            if tok == ">" && i + 1 < tokens.len() {
-                let mut sb = StringBuf::<MAX_REDIRECT_PATH>::new();
-                sb.set(tokens[i + 1]);
-                stdout_redir = Redirect::Write(sb);
-                i += 2;
-            } else if tok == ">>" && i + 1 < tokens.len() {
-                let mut sb = StringBuf::<MAX_REDIRECT_PATH>::new();
-                sb.set(tokens[i + 1]);
-                stdout_redir = Redirect::Append(sb);
-                i += 2;
-            } else if tok == "<" && i + 1 < tokens.len() {
-                let mut sb = StringBuf::<MAX_REDIRECT_PATH>::new();
-                sb.set(tokens[i + 1]);
-                stdin_redir = Redirect::Read(sb);
-                i += 2;
-            } else {
-                clean_parts.push(tok);
-                i += 1;
-            }
-        }
-
-        // Build args array
-        let mut args: [&str; MAX_ARGS] = [""; MAX_ARGS];
-        let mut argc = 0;
-        for part in &clean_parts {
-            if argc >= MAX_ARGS {
-                break;
-            }
-            args[argc] = *part;
-            argc += 1;
-        }
-
-        if argc == 0 {
-            continue;
-        }
-
-        let cmd = args[0];
-
-        // If this is the last stage and no pipes, run directly
-        // If piped, create an IPC pipe between stages
-        let is_last_stage = stage_idx + 1 == stage_count;
-
-        // Create pipe for inter-stage communication if needed
-        let mut next_pipe_fds: (i32, i32) = (-1, -1);
-        if !is_last_stage {
-            if let Some((r, w)) = crate::ipc::create_pipe() {
-                next_pipe_fds = (r as i32, w as i32);
-            } else {
-                Uart10::puts("shell: pipe creation failed\r\n");
-                break;
-            }
-        }
-
-        // Execute the command (builtins only for now in kernel shell)
-        let exit_code = run_builtin(
-            cmd,
-            args,
-            argc,
-            pipe_read_fd,
-            &stdout_redir,
-            &stdin_redir,
-            if !is_last_stage {
-                Some(next_pipe_fds.1)
-            } else {
-                None
-            },
-        );
-
-        unsafe {
-            LAST_EXIT_CODE = exit_code;
-        }
-
-        // Close previous pipe read fd if any
-        if pipe_read_fd >= 0 {
-            let pid = crate::sched::current_pid();
-            if let Some(idx) = crate::sched::find_task_index(pid) {
-                crate::ipc::fd_close(idx, pipe_read_fd as usize);
-            }
-        }
-
-        // Close write end of current pipe
-        if next_pipe_fds.1 >= 0 {
-            let pid = crate::sched::current_pid();
-            if let Some(idx) = crate::sched::find_task_index(pid) {
-                crate::ipc::fd_close(idx, next_pipe_fds.1 as usize);
-            }
-        }
-
-        // Next stage reads from the read end
-        pipe_read_fd = next_pipe_fds.0;
-    }
-
-    // Close any remaining pipe read fd
-    if pipe_read_fd >= 0 {
-        let pid = crate::sched::current_pid();
-        if let Some(idx) = crate::sched::find_task_index(pid) {
-            crate::ipc::fd_close(idx, pipe_read_fd as usize);
-        }
-    }
-
-    CmdResult::Ok
-}
-
-/// Output sink for builtin commands: honors `> file`, `>> file` and pipe
-/// stages; falls back to the serial console. Builtins print through this
-/// instead of touching Uart10 directly.
-enum ShellOut {
-    /// Write to serial console (no redirect/pipe)
-    Console,
-    /// Redirect to a file (fd, append flag already handled at open)
-    File(usize),
-}
-
-impl ShellOut {
-    /// Create the sink for the current pipeline stage.
-    fn open(redir: &Redirect, pipe_out: Option<i32>) -> ShellOut {
-        match redir {
-            Redirect::Write(path) | Redirect::Append(path) => {
-                use crate::fs::vfs;
-                let flags = if matches!(redir, Redirect::Append(_)) {
-                    vfs::O_WRONLY | vfs::O_CREAT | vfs::O_APPEND
-                } else {
-                    vfs::O_WRONLY | vfs::O_CREAT | vfs::O_TRUNC
-                };
-                match vfs::open(path.as_str(), flags) {
-                    Ok(fd) => ShellOut::File(fd as usize),
-                    Err(_) => ShellOut::Console,
-                }
-            }
-            Redirect::None => {
-                if let Some(fd) = pipe_out {
-                    ShellOut::File(fd as usize)
-                } else {
-                    ShellOut::Console
-                }
-            }
-            // stdin redirection doesn't affect the output sink
-            Redirect::Read(_) => ShellOut::Console,
-        }
-    }
-
-    fn puts(&self, s: &str) {
-        self.write_bytes(s.as_bytes());
-    }
-
-    fn write_bytes(&self, b: &[u8]) {
-        match self {
-            ShellOut::Console => {
-                // Use terminal mirroring so output appears in the GUI Terminal window
-                crate::console::with_terminal_mirror(|| {
-                    Uart10::puts_bytes(b);
-                });
-            }
-            ShellOut::File(fd) => {
-                let _ = crate::fs::vfs::write(*fd, b);
-            }
-        }
-    }
-
-    fn close(&self) {
-        if let ShellOut::File(fd) = self {
-            let _ = crate::fs::vfs::close(*fd);
-        }
+        piped = pipes_on.then_some(output);
     }
 }
 
-/// Run a builtin command, returning an exit code (0 = success, 1 = failure)
-fn run_builtin(
-    cmd: &str,
-    args: [&str; MAX_ARGS],
-    argc: usize,
-    _pipe_in: i32,
-    stdout_redir: &Redirect,
-    _stdin_redir: &Redirect,
-    pipe_out: Option<i32>,
-) -> i32 {
-    // Sink honoring > file / >> file / pipe stages for output-producing builtins.
-    let out = ShellOut::open(stdout_redir, pipe_out);
-    let code = run_builtin_out(cmd, args, argc, &out);
-    out.close();
-    code
+/// Run one command of a line, returning its exit code (0 = success) and the
+/// output for the next command.
+fn run_builtin(stage: &Stage<'_>, piped: Option<&[u8]>, pipes_on: bool) -> (i32, Vec<u8>) {
+    let (args, argc) = (stage.args, stage.argc);
+    if refused_in_terminal(&args[..argc], piped.is_some()) {
+        return (1, Vec::new());
+    }
+    let out = ShellOut::new(&stage.stdout, pipes_on);
+    let code = match piped {
+        Some(data) if args[0] == "tee" => tee_piped(args, argc, data, &out),
+        _ => run_builtin_out(args[0], args, argc, &out),
+    };
+    out.finish(&stage.stdout, code)
 }
 
 /// `clock [tab <name>|start|stop|reset|timer <secs>|status]`: drive the Clock app from serial.
@@ -1384,7 +1009,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
                             }
                         };
                         let _ = vfs::write(fd, &data);
-                        vfs::close(fd);
+                        let _ = vfs::close(fd);
                         out.puts(&alloc::format!(
                             "share: {} -> {} ({} bytes)\r\n",
                             from,
@@ -1626,18 +1251,7 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             }
             0
         }
-        "edit" => {
-            #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
-            {
-                if argc >= 2 {
-                    let id = crate::apps::editor::open_file(args[1]);
-                    crate::println!("edit: opened {} (win {})", args[1], id);
-                } else {
-                    crate::println!("edit: usage: edit <path>");
-                }
-            }
-            0
-        }
+        "edit" => cmd_edit(args, argc),
         "alttab" => {
             #[cfg(target_arch = "aarch64")]
             {
@@ -1759,11 +1373,11 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         // Environment variable commands
         "set" | "export" => cmd_env_set(args, argc),
         "unset" => cmd_env_unset(args, argc),
-        "env" | "printenv" => cmd_env_list(),
-        "history" | "hist" => cmd_history(),
+        "env" | "printenv" => cmd_env_list(out),
+        "history" | "hist" => cmd_history(out),
         // File system commands
-        "cat" => cmd_cat(args, argc),
-        "ls" => cmd_ls(args, argc),
+        "cat" => text_cmds::cat(args, argc, out),
+        "ls" => text_cmds::ls(args, argc, out),
         "cd" => cmd_cd(args, argc),
         "home" => cmd_home(),
         "pwd" => cmd_pwd(),
@@ -1775,16 +1389,16 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         // Additional file commands
         "touch" => cmd_touch(args, argc),
         "cp" => cmd_cp(args, argc),
-        "head" => cmd_head(args, argc),
-        "tail" => cmd_tail(args, argc),
-        "wc" => cmd_wc(args, argc),
+        "head" => text_cmds::head(args, argc, out),
+        "tail" => text_cmds::tail(args, argc, out),
+        "wc" => text_cmds::wc(args, argc, out),
         "du" => cmd_du(args, argc),
-        "df" => cmd_df(),
+        "df" => text_cmds::df(out),
         "free" => cmd_free(out),
         "which" => cmd_which(args, argc),
-        "uname" => cmd_uname(),
-        "date" => cmd_date(),
-        "find" => cmd_find(args, argc),
+        "uname" => text_cmds::uname(out),
+        "date" => text_cmds::date(out),
+        "find" => text_cmds::find(args, argc, out),
         // Network commands
         "curl" => cmd_curl(args, argc),
         "wget" => cmd_wget(args, argc),
@@ -1800,21 +1414,21 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
         "run" => cmd_run(args, argc),
         "cc" => cmd_cc(args, argc),
         // Python: run the embedded MicroPython interpreter directly,
-        // with optional script path (python [script.py]).
+        // which opens its prompt whatever follows the name.
         "python" | "python3" => cmd_python(args, argc),
         // S3: toggle architectural-timer preemption
         "preempt" => cmd_preempt(args, argc),
         // Text editor
         "vi" | "ed" | "nano" | "code" => cmd_editor(args, argc),
         // Text processing
-        "grep" => cmd_grep(args, argc),
-        "sort" => cmd_sort(args, argc),
-        "cut" => cmd_cut(args, argc),
+        "grep" => text_cmds::grep(args, argc, out),
+        "sort" => text_cmds::sort(args, argc, out),
+        "cut" => text_cmds::cut(args, argc, out),
         "tr" => cmd_tr(args, argc),
-        "uniq" => cmd_uniq(args, argc),
+        "uniq" => text_cmds::uniq(args, argc, out),
         "seq" => cmd_seq(args, argc),
         "yes" => cmd_yes(args, argc),
-        "tee" => cmd_tee(args, argc),
+        "tee" => cmd_tee(args, argc, out),
         // File info
         "stat" => cmd_stat(args, argc),
         "file" => cmd_file(args, argc),
@@ -1853,7 +1467,6 @@ fn cmd_help(out: &ShellOut) {
     out.puts("  version / ver   Show OS version\r\n");
     out.puts("  cpu             Show CPU info\r\n");
     out.puts("  timer           Show timer info\r\n");
-    out.puts(" gpio <pin> Read/set GPIO pin state\r\n");
     #[cfg(not(feature = "qemu_raspi5b"))]
     {
         out.puts(" ifconfig Show network interface config\r\n");
@@ -1877,7 +1490,6 @@ fn cmd_help(out: &ShellOut) {
     out.puts(" groupdel <group> Delete group\r\n");
     out.puts(" id [user]        Show user/group IDs\r\n");
     out.puts(" whoami           Show current user\r\n");
-    out.puts(" hexdump <addr> Hex dump memory at address\r\n");
     out.puts(" yield Yield the current timeslice\r\n");
     out.puts(" test <name> Run a built-in test\r\n");
     out.puts(" set/export <NAME=VAL> Set environment variable\r\n");
@@ -1964,6 +1576,7 @@ fn cmd_cursor(out: &ShellOut) {
     ));
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// `clip set <text…>`: the rest of the line, single-spaced, becomes the clipboard text.
 fn clip_set(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
     if argc < 3 {
@@ -1973,6 +1586,7 @@ fn clip_set(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
     crate::wm::clipboard::set_text(&args[2..argc].join(" "));
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// `clip <set|get|gen>`: guest diagnostic for the system-wide clipboard.
 ///
 /// - `clip set <text…>` stores the rest of the line as the clipboard text.
@@ -2005,6 +1619,7 @@ fn cmd_clip(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     0
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// `term last`: print the last non-empty output line of the focused Terminal.
 fn cmd_term(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     if argc < 2 || args[1] != "last" {
@@ -2220,20 +1835,6 @@ fn cmd_halt(out: &ShellOut) {
     crate::drivers::power::shutdown();
 }
 
-/// `date` output: local wall time when a platform clock exists.
-fn print_wall_time(now: crate::clock::DateTime) {
-    crate::println!(
-        "{} {} {:2} {:02}:{:02}:{:02} {}",
-        now.weekday_name(),
-        now.month_name(),
-        now.day,
-        now.hour,
-        now.minute,
-        now.second,
-        now.year
-    );
-}
-
 fn cmd_panic(out: &ShellOut) {
     out.puts("Triggering test panic...\r\n");
     panic!("User-initiated test panic from shell");
@@ -2266,101 +1867,6 @@ fn cmd_test(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
             out.puts(args[1]);
             out.puts("\r\n");
         }
-    }
-}
-
-fn cmd_hexdump(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
-    if argc < 2 {
-        out.puts("Usage: hexdump <address> [length]\r\n");
-        return;
-    }
-
-    let addr = match parse_u64(args[1]) {
-        Some(a) => a,
-        None => {
-            out.puts("Invalid address\r\n");
-            return;
-        }
-    };
-
-    let len = if argc >= 3 {
-        parse_u64(args[2]).unwrap_or(64) as usize
-    } else {
-        64
-    };
-
-    // Align to 16-byte boundary
-    let start = addr & !0xF;
-    let end = start + len as u64;
-
-    out.puts("Address         00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  ASCII\r\n");
-
-    let mut row = start;
-    while row < end {
-        out.puts(&alloc::format!("{:#018x}  ", row));
-        let mut ascii = [b'.'; 16];
-        for col in 0..16usize {
-            let ptr = (row + col as u64) as *const u8;
-            let byte = unsafe { ptr.read_volatile() };
-            out.puts(&alloc::format!("{:02x} ", byte));
-            if col == 7 {
-                out.puts(" ");
-            }
-            if byte >= 0x20 && byte <= 0x7E {
-                ascii[col] = byte;
-            }
-        }
-        out.puts("  ");
-        for &b in &ascii {
-            out.puts(&alloc::format!("{}", b as char));
-        }
-        out.puts("\r\n");
-        row += 16;
-    }
-}
-
-fn cmd_gpio(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
-    #[cfg(target_arch = "aarch64")]
-    {
-        if argc < 2 {
-            out.puts("Usage: gpio <pin> [high|low]\r\n");
-            return;
-        }
-
-        let pin = match parse_u64(args[1]) {
-            Some(p) if p <= 53 => p as u8,
-            _ => {
-                out.puts("Pin must be 0-53\r\n");
-                return;
-            }
-        };
-
-        if argc >= 3 {
-            match args[2] {
-                "high" => {
-                    crate::drivers::gpio::set_pin_mode(pin, crate::drivers::gpio::PinMode::Output);
-                    crate::drivers::gpio::set_pin(pin);
-                    out.puts(&alloc::format!("GPIO {} set HIGH\r\n", pin));
-                }
-                "low" => {
-                    crate::drivers::gpio::set_pin_mode(pin, crate::drivers::gpio::PinMode::Output);
-                    crate::drivers::gpio::clear_pin(pin);
-                    out.puts(&alloc::format!("GPIO {} set LOW\r\n", pin));
-                }
-                _ => out.puts("Use 'high' or 'low'\r\n"),
-            }
-        } else {
-            let level = crate::drivers::gpio::read_pin(pin);
-            out.puts(&alloc::format!(
-                "GPIO {} = {}\r\n",
-                pin,
-                if level { "HIGH" } else { "LOW" }
-            ));
-        }
-    }
-    #[cfg(target_arch = "x86_64")]
-    {
-        out.puts("GPIO not available on x86_64\r\n");
     }
 }
 
@@ -2511,7 +2017,7 @@ fn parse_ip_addr(s: &str) -> Option<[u8; 4]> {
         for c in part.chars() {
             match c {
                 '0'..='9' => {
-                    val = val.checked_mul(10)?.checked_add(c as u8 - '0' as u8)?;
+                    val = val.checked_mul(10)?.checked_add(c as u8 - b'0')?;
                     any = true;
                 }
                 _ => return None,
@@ -2844,20 +2350,6 @@ fn cmd_panel(args: [&str; MAX_ARGS], argc: usize) {
             crate::println!("[panel] Panel hidden");
         }
         _ => Uart10::puts("Usage: panel <toggle|show|hide>\\r\\n"),
-    }
-}
-
-/// Parse hex color string (AARRGGBB or RRGGBB)
-fn parse_hex_color(s: &str) -> Option<u32> {
-    let s = s.trim_start_matches('#');
-    if s.len() == 8 {
-        // AARRGGBB
-        u32::from_str_radix(s, 16).ok()
-    } else if s.len() == 6 {
-        // RRGGBB -> AARRGGBB with full opacity
-        u32::from_str_radix(s, 16).ok().map(|c| 0xFF000000 | c)
-    } else {
-        None
     }
 }
 
@@ -3651,7 +3143,9 @@ fn cmd_login(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let old_echo = crate::drivers::serial_input::echo_enabled();
     crate::drivers::serial_input::set_echo(false);
     let mut passwd_buf = [0u8; 128];
-    let passwd_len = crate::drivers::serial_input::read_line_blocking(&mut passwd_buf);
+    let Some(passwd_len) = read_line_blocking(&mut passwd_buf) else {
+        return 1;
+    };
     crate::drivers::serial_input::set_echo(old_echo);
     Uart10::puts("\r\n");
 
@@ -3695,7 +3189,9 @@ fn cmd_su(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let old_echo = crate::drivers::serial_input::echo_enabled();
     crate::drivers::serial_input::set_echo(false);
     let mut passwd_buf = [0u8; 128];
-    let passwd_len = crate::drivers::serial_input::read_line_blocking(&mut passwd_buf);
+    let Some(passwd_len) = read_line_blocking(&mut passwd_buf) else {
+        return 1;
+    };
     crate::drivers::serial_input::set_echo(old_echo);
     Uart10::puts("\r\n");
 
@@ -3813,7 +3309,9 @@ fn cmd_passwd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let saved_echo = crate::drivers::serial_input::echo_enabled();
     crate::drivers::serial_input::set_echo(false);
     let mut new_passwd_buf = [0u8; 128];
-    let new_passwd_len = crate::drivers::serial_input::read_line_blocking(&mut new_passwd_buf);
+    let Some(new_passwd_len) = read_line_blocking(&mut new_passwd_buf) else {
+        return 1;
+    };
     crate::drivers::serial_input::set_echo(saved_echo);
 
     let new_password = core::str::from_utf8(&new_passwd_buf[..new_passwd_len])
@@ -3824,8 +3322,9 @@ fn cmd_passwd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     Uart10::puts("Retype new password: ");
     crate::drivers::serial_input::set_echo(false);
     let mut confirm_passwd_buf = [0u8; 128];
-    let confirm_passwd_len =
-        crate::drivers::serial_input::read_line_blocking(&mut confirm_passwd_buf);
+    let Some(confirm_passwd_len) = read_line_blocking(&mut confirm_passwd_buf) else {
+        return 1;
+    };
     crate::drivers::serial_input::set_echo(saved_echo);
 
     let confirm_password = core::str::from_utf8(&confirm_passwd_buf[..confirm_passwd_len])
@@ -4001,8 +3500,11 @@ fn cmd_useradd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     // Create user's primary group
     let group_entry = crate::users::group::GroupEntry::new(username, next_gid);
 
+    let Some((mut users, mut shadows, mut groups)) = load_accounts("useradd") else {
+        return 1;
+    };
+
     // Write passwd file
-    let mut users = crate::users::passwd::read_passwd_file().unwrap_or_default();
     users.push(user_entry);
     if let Err(e) = crate::users::passwd::write_passwd_file(&users) {
         crate::println!("useradd: failed to write /etc/passwd: {:?}", e);
@@ -4010,7 +3512,6 @@ fn cmd_useradd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Write shadow file
-    let mut shadows = crate::users::shadow::read_shadow_file().unwrap_or_default();
     shadows.push(shadow_entry);
     if let Err(e) = crate::users::shadow::write_shadow_file(&shadows) {
         crate::println!("useradd: failed to write /etc/shadow: {:?}", e);
@@ -4018,7 +3519,6 @@ fn cmd_useradd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Write group file
-    let mut groups = crate::users::group::read_group_file().unwrap_or_default();
     groups.push(group_entry);
     if let Err(e) = crate::users::group::write_group_file(&groups) {
         crate::println!("useradd: failed to write /etc/group: {:?}", e);
@@ -4073,8 +3573,11 @@ fn cmd_userdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
         return 1;
     }
 
+    let Some((mut users, mut shadows, mut groups)) = load_accounts("userdel") else {
+        return 1;
+    };
+
     // Remove from passwd
-    let mut users = crate::users::passwd::read_passwd_file().unwrap_or_default();
     let user_idx = users.iter().position(|u| u.username == username);
     if let Some(idx) = user_idx {
         users.remove(idx);
@@ -4085,7 +3588,6 @@ fn cmd_userdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Remove from shadow
-    let mut shadows = crate::users::shadow::read_shadow_file().unwrap_or_default();
     let shadow_idx = shadows.iter().position(|s| s.username == username);
     if let Some(idx) = shadow_idx {
         shadows.remove(idx);
@@ -4096,7 +3598,6 @@ fn cmd_userdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Remove from group (user's primary group and memberships)
-    let mut groups = crate::users::group::read_group_file().unwrap_or_default();
     // Remove user from group memberships
     for group in &mut groups {
         group.remove_member(username);
@@ -4119,6 +3620,15 @@ fn cmd_userdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 
     crate::println!("[userdel] User '{}' deleted", username);
     0
+}
+
+/// The account lists, or `None` after saying why `command` changes nothing.
+fn load_accounts(command: &str) -> Option<crate::users::Accounts> {
+    crate::users::load_accounts()
+        .map_err(|err| {
+            crate::println!("{command}: cannot read the account files: {err:?}; nothing changed");
+        })
+        .ok()
 }
 
 /// Groupadd command
@@ -4149,7 +3659,9 @@ fn cmd_groupadd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let group_entry = crate::users::group::GroupEntry::new(groupname, next_gid);
 
     // Add to group
-    let mut groups = crate::users::group::read_group_file().unwrap_or_default();
+    let Some((_, _, mut groups)) = load_accounts("groupadd") else {
+        return 1;
+    };
     groups.push(group_entry);
     if let Err(e) = crate::users::group::write_group_file(&groups) {
         crate::println!("[groupadd] Failed to write /etc/group: {:?}", e);
@@ -4193,7 +3705,9 @@ fn cmd_groupdel(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 
     // Remove from group
-    let mut groups = crate::users::group::read_group_file().unwrap_or_default();
+    let Some((_, _, mut groups)) = load_accounts("groupdel") else {
+        return 1;
+    };
     let group_idx = groups.iter().position(|g| g.name == groupname);
     if let Some(idx) = group_idx {
         groups.remove(idx);
@@ -4233,7 +3747,7 @@ fn parse_u32(s: &str) -> Option<u32> {
     let mut val: u32 = 0;
     let mut any = false;
     for c in s.chars() {
-        if c >= '0' && c <= '9' {
+        if c.is_ascii_digit() {
             if val > (u32::MAX - (c as u32 - '0' as u32)) / 10 {
                 return None;
             }
@@ -4269,7 +3783,10 @@ fn cmd_env_set(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     if let Some(eq_pos) = combined.find('=') {
         let name = &combined[..eq_pos];
         let value = &combined[eq_pos + 1..];
-        env_set(name, value);
+        if let Err(why) = env_set(name, value) {
+            Uart10::puts(&alloc::format!("{}: {why}\r\n", args[0]));
+            return 1;
+        }
         if args[0] == "export" {
             env_export(name);
         }
@@ -4314,25 +3831,24 @@ fn cmd_dialog(args: &[&str], argc: usize) {
     }
 }
 
-fn cmd_env_list() -> i32 {
+fn cmd_env_list(out: &ShellOut) -> i32 {
     unsafe {
         for i in 0..ENV_COUNT {
             let e = &ENV_TABLE[i];
             let export_mark = if e.exported { " (exported)" } else { "" };
-            crate::println!("{}={}{}", e.name_str(), e.value_str(), export_mark);
+            out.puts(&alloc::format!(
+                "{}={}{export_mark}\n",
+                e.name_str(),
+                e.value_str()
+            ));
         }
     }
     0
 }
 
-fn cmd_history() -> i32 {
-    unsafe {
-        let count = CMD_HISTORY.count;
-        for i in 0..count {
-            if let Some(entry) = CMD_HISTORY.get(i) {
-                crate::println!(" {:4}  {}", count - i, entry);
-            }
-        }
+fn cmd_history(out: &ShellOut) -> i32 {
+    for (number, entry) in history::entries().iter().enumerate() {
+        out.puts(&alloc::format!("{:4}  {entry}\r\n", number + 1));
     }
     0
 }
@@ -4343,7 +3859,7 @@ fn cmd_reboot(out: &ShellOut) {
     crate::drivers::power::reset();
 }
 
-static mut CWD: [u8; 256] = [b'/'; 256];
+static mut CWD: [u8; MAX_CWD_LEN] = [b'/'; MAX_CWD_LEN];
 static mut CWD_LEN: usize = 1;
 
 pub fn cwd() -> &'static str {
@@ -4356,12 +3872,19 @@ pub fn cwd() -> &'static str {
     }
 }
 
-pub fn set_cwd(path: &str) {
+/// Change the working directory; false (and no change) if the path is too
+/// long to keep whole.
+pub fn set_cwd(path: &str) -> bool {
+    let len = path.len();
+    if len > MAX_CWD_LEN {
+        return false;
+    }
+    // SAFETY: the shell runs only from the single-core main loop.
     unsafe {
-        let len = path.len().min(255);
-        CWD[..len].copy_from_slice(&path.as_bytes()[..len]);
+        CWD[..len].copy_from_slice(path.as_bytes());
         CWD_LEN = len;
     }
+    true
 }
 
 /// Expand a leading `~` (alone or `~/...`) to the home path.
@@ -4412,116 +3935,6 @@ fn normalize_path(path: &str) -> alloc::string::String {
     result
 }
 
-fn cmd_cat(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: cat <path>\r\n");
-        return 1;
-    }
-    let full_path = resolve_path(args[1]);
-    match crate::fs::vfs::read_file(&full_path) {
-        Ok(data) => {
-            for &b in &data {
-                Uart10::putc(b);
-            }
-            if !data.is_empty() && data[data.len() - 1] != b'\n' {
-                Uart10::puts("\r\n");
-            }
-            0
-        }
-        Err(e) => {
-            crate::println!("cat: {}: error {}", full_path, e);
-            1
-        }
-    }
-}
-
-fn cmd_ls(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    let mut long_format = false;
-    let mut show_all = false;
-    let mut path_args: alloc::vec::Vec<&str> = alloc::vec::Vec::new();
-
-    let mut i = 1;
-    while i < argc {
-        if args[i].starts_with('-') && args[i].len() > 1 {
-            for c in args[i][1..].chars() {
-                match c {
-                    'l' => long_format = true,
-                    'a' => show_all = true,
-                    _ => {}
-                }
-            }
-        } else {
-            path_args.push(args[i]);
-        }
-        i += 1;
-    }
-
-    let paths: alloc::vec::Vec<alloc::string::String> = if path_args.is_empty() {
-        alloc::vec![alloc::string::String::from(cwd())]
-    } else {
-        path_args.iter().map(|p| resolve_path(p)).collect()
-    };
-
-    let mut total_entries = 0;
-    for path in &paths {
-        match crate::fs::vfs::list_dir(path) {
-            Ok(entries) => {
-                let filtered: alloc::vec::Vec<_> = entries
-                    .iter()
-                    .filter(|e| show_all || !e.name_str().starts_with('.'))
-                    .collect();
-
-                if paths.len() > 1 {
-                    crate::println!("\n{}:", path);
-                }
-
-                if long_format {
-                    crate::println!("total {}", filtered.len());
-                    for entry in &filtered {
-                        let type_char = if entry.is_dir { 'd' } else { '-' };
-                        let dir_marker = if entry.is_dir { "/" } else { "" };
-                        crate::println!(
-                            "{}rw-r--r--  {:4} {}:{} {}{}",
-                            type_char,
-                            entry.size,
-                            entry.uid,
-                            entry.gid,
-                            entry.name_str(),
-                            dir_marker
-                        );
-                    }
-                } else {
-                    // Simple listing — just names, columns
-                    let mut line = alloc::string::String::new();
-                    for entry in &filtered {
-                        let name = if entry.is_dir {
-                            alloc::format!("{}/  ", entry.name_str())
-                        } else {
-                            alloc::format!("{}   ", entry.name_str())
-                        };
-                        line.push_str(&name);
-                        if line.len() > 60 {
-                            crate::println!("{}", line.trim_end());
-                            line.clear();
-                        }
-                    }
-                    if !line.is_empty() {
-                        crate::println!("{}", line.trim_end());
-                    }
-                }
-                total_entries += filtered.len();
-            }
-            Err(e) => {
-                crate::println!("ls: {}: error {:?}", path, e);
-            }
-        }
-    }
-    if total_entries == 0 && !long_format {
-        // Empty directory - print nothing (like real ls)
-    }
-    0
-}
-
 fn cmd_cd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     if argc < 2 {
         set_cwd(&crate::users::home_path());
@@ -4529,9 +3942,11 @@ fn cmd_cd(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
     let target = resolve_path(args[1]);
     match crate::fs::vfs::list_dir(&target) {
+        Ok(_) if set_cwd(&target) => 0,
         Ok(_) => {
-            set_cwd(&target);
-            0
+            let len = target.len();
+            crate::println!("cd: path too long ({len} bytes, limit {MAX_CWD_LEN})");
+            1
         }
         Err(_) => {
             crate::println!("cd: {}: No such directory", target);
@@ -4672,9 +4087,8 @@ fn cmd_preempt(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 }
 
-/// `python [script.py]` — run the embedded MicroPython interpreter.
-/// No args: interactive REPL. With a script: C8 argv wiring passes
-/// ["/bin/python", "<script>"] so the interpreter executes the file.
+/// `python` — the MicroPython prompt. The built-in interpreter reads no
+/// arguments, so a script named on the line is not run.
 fn cmd_python(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let argv: Vec<&str> = if argc >= 2 {
         Vec::from(&["/bin/python", args[1]][..])
@@ -4684,10 +4098,9 @@ fn cmd_python(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     match crate::sched::spawn_from_path_args("/bin/python", crate::sched::Priority::Normal, &argv) {
         Some(pid) => {
             if argc >= 2 {
-                crate::println!("python: running {} as PID {}", args[1], pid);
-            } else {
-                crate::println!("python: MicroPython REPL spawned as PID {}", pid);
+                crate::println!("python: arguments are ignored; {} is not run", args[1]);
             }
+            crate::println!("python: MicroPython REPL spawned as PID {}", pid);
             let exit_code = unsafe { crate::sched::run_and_wait(pid as u64) };
             crate::println!("python: interpreter exited with code {}", exit_code);
             0
@@ -4817,69 +4230,6 @@ fn cmd_chown(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 // ═══════════════════════════════════════════════
 // Glob expansion (simple * and ? patterns)
 // ═══════════════════════════════════════════════
-
-fn glob_match(pattern: &str, name: &str) -> bool {
-    let p = pattern.as_bytes();
-    let n = name.as_bytes();
-    let mut pi = 0;
-    let mut ni = 0;
-    let mut star_pi = usize::MAX;
-    let mut star_ni = 0;
-
-    while ni < n.len() {
-        if pi < p.len() && (p[pi] == b'?' || p[pi] == n[ni]) {
-            pi += 1;
-            ni += 1;
-        } else if pi < p.len() && p[pi] == b'*' {
-            star_pi = pi;
-            star_ni = ni;
-            pi += 1;
-        } else if star_pi != usize::MAX {
-            pi = star_pi + 1;
-            star_ni += 1;
-            ni = star_ni;
-        } else {
-            return false;
-        }
-    }
-    while pi < p.len() && p[pi] == b'*' {
-        pi += 1;
-    }
-    pi == p.len()
-}
-
-fn glob_expand(pattern: &str) -> alloc::vec::Vec<alloc::string::String> {
-    let mut results = alloc::vec::Vec::new();
-    if !pattern.contains('*') && !pattern.contains('?') {
-        results.push(alloc::string::String::from(pattern));
-        return results;
-    }
-    let (dir, file_pattern) = if pattern.contains('/') {
-        let last_slash = pattern.rfind('/').unwrap();
-        (
-            resolve_path(&pattern[..=last_slash]),
-            &pattern[last_slash + 1..],
-        )
-    } else {
-        (alloc::string::String::from(cwd()), pattern)
-    };
-    match crate::fs::vfs::list_dir(&dir) {
-        Ok(entries) => {
-            for entry in &entries {
-                if glob_match(file_pattern, entry.name_str()) {
-                    let mut full = dir.clone();
-                    if !full.ends_with('/') {
-                        full.push('/');
-                    }
-                    full.push_str(entry.name_str());
-                    results.push(full);
-                }
-            }
-        }
-        Err(_) => {}
-    }
-    results
-}
 
 // ═══════════════════════════════════════════════
 // Service management command handlers
@@ -5098,124 +4448,6 @@ fn cmd_cp(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     0
 }
 
-/// head - display first N lines of a file
-fn cmd_head(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    let mut n: usize = 10;
-    let mut path_idx: Option<usize> = None;
-
-    let mut i = 1;
-    while i < argc {
-        if (args[i] == "-n" || args[i] == "--lines") && i + 1 < argc {
-            n = parse_usize(args[i + 1]).unwrap_or(10);
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = args[i].strip_prefix("-n") {
-            n = parse_usize(rest).unwrap_or(10);
-            i += 1;
-            continue;
-        }
-        path_idx = Some(i);
-        i += 1;
-    }
-
-    let idx = match path_idx {
-        Some(i) => i,
-        None => {
-            Uart10::puts("Usage: head [-n N] <file>\r\n");
-            return 1;
-        }
-    };
-
-    let path = resolve_path(args[idx]);
-    match crate::fs::vfs::read_file(&path) {
-        Ok(data) => {
-            let text = core::str::from_utf8(&data).unwrap_or("");
-            for (count, line) in text.lines().enumerate() {
-                if count >= n {
-                    break;
-                }
-                crate::println!("{}", line);
-            }
-            0
-        }
-        Err(e) => {
-            crate::println!("head: {}: error {:?}", path, e);
-            1
-        }
-    }
-}
-
-/// tail - display last N lines of a file
-fn cmd_tail(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    let mut n: usize = 10;
-    let mut path_idx: Option<usize> = None;
-
-    let mut i = 1;
-    while i < argc {
-        if (args[i] == "-n" || args[i] == "--lines") && i + 1 < argc {
-            n = parse_usize(args[i + 1]).unwrap_or(10);
-            i += 2;
-            continue;
-        }
-        if let Some(rest) = args[i].strip_prefix("-n") {
-            n = parse_usize(rest).unwrap_or(10);
-            i += 1;
-            continue;
-        }
-        path_idx = Some(i);
-        i += 1;
-    }
-
-    let idx = match path_idx {
-        Some(i) => i,
-        None => {
-            Uart10::puts("Usage: tail [-n N] <file>\r\n");
-            return 1;
-        }
-    };
-
-    let path = resolve_path(args[idx]);
-    match crate::fs::vfs::read_file(&path) {
-        Ok(data) => {
-            let text = core::str::from_utf8(&data).unwrap_or("");
-            let lines: alloc::vec::Vec<&str> = text.lines().collect();
-            let start = lines.len().saturating_sub(n);
-            for line in &lines[start..] {
-                crate::println!("{}", line);
-            }
-            0
-        }
-        Err(e) => {
-            crate::println!("tail: {}: error {:?}", path, e);
-            1
-        }
-    }
-}
-
-/// wc - count lines, words, and bytes
-fn cmd_wc(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: wc <file>\r\n");
-        return 1;
-    }
-    let path = resolve_path(args[1]);
-    match crate::fs::vfs::read_file(&path) {
-        Ok(data) => {
-            let text = core::str::from_utf8(&data).unwrap_or("");
-            let lines = text.lines().count();
-            let words = text.split_whitespace().count();
-            let bytes = data.len();
-            crate::println!("{:4} {:4} {:4} {}", lines, words, bytes, args[1]);
-            0
-        }
-        Err(e) => {
-            crate::println!("wc: {}: error {:?}", path, e);
-            1
-        }
-    }
-}
-
 /// du - estimate file space usage (returns file sizes in this simple VFS)
 fn cmd_du(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     let path = if argc >= 2 {
@@ -5240,14 +4472,6 @@ fn cmd_du(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 }
 
-/// df - report filesystem disk space usage
-fn cmd_df() -> i32 {
-    crate::println!("Filesystem     Size   Used   Free  Use%  Mount");
-    crate::println!("LobsterVFS     16M    ???    ???   ??%  /");
-    crate::println!("(In-memory VFS - physical space not tracked)");
-    0
-}
-
 /// free - display amount of free and used memory
 fn cmd_free(out: &ShellOut) -> i32 {
     cmd_mem(out);
@@ -5263,13 +4487,13 @@ fn cmd_which(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     // All commands are built-in shell commands
     let builtin = [
         "help", "clear", "cursor", "uptime", "frames", "aspace", "mem", "ps", "kill", "echo",
-        "version", "cpu", "timer", "gpio", "login", "su", "sudo", "passwd", "useradd", "userdel",
-        "groupadd", "groupdel", "id", "whoami", "hexdump", "yield", "test", "set", "export",
-        "unset", "env", "printenv", "history", "cat", "ls", "cd", "home", "pwd", "mkdir", "rm",
-        "mv", "chmod", "chown", "touch", "cp", "head", "tail", "wc", "du", "df", "free", "which",
-        "uname", "date", "find", "run", "svc", "runlevel", "reboot", "halt", "cc", "curl", "wget",
-        "pkg", "gh", "vi", "edit", "ed", "nano", "grep", "sort", "cut", "tr", "uniq", "seq", "yes",
-        "tee", "stat", "file", "ln", "basename", "dirname", "sleep", "man", "who", "userlist",
+        "version", "cpu", "timer", "login", "su", "sudo", "passwd", "useradd", "userdel",
+        "groupadd", "groupdel", "id", "whoami", "yield", "test", "set", "export", "unset", "env",
+        "printenv", "history", "cat", "ls", "cd", "home", "pwd", "mkdir", "rm", "mv", "chmod",
+        "chown", "touch", "cp", "head", "tail", "wc", "du", "df", "free", "which", "uname", "date",
+        "find", "run", "svc", "runlevel", "reboot", "halt", "cc", "curl", "wget", "pkg", "gh",
+        "vi", "edit", "ed", "nano", "grep", "sort", "cut", "tr", "uniq", "seq", "yes", "tee",
+        "stat", "file", "ln", "basename", "dirname", "sleep", "man", "who", "userlist",
     ];
     if builtin.contains(&args[1]) {
         crate::println!("{}: shell built-in command", args[1]);
@@ -5277,98 +4501,6 @@ fn cmd_which(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     } else {
         crate::println!("{}: not found", args[1]);
         1
-    }
-}
-
-/// uname - print system information
-fn cmd_uname() -> i32 {
-    crate::println!("LobsterOS aarch64 BCM2712 rpi5b");
-    crate::println!("Kernel: v0.2.0");
-    crate::println!("Architecture: aarch64");
-    crate::println!("Hardware: Raspberry Pi 5 (BCM2712)");
-    crate::println!("CPU: Cortex-A72 @ 2.0GHz x4");
-    0
-}
-
-/// date - display current time (from system timer)
-fn cmd_date() -> i32 {
-    let uptime_ms = crate::arch::timer::Timer::uptime_ms();
-    if let Some(now) = crate::clock::local_at(uptime_ms) {
-        print_wall_time(now);
-        return 0;
-    }
-    let seconds = uptime_ms / 1000;
-    let minutes = seconds / 60;
-    let hours = minutes / 60;
-    let days = hours / 24;
-    crate::println!(
-        "Uptime: {}d {}h {}m {}s (no RTC - timer-based)",
-        days,
-        hours % 24,
-        minutes % 60,
-        seconds % 60
-    );
-    0
-}
-
-/// find - find files by name in directory tree
-fn cmd_find(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    let mut start_path = alloc::string::String::from(cwd());
-    let mut name_pattern: Option<&str> = None;
-
-    let mut i = 1;
-    while i < argc {
-        if args[i] == "-name" && i + 1 < argc {
-            name_pattern = Some(args[i + 1]);
-            i += 2;
-            continue;
-        }
-        if !args[i].starts_with('-') {
-            start_path = resolve_path(args[i]);
-        }
-        i += 1;
-    }
-
-    find_recursive(&start_path, name_pattern, 0);
-    0
-}
-
-/// Recursive helper for find
-fn find_recursive(path: &str, pattern: Option<&str>, depth: usize) {
-    if depth > 8 {
-        return;
-    }
-    if let Ok(entries) = crate::fs::vfs::list_dir(path) {
-        for entry in &entries {
-            let full = if path == "/" {
-                alloc::format!("/{}", entry.name_str())
-            } else {
-                alloc::format!("{}/{}", path, entry.name_str())
-            };
-
-            let matches = match pattern {
-                Some(p) => {
-                    if p.starts_with('*') {
-                        let suffix = &p[1..];
-                        entry.name_str().ends_with(suffix)
-                    } else if p.ends_with('*') {
-                        let prefix = &p[..p.len() - 1];
-                        entry.name_str().starts_with(prefix)
-                    } else {
-                        entry.name_str() == p
-                    }
-                }
-                None => true,
-            };
-
-            if matches {
-                crate::println!("{}", full);
-            }
-
-            if entry.is_dir {
-                find_recursive(&full, pattern, depth + 1);
-            }
-        }
     }
 }
 
@@ -5506,7 +4638,7 @@ fn cmd_curl(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                     }
                 };
                 let _ = vfs::write(fd, &body);
-                vfs::close(fd);
+                let _ = vfs::close(fd);
                 if !silent {
                     crate::println!("curl: saved {} bytes to {}", body.len(), filename);
                 }
@@ -5618,7 +4750,7 @@ fn cmd_wget(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                 }
             };
             let _ = vfs::write(fd, &body);
-            vfs::close(fd);
+            let _ = vfs::close(fd);
 
             if !quiet {
                 crate::println!("wget: saved {} bytes to {}", body.len(), filename);
@@ -5738,6 +4870,7 @@ fn cmd_ifconfig(_args: [&str; MAX_ARGS], argc: usize) -> i32 {
     0
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// ping - send ICMP echo requests
 fn cmd_ping(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     if argc < 2 {
@@ -6069,7 +5202,9 @@ fn cmd_gh(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
                     let mut buf = [0u8; 256];
                     let saved_echo = crate::drivers::serial_input::echo_enabled();
                     crate::drivers::serial_input::set_echo(false);
-                    let len = crate::drivers::serial_input::read_line_blocking(&mut buf);
+                    let Some(len) = read_line_blocking(&mut buf) else {
+                        return 1;
+                    };
                     crate::drivers::serial_input::set_echo(saved_echo);
                     let token = core::str::from_utf8(&buf[..len]).unwrap_or("").trim();
                     if token.is_empty() {
@@ -6179,6 +5314,49 @@ fn cmd_gh(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     }
 }
 
+/// `edit <path>`: open the path in the graphical editor.
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
+fn cmd_edit(args: [&str; MAX_ARGS], argc: usize) -> i32 {
+    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    {
+        if argc >= 2 {
+            match crate::apps::editor::open_file(args[1]) {
+                Ok(id) => crate::println!("edit: opened {} (win {})", args[1], id),
+                Err(err) => crate::println!("edit: {}: {}", args[1], err),
+            }
+        } else {
+            crate::println!("edit: usage: edit <path>");
+        }
+    }
+    0
+}
+
+/// Read `path` into the line editor and list it. `None`, with the reason
+/// printed, when the file exists but cannot be edited.
+fn load_editor_buffer(cmd: &str, path: &str) -> Option<alloc::vec::Vec<u8>> {
+    let data = match crate::apps::load::read_for_edit(path) {
+        Ok(data) => data.unwrap_or_default(),
+        Err(err) => {
+            crate::println!("{}: cannot edit {}: {}", cmd, path, err);
+            return None;
+        }
+    };
+    if data.is_empty() {
+        Uart10::puts(&alloc::format!("New file: {}\r\n", path));
+        return Some(data);
+    }
+    Uart10::puts(&alloc::format!(
+        "Editing {} ({} bytes)\r\n",
+        path,
+        data.len()
+    ));
+    let content = core::str::from_utf8(&data).unwrap_or("");
+    for (i, line) in content.lines().enumerate() {
+        crate::println!("  {:>3}  {}", i + 1, line);
+    }
+    Some(data)
+}
+
 /// Usage: vi <file>    — opens file for editing
 /// In editor mode, each line typed is appended to the buffer.
 /// Commands: . = save & quit, :w = save, :q = quit, :wq = save & quit
@@ -6200,37 +5378,18 @@ fn cmd_editor(args: [&str; MAX_ARGS], argc: usize) -> i32 {
 
     let path = resolve_path(args[1]);
 
-    // Load existing content
-    let mut buffer: alloc::vec::Vec<u8> = alloc::vec::Vec::new();
-    match crate::fs::vfs::read_file(&path) {
-        Ok(data) => {
-            buffer = data;
-            if !buffer.is_empty() {
-                Uart10::puts(&alloc::format!(
-                    "Editing {} ({} bytes)\r\n",
-                    path,
-                    buffer.len()
-                ));
-                // Show existing lines
-                let content = core::str::from_utf8(&buffer).unwrap_or("");
-                for (i, line) in content.lines().enumerate() {
-                    crate::println!("  {:>3}  {}", i + 1, line);
-                }
-            } else {
-                Uart10::puts(&alloc::format!("New file: {}\r\n", path));
-            }
-        }
-        Err(_) => {
-            Uart10::puts(&alloc::format!("New file: {}\r\n", path));
-        }
-    }
+    let Some(mut buffer) = load_editor_buffer(args[0], &path) else {
+        return 1;
+    };
 
     Uart10::puts("Editor mode. Type lines to append. '.' to save & quit, ':q' to quit.\r\n");
     Uart10::puts("> ");
 
     loop {
         let mut line_buf = [0u8; 512];
-        let len = crate::drivers::serial_input::read_line_blocking(&mut line_buf);
+        let Some(len) = read_line_blocking(&mut line_buf) else {
+            return 1;
+        };
         let line = core::str::from_utf8(&line_buf[..len]).unwrap_or("");
 
         match line.trim() {
@@ -6285,7 +5444,9 @@ fn cmd_editor(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                     loop {
                         Uart10::puts(">> ");
                         let mut ibuf = [0u8; 512];
-                        let ilen = crate::drivers::serial_input::read_line_blocking(&mut ibuf);
+                        let Some(ilen) = read_line_blocking(&mut ibuf) else {
+                            return 1;
+                        };
                         let iline = core::str::from_utf8(&ibuf[..ilen]).unwrap_or("");
                         if iline.trim() == "." {
                             break;
@@ -6350,10 +5511,8 @@ fn cmd_cc(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                 i += 1;
             }
             "-run" => run_after = true,
-            s if !s.starts_with('-') => {
-                if source_path.is_none() {
-                    source_path = Some(s);
-                }
+            s if !s.starts_with('-') && source_path.is_none() => {
+                source_path = Some(s);
             }
             _ => {}
         }
@@ -6449,122 +5608,6 @@ fn cmd_cc(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
 }
 
-/// grep — search for pattern in file
-fn cmd_grep(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 3 {
-        Uart10::puts("Usage: grep <pattern> <file>\r\n");
-        return 1;
-    }
-    let pattern = args[1];
-    let path = resolve_path(args[2]);
-
-    let data = match crate::fs::vfs::read_file(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            crate::println!("grep: {}: {:?}", path, e);
-            return 1;
-        }
-    };
-
-    let content = core::str::from_utf8(&data).unwrap_or("");
-    let mut count = 0;
-    for (i, line) in content.lines().enumerate() {
-        if line.contains(pattern) {
-            crate::println!("{}: {}", i + 1, line);
-            count += 1;
-        }
-    }
-
-    if count == 0 {
-        crate::println!("grep: no matches");
-    }
-    0
-}
-
-/// sort — sort lines of a file
-fn cmd_sort(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: sort <file>\r\n");
-        return 1;
-    }
-    let path = resolve_path(args[1]);
-
-    let data = match crate::fs::vfs::read_file(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            crate::println!("sort: {}: {:?}", path, e);
-            return 1;
-        }
-    };
-
-    let content = core::str::from_utf8(&data).unwrap_or("");
-    let mut lines: alloc::vec::Vec<&str> = content.lines().collect();
-    lines.sort();
-    for line in &lines {
-        crate::println!("{}", line);
-    }
-    0
-}
-
-/// cut — extract fields from lines (delim default: space, field default: 1)
-fn cmd_cut(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: cut [-d <delim>] [-f <N>] <file>\r\n");
-        return 1;
-    }
-
-    let mut delim = ' ';
-    let mut field = 1usize;
-    let mut file_path: Option<&str> = None;
-
-    let mut i = 1;
-    while i < argc {
-        match args[i] {
-            "-d" if i + 1 < argc => {
-                let d = args[i + 1];
-                if !d.is_empty() {
-                    delim = d.chars().next().unwrap();
-                }
-                i += 1;
-            }
-            "-f" if i + 1 < argc => {
-                field = args[i + 1].parse().unwrap_or(1);
-                i += 1;
-            }
-            s if !s.starts_with('-') => {
-                file_path = Some(s);
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-
-    let path = match file_path {
-        Some(p) => resolve_path(p),
-        None => {
-            Uart10::puts("cut: no file specified\r\n");
-            return 1;
-        }
-    };
-
-    let data = match crate::fs::vfs::read_file(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            crate::println!("cut: {}: {:?}", path, e);
-            return 1;
-        }
-    };
-
-    let content = core::str::from_utf8(&data).unwrap_or("");
-    for line in content.lines() {
-        let parts: alloc::vec::Vec<&str> = line.split(delim).collect();
-        if field > 0 && field <= parts.len() {
-            crate::println!("{}", parts[field - 1]);
-        }
-    }
-    0
-}
-
 /// tr — translate characters (simplified: maps set1 to set2 char-by-char)
 fn cmd_tr(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     if argc < 3 {
@@ -6599,36 +5642,6 @@ fn cmd_tr(args: [&str; MAX_ARGS], argc: usize) -> i32 {
         })
         .collect();
     crate::println!("{}", result);
-    0
-}
-
-/// uniq — filter adjacent matching lines (keep only first of each run)
-fn cmd_uniq(args: [&str; MAX_ARGS], argc: usize) -> i32 {
-    if argc < 2 {
-        Uart10::puts("Usage: uniq <file>\r\n");
-        return 1;
-    }
-    let path = resolve_path(args[1]);
-
-    let data = match crate::fs::vfs::read_file(&path) {
-        Ok(d) => d,
-        Err(e) => {
-            crate::println!("uniq: {}: {:?}", path, e);
-            return 1;
-        }
-    };
-
-    let content = core::str::from_utf8(&data).unwrap_or("");
-    let mut prev: Option<&str> = None;
-    let mut count = 0;
-    for line in content.lines() {
-        if Some(line) != prev {
-            crate::println!("{}", line);
-            count += 1;
-        }
-        prev = Some(line);
-    }
-    crate::println!("({} unique lines)", count);
     0
 }
 
@@ -6707,20 +5720,38 @@ fn cmd_yes(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     0
 }
 
-/// tee — read from stdin (not implemented, just copy file to stdout + write to file)
-fn cmd_tee(args: [&str; MAX_ARGS], argc: usize) -> i32 {
+/// `tee <file>` at the console: one typed line is printed and written to the file.
+fn cmd_tee(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     if argc < 2 {
         Uart10::puts("Usage: tee <file>\r\n");
         return 1;
     }
-    let path = resolve_path(args[1]);
     let mut buf = [0u8; 512];
-    let len = crate::drivers::serial_input::read_line_blocking(&mut buf);
-    let text = core::str::from_utf8(&buf[..len]).unwrap_or("");
-    crate::println!("{}", text);
-    let _ = crate::fs::vfs::write_file(&path, text.as_bytes());
-    crate::println!("tee: wrote {} bytes to {}", len, path);
-    0
+    let Some(len) = read_line_blocking(&mut buf) else {
+        return 1;
+    };
+    tee_write(args[1], &buf[..len], out)
+}
+
+/// `cmd | tee <file>`: pass the input on and write it to the file.
+fn tee_piped(args: [&str; MAX_ARGS], argc: usize, data: &[u8], out: &ShellOut) -> i32 {
+    if argc < 2 {
+        Uart10::puts("Usage: tee <file>\r\n");
+        return 1;
+    }
+    tee_write(args[1], data, out)
+}
+
+fn tee_write(name: &str, data: &[u8], out: &ShellOut) -> i32 {
+    out.write_bytes(data);
+    let path = resolve_path(name);
+    match crate::fs::vfs::write_file(&path, data) {
+        Ok(_) => 0,
+        Err(err) => {
+            Uart10::puts(&alloc::format!("tee: {path}: {err:?}\r\n"));
+            1
+        }
+    }
 }
 
 /// stat — show file statistics
@@ -6921,12 +5952,14 @@ fn cmd_userlist() -> i32 {
     0
 }
 
+#[cfg(test)]
 /// Command names accepted by the builtin dispatcher, mirrored here so the
 /// Help app can validate its command table without duplicating the match.
 pub(crate) fn is_command(name: &str) -> bool {
     COMMANDS.contains(&name)
 }
 
+#[cfg(test)]
 /// Command names the dispatcher accepts on this build. Kept in sync with
 /// the `run_builtin_out` match arms; every name here is a real command.
 const COMMANDS: &[&str] = &[

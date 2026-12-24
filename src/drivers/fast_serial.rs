@@ -21,6 +21,7 @@ const FAST_SERIAL_BASE: u64 = 0x7D10_0000;
 /// Register offsets
 const REG_TXLEN: u64 = 0x00; // write: flush N bytes from the buffer
 const REG_MAGIC: u64 = 0x04; // read: 0x4C425558 ("LBUF")
+#[cfg(not(feature = "qemu_raspi5b"))]
 const REG_BUFSIZE: u64 = 0x0C; // read: 2048
 const REG_TXBUF: u64 = 0x100; // write: payload bytes
 

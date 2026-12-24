@@ -170,7 +170,7 @@ pub fn send_packet(src_ip: [u8; 4], dst_ip: [u8; 4], src_port: u16, dst_port: u1
         dst_ip,
         dst_port
     );
-    genet::transmit(&eth_buf[..eth_len]);
+    let _ = genet::transmit(&eth_buf[..eth_len]);
 }
 
 #[cfg(all(test, feature = "std"))]

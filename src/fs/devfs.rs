@@ -221,9 +221,9 @@ fn dev_ptmx_ioctl(_dev_idx: usize, cmd: u64, arg: u64) -> i64 {
 
 /// /dev/kmsg read — returns kernel log entries
 fn dev_kmsg_read(_dev_idx: usize, buf: *mut u8, len: usize) -> usize {
-    let mut user_buf = unsafe { core::slice::from_raw_parts_mut(buf, len) };
+    let user_buf = unsafe { core::slice::from_raw_parts_mut(buf, len) };
     let mut seq = 0;
-    crate::klog::klog_read(&mut user_buf, &mut seq)
+    crate::klog::klog_read(user_buf, &mut seq)
 }
 
 /// /dev/kmsg write — allows userspace to write to kernel log (for syslogd)
@@ -449,9 +449,6 @@ pub fn init() {
 
     // /dev/input/kbd0 (13:64)
     register_device("kbd0", 13, 64, false, DeviceOps::null(), 0o660);
-
-    // /dev/nvme0 (8:0) — NVMe block device
-    register_device("nvme0", 8, 0, true, DeviceOps::null(), 0o660);
 
     // /dev/rtc0 (253:0) — real-time clock
     register_device("rtc0", 253, 0, false, DeviceOps::null(), 0o660);

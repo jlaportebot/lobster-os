@@ -69,7 +69,7 @@ impl Parser {
             ParserState::Ground => {
                 if byte == 0x1B {
                     self.state = ParserState::Escape;
-                } else if byte >= 32 && byte < 127 {
+                } else if (32..127).contains(&byte) {
                     self.print_char(screen, byte);
                 } else if byte == 10 || byte == 11 || byte == 12 {
                     self.cursor_dn(screen);

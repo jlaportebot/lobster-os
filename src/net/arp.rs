@@ -217,7 +217,7 @@ pub fn send_request(target_ip: [u8; 4]) {
     );
 
     crate::println!("arp: sending request for {:?}", target_ip);
-    genet::transmit(&eth_buf[..total_len]);
+    let _ = genet::transmit(&eth_buf[..total_len]);
 }
 
 /// Send an ARP reply
@@ -249,7 +249,7 @@ pub fn send_reply(target_mac: [u8; 6], target_ip: [u8; 4]) {
     );
 
     crate::println!("arp: sending reply to {:?}", target_ip);
-    genet::transmit(&eth_buf[..total_len]);
+    let _ = genet::transmit(&eth_buf[..total_len]);
 }
 
 /// Dump the ARP cache to the console

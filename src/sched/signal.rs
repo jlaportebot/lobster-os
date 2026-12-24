@@ -150,7 +150,7 @@ pub fn kill(pid: u64, sig: u64) -> i64 {
     // Set pending signal bit directly in Task
     unsafe {
         if let Some(ref mut task) = TASK_TABLE[task_idx.unwrap()] {
-            let bit = if sig <= 31 { sig - 1 } else { sig - 1 };
+            let bit = sig - 1;
             task.pending_signals |= 1 << bit;
 
             // Wake the task if blocked (interruptible sleep)

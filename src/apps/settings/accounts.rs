@@ -28,7 +28,7 @@ pub fn add_user(name: &str) -> Result<(), String> {
     let uids: Vec<u32> = passwd::get_all_users().iter().map(|e| e.uid).collect();
     let uid = next_uid(&uids);
     let home = alloc::format!("/home/{name}");
-    let mut entries = passwd::read_passwd_file().unwrap_or_default();
+    let (mut entries, shadows, groups) = load()?;
     entries.push(passwd::PasswdEntry::new(
         name,
         uid,
@@ -38,16 +38,25 @@ pub fn add_user(name: &str) -> Result<(), String> {
     ));
     passwd::write_passwd_file(&entries)
         .map_err(|e| alloc::format!("Could not write passwd: {e:?}"))?;
-    store_shadow_and_group(name, uid);
+    store_shadow_and_group(name, uid, shadows, groups);
     make_home(name);
     Ok(())
 }
 
-fn store_shadow_and_group(name: &str, gid: u32) {
-    let mut shadows = shadow::read_shadow_file().unwrap_or_default();
+/// Every account list, or why nothing may be changed.
+fn load() -> Result<crate::users::Accounts, String> {
+    crate::users::load_accounts()
+        .map_err(|e| alloc::format!("Could not read the account files: {e:?}"))
+}
+
+fn store_shadow_and_group(
+    name: &str,
+    gid: u32,
+    mut shadows: Vec<shadow::ShadowEntry>,
+    mut groups: Vec<group::GroupEntry>,
+) {
     shadows.push(shadow::ShadowEntry::new(name, NO_PASSWORD_HASH));
     let _ = shadow::write_shadow_file(&shadows);
-    let mut groups = group::read_group_file().unwrap_or_default();
     groups.push(group::GroupEntry::new(name, gid));
     let _ = group::write_group_file(&groups);
 }
@@ -63,14 +72,12 @@ fn make_home(name: &str) {
 pub fn remove_user(name: &str) -> Result<(), String> {
     let uid = passwd::find_user(name).map(|e| e.uid);
     validate_removal(name, uid, &crate::users::current_user()).map_err(RemoveError::message)?;
-    let mut entries = passwd::read_passwd_file().unwrap_or_default();
+    let (mut entries, mut shadows, mut groups) = load()?;
     entries.retain(|e| e.username != name);
     passwd::write_passwd_file(&entries)
         .map_err(|e| alloc::format!("Could not write passwd: {e:?}"))?;
-    let mut shadows = shadow::read_shadow_file().unwrap_or_default();
     shadows.retain(|s| s.username != name);
     let _ = shadow::write_shadow_file(&shadows);
-    let mut groups = group::read_group_file().unwrap_or_default();
     groups.retain(|g| g.name != name);
     let _ = group::write_group_file(&groups);
     Ok(())

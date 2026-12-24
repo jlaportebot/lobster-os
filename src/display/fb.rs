@@ -17,7 +17,7 @@ const MAILBOX_BASE: u64 = 0xFE_00_B880; // BCM2711 (QEMU raspi4b) - peri_base (0
 const MAILBOX_BASE: u64 = 0x7C00_B880; // BCM2711-style at peri_base (0x7C000000) + 0xB880 (QEMU raspi5b)
 
 /// Mailbox register offsets (relative to MAILBOX_BASE)
-const MAILBOX_READ: u64 = MAILBOX_BASE + 0x00;
+const MAILBOX_READ: u64 = MAILBOX_BASE;
 const MAILBOX_STATUS: u64 = MAILBOX_BASE + 0x18;
 const MAILBOX_WRITE: u64 = MAILBOX_BASE + 0x20;
 
@@ -34,11 +34,7 @@ const TAG_SET_PHYSICAL_SIZE: u32 = 0x00048003;
 const TAG_SET_VIRTUAL_SIZE: u32 = 0x00048004;
 const TAG_SET_DEPTH: u32 = 0x00048005;
 const TAG_SET_PIXEL_ORDER: u32 = 0x00048006;
-const TAG_GET_PHYSICAL_SIZE: u32 = 0x00040003;
-const TAG_GET_VIRTUAL_SIZE: u32 = 0x00040004;
-const TAG_GET_DEPTH: u32 = 0x00040005;
 const TAG_GET_PITCH: u32 = 0x00040008;
-const TAG_RELEASE_BUFFER: u32 = 0x00048001;
 const TAG_END: u32 = 0x00000000;
 
 /// Property tag request/response codes

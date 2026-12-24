@@ -111,7 +111,8 @@ mod tests {
 
     #[test]
     fn pbkdf2_matches_python_hashlib_vectors() {
-        let cases: [(&[u8], &[u8], u32, usize, &str); 4] = [
+        type Case = (&'static [u8], &'static [u8], u32, usize, &'static str);
+        let cases: [Case; 4] = [
             (
                 b"password",
                 b"salt",

@@ -70,9 +70,7 @@ pub fn load_layout() -> Vec<(String, Cell)> {
 pub fn save_layout(entries: &[(String, Cell)]) {
     make_dir(CONFIG_DIR);
     let text = desktop_layout::serialize(entries);
-    if let Err(err) = vfs::write_file(LAYOUT_PATH, text.as_bytes()) {
-        crate::println!("[desktop] saving layout failed: {:?}", err);
-    }
+    crate::apps::save::write_or_notify("Desktop", LAYOUT_PATH, text.as_bytes());
 }
 
 /// Reject names that are empty, too long or would escape the folder.
@@ -132,7 +130,8 @@ fn open_image(path: &str) {
 
 #[cfg(feature = "qemu_raspi5b")]
 fn open_text(path: &str) {
-    crate::apps::editor::open_file(path);
+    // A failure is reported to the user by the editor.
+    let _ = crate::apps::editor::open_file(path);
 }
 
 /// The tabbed editor only exists in the QEMU/GUI build.

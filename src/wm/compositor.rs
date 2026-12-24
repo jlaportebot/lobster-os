@@ -12,6 +12,7 @@ use crate::display::graphics;
 use crate::println;
 use crate::sync::spinlock::Spinlock;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU8, Ordering};
 
 /// Maximum dirty rectangles per frame
 const MAX_DIRTY: usize = 8;
@@ -215,11 +216,14 @@ static mut HW_CURSOR: HardwareCursor = HardwareCursor {
     height: 0,
 };
 
+#[cfg(not(feature = "qemu_raspi5b"))]
 /// Default 32x32 arrow cursor (RGBA, 32-bit)
 /// This is a simple arrow cursor pattern
 const CURSOR_WIDTH: u32 = 32;
+#[cfg(not(feature = "qemu_raspi5b"))]
 const CURSOR_HEIGHT: u32 = 32;
 
+#[cfg(not(feature = "qemu_raspi5b"))]
 /// Create the default arrow cursor image data
 fn create_default_cursor() -> alloc::vec::Vec<u32> {
     let mut cursor = alloc::vec::Vec::with_capacity((CURSOR_WIDTH * CURSOR_HEIGHT) as usize);
@@ -230,36 +234,8 @@ fn create_default_cursor() -> alloc::vec::Vec<u32> {
         for x in 0..CURSOR_WIDTH {
             let color = if x == 0 && y <= 31 {
                 0xFF000000 // Black outline left edge
-            } else if x == 1 && y <= 30 {
+            } else if (1..=15).contains(&x) && y <= 31 - x {
                 0xFFFFFFFF // White fill
-            } else if x == 2 && y <= 29 {
-                0xFFFFFFFF
-            } else if x == 3 && y <= 28 {
-                0xFFFFFFFF
-            } else if x == 4 && y <= 27 {
-                0xFFFFFFFF
-            } else if x == 5 && y <= 26 {
-                0xFFFFFFFF
-            } else if x == 6 && y <= 25 {
-                0xFFFFFFFF
-            } else if x == 7 && y <= 24 {
-                0xFFFFFFFF
-            } else if x == 8 && y <= 23 {
-                0xFFFFFFFF
-            } else if x == 9 && y <= 22 {
-                0xFFFFFFFF
-            } else if x == 10 && y <= 21 {
-                0xFFFFFFFF
-            } else if x == 11 && y <= 20 {
-                0xFFFFFFFF
-            } else if x == 12 && y <= 19 {
-                0xFFFFFFFF
-            } else if x == 13 && y <= 18 {
-                0xFFFFFFFF
-            } else if x == 14 && y <= 17 {
-                0xFFFFFFFF
-            } else if x == 15 && y <= 16 {
-                0xFFFFFFFF
             } else {
                 0x00000000 // Transparent
             };
@@ -522,6 +498,18 @@ pub enum CursorShape {
 }
 
 impl CursorShape {
+    /// Every shape, in discriminant order.
+    const ALL: [CursorShape; 8] = [
+        CursorShape::Arrow,
+        CursorShape::IBeam,
+        CursorShape::Busy,
+        CursorShape::Hand,
+        CursorShape::ResizeEw,
+        CursorShape::ResizeNs,
+        CursorShape::ResizeNwse,
+        CursorShape::ResizeNesw,
+    ];
+
     fn glyph(&self) -> &'static [u16; 16] {
         match self {
             CursorShape::Arrow => &GLYPH_ARROW,
@@ -565,20 +553,20 @@ impl CursorShape {
     }
 }
 
-static mut CURSOR_SHAPE: CursorShape = CursorShape::Arrow;
+/// The selected shape, as a `CursorShape` discriminant.
+static CURSOR_SHAPE: AtomicU8 = AtomicU8::new(CursorShape::Arrow as u8);
 static mut CURSOR_SAVED: [u32; (GLYPH_W * GLYPH_H) as usize] = [0; 256];
 static mut CURSOR_SAVED_X: u32 = u32::MAX;
 static mut CURSOR_SAVED_Y: u32 = u32::MAX;
 
 /// Select the software-cursor shape (idempotent).
 pub fn set_cursor_shape(shape: CursorShape) {
-    unsafe {
-        CURSOR_SHAPE = shape;
-    }
+    CURSOR_SHAPE.store(shape as u8, Ordering::Relaxed);
 }
 
 pub fn cursor_shape() -> CursorShape {
-    unsafe { CURSOR_SHAPE }
+    let index = usize::from(CURSOR_SHAPE.load(Ordering::Relaxed));
+    CursorShape::ALL[index % CursorShape::ALL.len()]
 }
 
 /// Pointer to the pixel at (`x`, `y`) in the framebuffer, or `None` when it
@@ -639,15 +627,13 @@ pub fn draw_software_cursor(fb: &FramebufferInfo) {
 /// falls off-screen is simply not drawn; a pointer at (0,0) still shows the
 /// arrow (or whatever part of the glyph fits).
 pub fn cursor_origin(cx: u32, cy: u32) -> (u32, u32) {
-    unsafe {
-        let (hx, hy) = CURSOR_SHAPE.hotspot();
-        (cx.saturating_sub(hx), cy.saturating_sub(hy))
-    }
+    let (hx, hy) = cursor_hotspot();
+    (cx.saturating_sub(hx), cy.saturating_sub(hy))
 }
 
 /// The hotspot of the current cursor shape, in glyph pixel coordinates.
 pub fn cursor_hotspot() -> (u32, u32) {
-    unsafe { CURSOR_SHAPE.hotspot() }
+    cursor_shape().hotspot()
 }
 
 /// Save the pixels under a cursor at (`x`, `y`) and draw its glyph there.
@@ -688,9 +674,7 @@ fn save_under_cursor(fb: &FramebufferInfo, x: u32, y: u32) {
 /// is the glyph origin (`pointer − hotspot`). Pixels outside the framebuffer
 /// are skipped, so the cursor is clipped at the screen edges.
 fn draw_cursor_glyph(fb: &FramebufferInfo, cx: u32, cy: u32) {
-    // SAFETY: the cursor shape is only written from the single compositor
-    // thread, so reading it here cannot race.
-    let glyph = unsafe { CURSOR_SHAPE.glyph() };
+    let glyph = cursor_shape().glyph();
     for row in 0..GLYPH_H {
         let bits = glyph[row as usize];
         for col in 0..GLYPH_W {
@@ -705,29 +689,25 @@ fn draw_cursor_glyph(fb: &FramebufferInfo, cx: u32, cy: u32) {
             // Fill
             crate::display::graphics::draw_pixel(fb, x, y, 0xFFFFFFFF);
             // Outline: right + below neighbors of set bits
-            if col + 1 < GLYPH_W && (bits << (col + 1)) & 0x8000 == 0 {
-                if x + 1 < fb.width {
-                    crate::display::graphics::draw_pixel(fb, x + 1, y, 0xFF000000);
-                }
+            if col + 1 < GLYPH_W && (bits << (col + 1)) & 0x8000 == 0 && x + 1 < fb.width {
+                crate::display::graphics::draw_pixel(fb, x + 1, y, 0xFF000000);
             }
-            if row + 1 < GLYPH_H && (glyph[(row + 1) as usize] << col) & 0x8000 == 0 {
-                if y + 1 < fb.height {
-                    crate::display::graphics::draw_pixel(fb, x, y + 1, 0xFF000000);
-                }
+            if row + 1 < GLYPH_H
+                && (glyph[(row + 1) as usize] << col) & 0x8000 == 0
+                && y + 1 < fb.height
+            {
+                crate::display::graphics::draw_pixel(fb, x, y + 1, 0xFF000000);
             }
         }
     }
 }
 
-/// Draw the drag-to-edge snap preview as a translucent rectangle over the
-/// framebuffer. Called once per frame while `SNAP_PREVIEW` is set; the next
-/// full redraw paints over it when the preview is cleared.
+/// Blend the drag-to-edge snap preview, if one is showing, over `fb`. The
+/// scene compositor draws it between the windows and the shell overlays.
 pub fn draw_snap_preview(fb: &FramebufferInfo) {
     let Some((x, y, w, h)) = crate::wm::window::snap_preview() else {
         return;
     };
-    // blend_rect performs its own bounds clamping; the compositor owns the
-    // framebuffer during the tick.
     crate::display::graphics::blend_rect(fb, x, y, w, h, 0x007ACC, 90);
 }
 
@@ -883,6 +863,7 @@ unsafe impl Sync for RawPtr {}
 /// - middle: ready to be displayed next (triple buffering only)
 /// - back: being rendered to by CPU
 static FRONT_BUF: Spinlock<Option<RawPtr>> = Spinlock::new(None);
+#[cfg(not(feature = "qemu_raspi5b"))]
 static MIDDLE_BUF: Spinlock<Option<RawPtr>> = Spinlock::new(None);
 static BACK_BUF: Spinlock<Option<RawPtr>> = Spinlock::new(None);
 static BACK_BUF_SIZE: Spinlock<usize> = Spinlock::new(0);
@@ -1035,6 +1016,7 @@ pub fn init(fb: FramebufferInfo) {
 }
 
 /// Add a new layer (window) to the compositor
+#[allow(clippy::too_many_arguments)]
 pub fn add_layer(
     id: u32,
     x: u32,
@@ -1870,6 +1852,7 @@ fn render_layer_alpha(
 }
 
 /// Fill a rectangle in the back buffer with alpha blending
+#[allow(clippy::too_many_arguments)]
 fn fill_back_buffer_rect_alpha<F>(
     fb: FramebufferInfo,
     back_buf: *mut u32,
@@ -1910,6 +1893,7 @@ fn fill_back_buffer_rect_alpha<F>(
 }
 
 /// Draw a rectangle outline in the back buffer with alpha blending
+#[allow(clippy::too_many_arguments)]
 fn draw_back_buffer_rect_outline_alpha<F>(
     fb: FramebufferInfo,
     back_buf: *mut u32,
@@ -1972,6 +1956,7 @@ fn set_back_pixel_alpha<F>(
 }
 
 /// Draw text with alpha blending
+#[allow(clippy::too_many_arguments)]
 fn draw_text_alpha<F>(
     fb: &FramebufferInfo,
     back_buf: *mut u32,
@@ -2562,7 +2547,7 @@ mod tests {
         let g = (src_g * opacity + dst_g * inv_opacity) / 255;
         let b = (src_b * opacity + dst_b * inv_opacity) / 255;
 
-        let blended = 0xFF000000 | (r << 16) | (g << 8) | b;
+        let _blended = 0xFF000000 | (r << 16) | (g << 8) | b;
 
         // 50% of 255 = ~127, so we expect ~127 for each channel
         assert!((r as i32 - 127).abs() <= 2);

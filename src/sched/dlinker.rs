@@ -346,21 +346,15 @@ fn parse_dynamic(
             DT_RELAENT => info.relaent = dyn_entry.d_val,
             DT_INIT => info.init = val,
             DT_FINI => info.fini = val,
-            DT_NEEDED => {
-                if (info.needed_count as usize) < info.needed.len() {
-                    info.needed[info.needed_count as usize] = dyn_entry.d_val;
-                    info.needed_count += 1;
-                }
+            DT_NEEDED if (info.needed_count as usize) < info.needed.len() => {
+                info.needed[info.needed_count as usize] = dyn_entry.d_val;
+                info.needed_count += 1;
             }
-            DT_FLAGS => {
-                if dyn_entry.d_val & DF_BIND_NOW != 0 {
-                    info.bind_now = true;
-                }
+            DT_FLAGS if dyn_entry.d_val & DF_BIND_NOW != 0 => {
+                info.bind_now = true;
             }
-            DT_FLAGS_1 => {
-                if dyn_entry.d_val & DF_1_NOW != 0 {
-                    info.bind_now = true;
-                }
+            DT_FLAGS_1 if dyn_entry.d_val & DF_1_NOW != 0 => {
+                info.bind_now = true;
             }
             DT_RPATH | DT_RUNPATH | DT_VERSYM | DT_VERNEED | DT_VERNEEDNUM | DT_SYMENT => {
                 // Noted but not yet acted on
@@ -723,7 +717,12 @@ fn resolve_symbol(elf_data: &[u8], dyn_info: &DynInfo, sym_idx: u32, load_base: 
 /// **Note**: In a real OS, this runs in EL0 user context. In our
 // kernel-side implementation, we resolve and patch the GOT entry
 /// so future calls go directly to the target.
-pub fn dl_resolve(elf_data: &[u8], load_base: u64, dyn_info: &DynInfo, reloc_index: u32) -> u64 {
+pub(crate) fn dl_resolve(
+    elf_data: &[u8],
+    load_base: u64,
+    dyn_info: &DynInfo,
+    reloc_index: u32,
+) -> u64 {
     let entry_size = core::mem::size_of::<Elf64Rela>();
     let file_off = if load_base != 0 {
         (dyn_info.jmprel - load_base) as usize + reloc_index as usize * entry_size

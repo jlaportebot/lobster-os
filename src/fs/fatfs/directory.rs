@@ -335,7 +335,7 @@ impl FatVolume<'_> {
         set: &[PreparedEntry],
     ) -> Result<(), FatError> {
         let stop = run.start + set.len();
-        if run.end.is_some_and(|end| end < stop) && stop % SLOTS_PER_BLOCK == 0 {
+        if run.end.is_some_and(|end| end < stop) && stop.is_multiple_of(SLOTS_PER_BLOCK) {
             self.end_directory_at(blocks, stop / SLOTS_PER_BLOCK)?;
         }
         let first = run.end.map_or(run.start, |end| end.min(run.start)) / SLOTS_PER_BLOCK;

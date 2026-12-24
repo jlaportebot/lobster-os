@@ -267,6 +267,7 @@ pub fn build(
 }
 
 /// Build and send an IPv4 packet
+#[allow(clippy::too_many_arguments)]
 pub fn send_packet(
     src_mac: &[u8; 6],
     dst_mac: &[u8; 6],
@@ -298,7 +299,7 @@ pub fn send_packet(
     );
 
     crate::println!("ipv4: sending {} bytes to {:?}", total_len, dst);
-    genet::transmit(&eth_buf[..eth_len]);
+    let _ = genet::transmit(&eth_buf[..eth_len]);
 }
 
 #[cfg(all(test, feature = "std"))]

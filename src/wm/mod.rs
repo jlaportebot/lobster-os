@@ -108,10 +108,10 @@ fn render_app(render: fn(&crate::display::fb::FramebufferInfo)) {
 #[cfg(feature = "qemu_raspi5b")]
 fn render_apps(content_dirty: bool) {
     let frame = dirty::frame();
-    if content_dirty || frame % TERMINAL_IDLE_FRAMES == 0 {
+    if content_dirty || frame.is_multiple_of(TERMINAL_IDLE_FRAMES) {
         render_app(crate::apps::terminal::render_to_windows);
     }
-    if content_dirty || frame % MONITOR_IDLE_FRAMES == 0 {
+    if content_dirty || frame.is_multiple_of(MONITOR_IDLE_FRAMES) {
         render_app(crate::apps::sysmon::render_to_windows);
         render_app(crate::apps::process_manager::render_to_windows);
         render_app(crate::apps::task_manager::render_to_windows);
@@ -137,7 +137,7 @@ fn render_apps(content_dirty: bool) {
 fn damage_live_regions(content_dirty: bool) {
     let screen = crate::display::fb::device_info();
     let panel_h = panel::PANEL_HEIGHT;
-    if content_dirty || dirty::frame() % PANEL_REFRESH_FRAMES == 0 {
+    if content_dirty || dirty::frame().is_multiple_of(PANEL_REFRESH_FRAMES) {
         scene::damage(scene::Rect::from_xywh(
             0,
             screen.height.saturating_sub(panel_h),
@@ -156,6 +156,24 @@ fn damage_live_regions(content_dirty: bool) {
     }
 }
 
+/// Deliver pending input and mark content dirty when it may have changed.
+#[cfg(feature = "qemu_raspi5b")]
+fn pump_scene_input(user_only: bool) {
+    if user_only {
+        input::pump_events_user_only();
+    } else {
+        input::pump_events();
+    }
+    // Only keys and buttons change app content; pointer motion alone just
+    // moves the cursor (drags damage the scene through move/resize).
+    if input::poll_count() > 0 && input::action_count() > 0 {
+        dirty::mark();
+    }
+    if window_frame::animating() {
+        dirty::mark();
+    }
+}
+
 /// One frame on the scene-compositor path (QEMU build).
 #[cfg(feature = "qemu_raspi5b")]
 fn tick_scene(user_only: bool) {
@@ -167,21 +185,7 @@ fn tick_scene(user_only: bool) {
         scene::init();
     }
     compositor::restore_software_cursor(&device);
-
-    if user_only {
-        input::pump_events_user_only();
-    } else {
-        input::pump_events();
-    }
-    let had_events = input::poll_count();
-    // Only keys and buttons change app content; pointer motion alone just
-    // moves the cursor (drags damage the scene through move/resize).
-    if had_events > 0 && input::action_count() > 0 {
-        dirty::mark();
-    }
-    if window_frame::animating() {
-        dirty::mark();
-    }
+    pump_scene_input(user_only);
 
     if lock::take_redraw() {
         scene::damage_all();
@@ -190,12 +194,12 @@ fn tick_scene(user_only: bool) {
     render_apps(content_dirty);
     if !user_only {
         window_frame::tick_animations();
+        crate::apps::clock::tick();
         notifications::tick();
         desktop_icons::tick();
     }
     damage_live_regions(content_dirty);
     let presented = scene::compose();
-    compositor::draw_snap_preview(&device);
     compositor::draw_software_cursor(&device);
     if presented && crate::display::splash::is_done() {
         crate::display::splash::announce_desktop_ready_if_pending();
@@ -240,6 +244,7 @@ fn tick_hardware() {
         panel::draw(&fb);
     }
     window_frame::tick_animations();
+    crate::apps::clock::tick();
     notifications::tick();
     start_menu::draw(&fb);
     tray_popups::draw(&fb);

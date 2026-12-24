@@ -8,6 +8,9 @@
 //!
 //! References: xHCI Specification 1.2, BCM2712 peripherals datasheet
 
+// Seeds the ADR 0004 DWC3 (xHCI) driver; nothing calls it until then.
+#![allow(dead_code)]
+
 use crate::arch::cpu::delay_us;
 use crate::memory::cache;
 use crate::memory::frame_alloc::allocate_contiguous;
@@ -322,7 +325,7 @@ impl EvtRing {
 }
 
 /// Transfer ring for a device endpoint
-struct XferRing {
+pub(crate) struct XferRing {
     base: VirtAddr,
     phys: PhysAddr,
     enqueue_idx: usize,
@@ -382,7 +385,7 @@ pub struct UsbSlot {
     pub slot_id: u8,
     pub port: u8,
     pub speed: UsbSpeed,
-    pub ep0_ring: XferRing,
+    pub(crate) ep0_ring: XferRing,
     pub dev_ctx: VirtAddr,
     pub dev_ctx_phys: PhysAddr,
     pub class_code: u8,
@@ -753,8 +756,8 @@ fn enumerate_device(port: u8, speed: UsbSpeed) -> Result<(), &'static str> {
         }
         _ => {
             // Use a default slot assignment for now
-            let sid = find_free_slot().ok_or("no free slots")?;
-            sid
+
+            find_free_slot().ok_or("no free slots")?
         }
     };
 

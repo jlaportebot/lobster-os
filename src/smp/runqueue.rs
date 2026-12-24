@@ -322,6 +322,7 @@ pub fn core_scheduler_loop(core_id: u64) -> ! {
                             task.time_slice = time_slice_for(task.priority);
 
                             // Do the context switch
+                            cpu::disable_irqs();
                             sched::restore_context(&task.regs);
                         }
                     }

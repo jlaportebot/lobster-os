@@ -49,6 +49,41 @@ mod arm64 {
         }
     }
 
+    /// Mask IRQs and return the previous DAIF, for [`irq_restore`].
+    #[inline]
+    pub fn irq_save() -> u64 {
+        let daif = read_daif();
+        disable_irqs();
+        daif
+    }
+
+    /// Put DAIF back to a value returned by [`irq_save`].
+    #[inline]
+    pub fn irq_restore(daif: u64) {
+        // Host tests run in user space, where DAIF is not accessible.
+        #[cfg(not(all(test, feature = "std")))]
+        // SAFETY: writes back a mask state this core was already running with.
+        unsafe {
+            core::arch::asm!("msr DAIF, {}", in(reg) daif)
+        }
+        #[cfg(all(test, feature = "std"))]
+        let _ = daif;
+    }
+
+    /// The exception mask bits; reads as "all masked" in host tests.
+    #[inline]
+    pub fn read_daif() -> u64 {
+        #[cfg(not(all(test, feature = "std")))]
+        {
+            let daif: u64;
+            // SAFETY: reading DAIF has no side effects at EL1.
+            unsafe { core::arch::asm!("mrs {}, DAIF", out(reg) daif) }
+            daif
+        }
+        #[cfg(all(test, feature = "std"))]
+        super::DAIF_IRQ_MASK
+    }
+
     /// Enable FIQs
     #[inline]
     #[allow(dead_code)]
@@ -115,6 +150,14 @@ mod arm64 {
 #[cfg(target_arch = "aarch64")]
 pub use arm64::*;
 
+/// The IRQ mask bit (I) as `mrs x, DAIF` reports it.
+const DAIF_IRQ_MASK: u64 = 1 << 7;
+
+/// True when a DAIF value has IRQs masked.
+pub const fn daif_masks_irqs(daif: u64) -> bool {
+    daif & DAIF_IRQ_MASK != 0
+}
+
 #[cfg(not(target_arch = "aarch64"))]
 mod stub {
     /// Read the current Exception Level (0-3) - stub returns 1 (EL1)
@@ -142,6 +185,22 @@ mod stub {
     /// Disable IRQs - no-op on non-ARM64
     #[inline]
     pub fn disable_irqs() {}
+
+    /// Mask IRQs and save the state - no-op on non-ARM64
+    #[inline]
+    pub fn irq_save() -> u64 {
+        0
+    }
+
+    /// Restore the IRQ state - no-op on non-ARM64
+    #[inline]
+    pub fn irq_restore(_daif: u64) {}
+
+    /// Exception mask bits - reads as "all masked" on non-ARM64
+    #[inline]
+    pub fn read_daif() -> u64 {
+        super::DAIF_IRQ_MASK
+    }
 
     /// Enable FIQs - no-op on non-ARM64
     #[inline]
@@ -180,3 +239,16 @@ mod stub {
 
 #[cfg(not(target_arch = "aarch64"))]
 pub use stub::*;
+
+#[cfg(all(test, feature = "std"))]
+mod tests {
+    use super::daif_masks_irqs;
+
+    #[test]
+    fn only_the_i_bit_counts_as_irqs_masked() {
+        assert!(daif_masks_irqs(0x3C0));
+        assert!(daif_masks_irqs(0x80));
+        assert!(!daif_masks_irqs(0x340));
+        assert!(!daif_masks_irqs(0));
+    }
+}

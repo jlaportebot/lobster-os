@@ -9,9 +9,10 @@ pub mod editor;
 pub mod files;
 pub mod help;
 pub mod image_viewer;
-pub mod network_manager;
+pub mod load;
 pub mod notes;
 pub mod process_manager;
+pub mod save;
 pub mod settings;
 pub mod setup_wizard;
 pub mod sysmon;
@@ -32,11 +33,10 @@ pub fn init() {
     sysmon::init();
     image_viewer::init();
     process_manager::init();
-    network_manager::init();
     app_store::init();
     browser::init();
     notes::init();
     welcome::init();
     clock::init();
-    println!("[apps] Core desktop applications initialized (14 apps)");
+    println!("[apps] Core desktop applications initialized (13 apps)");
 }

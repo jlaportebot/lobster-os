@@ -313,17 +313,14 @@ impl<'a> BitReader<'a> {
     /// Returns the next entropy byte, undoing byte stuffing, or `None` when the
     /// data ends or a marker is reached (without consuming the marker).
     fn next_byte(&mut self) -> Option<u8> {
-        while let Some(&b) = self.data.get(self.pos) {
+        if let Some(&b) = self.data.get(self.pos) {
             self.pos += 1;
             if b != 0xFF {
                 return Some(b);
             }
-            match self.data.get(self.pos) {
-                Some(&0x00) => {
-                    self.pos += 1;
-                    return Some(0xFF);
-                }
-                _ => break,
+            if self.data.get(self.pos) == Some(&0x00) {
+                self.pos += 1;
+                return Some(0xFF);
             }
         }
         self.stopped = true;
@@ -346,25 +343,6 @@ impl<'a> BitReader<'a> {
                 None => return,
             }
         }
-    }
-
-    /// Looks at the next `n` bits without consuming them (pads with zeros at
-    /// the end of the stream).
-    fn peek(&mut self, n: u32) -> u32 {
-        if n == 0 {
-            return 0;
-        }
-        self.refill();
-        if self.cnt >= n {
-            (self.acc >> (self.cnt - n)) as u32 & ((1 << n) - 1)
-        } else {
-            ((self.acc << (n - self.cnt)) as u32) & ((1 << n) - 1)
-        }
-    }
-
-    /// Consumes `n` bits.
-    fn drop(&mut self, n: u32) {
-        self.cnt = self.cnt.saturating_sub(n);
     }
 
     /// Reads a single bit.
@@ -556,7 +534,6 @@ struct CompInfo {
     h: u8,
     v: u8,
     tq: usize,
-    pred: i32,
 }
 
 /// Parsed SOF parameters plus the tables referenced by the frame.
@@ -643,21 +620,6 @@ impl<'a> Decoder<'a> {
 
     fn u16(&self, i: usize) -> Option<u16> {
         Some(u16::from_be_bytes([self.byte(i)?, self.byte(i + 1)?]))
-    }
-
-    fn segment(&mut self) -> Result<(&'a [u8], u8), ImageError> {
-        let len = self.u16(self.pos).ok_or(ImageError::Truncated)?;
-        self.pos += 2;
-        if len < 2 {
-            return Err(ImageError::Corrupt("zero-length segment"));
-        }
-        let n = usize::from(len) - 2;
-        let payload = self
-            .data
-            .get(self.pos..self.pos + n)
-            .ok_or(ImageError::Truncated)?;
-        self.pos += n;
-        Ok((payload, MARKER_DQT)) // marker unused by callers
     }
 
     fn skip_segment(&mut self) -> Result<(), ImageError> {
@@ -796,14 +758,14 @@ impl<'a> Decoder<'a> {
 
     fn parse_sof(&mut self, _marker: u8) -> Result<Frame, ImageError> {
         let (payload, _) = self.read_payload()?;
-        let (width, height, nf) = read_frame_header(&payload)?;
+        let (width, height, nf) = read_frame_header(payload)?;
         if payload.len() != 6 + 3 * nf {
             return Err(ImageError::Corrupt("SOF length does not match Nf"));
         }
         if check_dimensions(width as u32, height as u32).is_err() {
             return Err(ImageError::TooLarge);
         }
-        let (comps, hmax, vmax) = read_component_specs(&payload, nf)?;
+        let (comps, hmax, vmax) = read_component_specs(payload, nf)?;
         Ok(Frame {
             comps,
             nf,
@@ -850,14 +812,14 @@ impl<'a> Decoder<'a> {
             ));
         }
         for (si, sc) in self.scan_comps.iter_mut().enumerate().take(ns) {
-            let cidx = read_scan_component(&payload, si, frame)?;
+            let cidx = read_scan_component(payload, si, frame)?;
             let base = 1 + 2 * si;
             let tdta = payload[base + 1];
             sc.cidx = cidx;
             sc.dc_tbl = (tdta >> 4) as usize;
             sc.ac_tbl = (tdta & 0x0F) as usize;
         }
-        validate_spectral_selection(&payload)?;
+        validate_spectral_selection(payload)?;
         self.ns = ns;
         Ok(())
     }
@@ -922,7 +884,7 @@ impl<'a> Decoder<'a> {
 
         for by in 0..block_rows {
             for bx in 0..block_cols {
-                if interval > 0 && mcu_seq != 0 && mcu_seq % interval as usize == 0 {
+                if interval > 0 && mcu_seq != 0 && mcu_seq.is_multiple_of(interval as usize) {
                     if !read_restart(br, interval)? {
                         return Err(ImageError::Truncated);
                     }
@@ -1002,7 +964,6 @@ fn read_component_specs(payload: &[u8], nf: usize) -> Result<([CompInfo; 3], u8,
         h: 0,
         v: 0,
         tq: 0,
-        pred: 0,
     }; 3];
     let mut hmax = 1u8;
     let mut vmax = 1u8;
@@ -1138,7 +1099,7 @@ fn handle_restart_interval(
     mcu_index: usize,
     preds: &mut [i32; 3],
 ) -> Result<(), ImageError> {
-    if interval > 0 && mcu_index > 0 && mcu_index % interval as usize == 0 {
+    if interval > 0 && mcu_index > 0 && mcu_index.is_multiple_of(interval as usize) {
         if !read_restart(br, interval)? {
             return Err(ImageError::Truncated);
         }
@@ -1148,6 +1109,7 @@ fn handle_restart_interval(
 }
 
 /// Decodes one MCU: all components' blocks for this MCU position.
+#[allow(clippy::too_many_arguments)]
 fn decode_mcu(
     dec: &Decoder<'_>,
     frame: &Frame,
@@ -1169,6 +1131,7 @@ fn decode_mcu(
 }
 
 /// Decodes all blocks for one scan component within one MCU position.
+#[allow(clippy::too_many_arguments)]
 fn decode_component_blocks(
     dec: &Decoder<'_>,
     frame: &Frame,
@@ -1200,6 +1163,7 @@ fn decode_component_blocks(
 
 /// Decodes one block; if `refill` hits a restart marker mid-stream, reads it,
 /// resets predictors, and retries.
+#[allow(clippy::too_many_arguments)]
 fn decode_block_with_restart(
     br: &mut BitReader<'_>,
     dc_tbl: &HuffTable,
@@ -1510,7 +1474,6 @@ mod tests {
         idct_block(&coef, &mut out);
         let first = out[0];
         assert!(out.iter().all(|&v| v == first));
-        assert!(first <= 255);
     }
 
     #[test]

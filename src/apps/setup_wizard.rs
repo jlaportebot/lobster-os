@@ -110,16 +110,9 @@ impl SetupWizard {
 
         // Write config file to /etc/lobsteros.conf
         let config = self.generate_config();
-        match crate::fs::vfs::create("/etc/lobsteros.conf") {
-            Ok(_) => {
-                if let Ok(fd) = crate::fs::vfs::open("/etc/lobsteros.conf", 1) {
-                    let _ = crate::fs::vfs::write(fd, config.as_bytes());
-                }
-                println!("[setup] Config written to /etc/lobsteros.conf");
-            }
-            Err(e) => {
-                println!("[setup] Warning: Could not write config: {:?}", e);
-            }
+        let path = "/etc/lobsteros.conf";
+        if crate::apps::save::write_or_notify("Setup", path, config.as_bytes()) {
+            println!("[setup] Config written to {}", path);
         }
     }
 }

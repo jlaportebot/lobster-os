@@ -165,6 +165,7 @@ impl Package {
 }
 
 impl PackageMetadata {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         name: String,
         version: String,
@@ -372,7 +373,7 @@ impl RepositoryIndex {
 mod tests {
     use super::*;
     use alloc::string::ToString;
-    use alloc::{format, vec};
+    use alloc::vec;
 
     #[test]
     fn test_package_arch_from_str() {

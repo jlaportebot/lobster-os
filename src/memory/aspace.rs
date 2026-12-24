@@ -304,7 +304,7 @@ mod tests {
         }
     }
 
-    const IDENTITY_BLOCK: u64 = 0x0000_0000 | BLOCK | (1 << 10) | (1 << 54);
+    const IDENTITY_BLOCK: u64 = BLOCK | (1 << 10) | (1 << 54);
     const GIC_SLOT: usize = 0x41;
 
     /// A boot root with an identity L2, a peripheral L2 and a GIC L1 slot.

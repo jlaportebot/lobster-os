@@ -20,6 +20,7 @@ const LBST_DISK_BASE: u64 = 0x7D20_0000;
 /// Register offsets
 const REG_MAGIC: u64 = 0x00; // read: 0x4C44524B ("LDRK")
 const REG_NBLK: u64 = 0x08; // read: total blocks
+#[cfg(not(feature = "qemu_raspi5b"))]
 const REG_BLKSZ: u64 = 0x0C; // read: 512
 const REG_STATUS: u64 = 0x10; // read: 0 idle, 1 busy, 2 done, 3 error
 const REG_CMD: u64 = 0x14; // write: 1 read, 2 write, 3 flush

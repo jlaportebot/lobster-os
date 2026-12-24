@@ -5,50 +5,11 @@
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![allow(
-    dead_code,
     static_mut_refs,
-    clippy::unusual_byte_groupings,
-    private_interfaces,
-    clippy::precedence,
-    unused_results,
-    clippy::multiple_crate_versions,
-    clippy::wildcard_imports,
-    renamed_and_removed_lints,
-    clippy::identity_op,
-    clippy::needless_range_loop,
-    clippy::manual_is_multiple_of,
-    clippy::unnecessary_cast,
     clippy::manual_div_ceil,
-    clippy::never_loop,
-    clippy::doc_lazy_continuation,
-    clippy::manual_range_contains,
-    clippy::collapsible_if,
-    clippy::collapsible_match,
-    clippy::manual_memcpy,
-    clippy::manual_rotate,
-    clippy::option_map_unit_fn,
-    clippy::unnecessary_map_or,
-    clippy::non_canonical_clone_impl,
-    clippy::if_same_then_else,
-    clippy::derivable_impls,
-    clippy::fn_to_numeric_cast,
-    clippy::too_many_arguments,
-    clippy::manual_flatten,
-    clippy::slow_vector_initialization,
-    clippy::explicit_auto_deref,
-    clippy::needless_borrow,
-    clippy::clone_on_copy,
-    clippy::manual_strip,
-    clippy::char_lit_as_u8,
-    clippy::single_match,
-    clippy::repr_packed_without_abi,
-    clippy::type_complexity,
-    clippy::op_ref,
-    clippy::let_and_return,
-    clippy::manual_contains,
     clippy::missing_safety_doc,
-    unused_must_use,
-    dropping_references
+    clippy::needless_range_loop,
+    clippy::unnecessary_cast
 )]
 
 extern crate alloc;
@@ -65,7 +26,6 @@ pub mod net;
 pub mod panic_handler;
 #[cfg(target_arch = "aarch64")]
 pub mod panic_recovery;
-pub mod qemu_test;
 pub mod security;
 pub mod sync;
 pub mod syslog;
@@ -76,9 +36,8 @@ pub(crate) mod test_support;
 // AArch64-specific modules
 #[cfg(target_arch = "aarch64")]
 pub mod apps;
-#[cfg(target_arch = "aarch64")]
-pub mod cgroups;
 pub mod clipboard;
+pub mod cmdline;
 #[cfg(target_arch = "aarch64")]
 pub mod display;
 #[cfg(target_arch = "aarch64")]
@@ -87,8 +46,6 @@ pub mod drivers;
 pub mod dtb;
 #[cfg(target_arch = "aarch64")]
 pub mod fs;
-#[cfg(target_arch = "aarch64")]
-pub mod namespaces;
 #[cfg(target_arch = "aarch64")]
 pub mod pkg;
 #[cfg(target_arch = "aarch64")]
@@ -114,17 +71,12 @@ pub mod sched {
     pub const MAX_TASKS: usize = 32;
     pub const TICK_MS: u64 = 10;
 
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
     pub enum Priority {
         Low = 0,
+        #[default]
         Normal = 1,
         High = 2,
-    }
-
-    impl Default for Priority {
-        fn default() -> Self {
-            Priority::Normal
-        }
     }
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -254,6 +206,12 @@ pub mod display {
             pub fb_addr: u64,
             pub fb_size: usize,
         }
+        impl Default for FramebufferInfo {
+            fn default() -> Self {
+                Self::new()
+            }
+        }
+
         impl FramebufferInfo {
             pub const fn new() -> Self {
                 Self {
@@ -308,8 +266,6 @@ pub mod usb {
         }
     }
     pub mod xhci {}
-    pub mod hub {}
-    pub mod mass {}
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -765,7 +721,9 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
                 crate::println!("[emmc] eMMC init failed: {:?}", e);
             } else {
                 crate::println!("[emmc] eMMC2 controller ready");
-                crate::fs::block_dev::register_partitions(0);
+                if let Err(e) = crate::fs::block_dev::register_partitions(0) {
+                    crate::println!("[emmc] partition scan failed: {:?}", e);
+                }
             }
         }
 
@@ -999,7 +957,10 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::sched::run_bg_slices();
         // S6: periodically reap zombie tasks (frees stacks + windows).
         static REAP_TICK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-        if REAP_TICK.fetch_add(1, core::sync::atomic::Ordering::Relaxed) % 64 == 0 {
+        if REAP_TICK
+            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
+            .is_multiple_of(64)
+        {
             crate::sched::reap_zombies();
         }
         // S3: slice returns leave IRQs hard-masked (the cooperative-exit

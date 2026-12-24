@@ -17,14 +17,8 @@ pub enum EmmcError {
     WriteProtected,
 }
 
-/// Interrupt: the command completed.
-pub(crate) const INT_CMD_DONE: u32 = 1 << 0;
 /// Interrupt: the data transfer completed.
 pub(crate) const INT_DATA_DONE: u32 = 1 << 1;
-/// Interrupt: the buffer takes one block.
-pub(crate) const INT_WRITE_READY: u32 = 1 << 4;
-/// Interrupt: the buffer holds one block.
-pub(crate) const INT_READ_READY: u32 = 1 << 5;
 /// The error summary bit and every error bit, auto CMD12 included.
 const INT_ERRORS: u32 = 0xFFFF_8000;
 const INT_COMMAND_TIMEOUT: u32 = 1 << 16;
@@ -147,6 +141,9 @@ mod tests {
         next: usize,
         moved: Vec<usize>,
     }
+
+    const INT_CMD_DONE: u32 = 1 << 0;
+    const INT_WRITE_READY: u32 = 1 << 4;
 
     impl DataPort for Script {
         fn interrupts(&mut self) -> u32 {

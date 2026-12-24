@@ -142,9 +142,11 @@ pub fn init() {
     crate::println!("[apps] System Monitor initialized");
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Global System Monitor instance
 static mut SYSTEM_MONITOR: Option<SystemMonitor> = None;
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Get the global System Monitor instance
 fn get_system_monitor() -> &'static mut SystemMonitor {
     unsafe {

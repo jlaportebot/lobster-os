@@ -188,13 +188,6 @@ impl CapSet {
 
 const MAX_CRED_SLOTS: usize = 32; // Must match MAX_TASKS
 
-/// Saved set-UID and set-GID (for setuid support)
-#[derive(Clone, Copy)]
-struct SavedSetId {
-    uid: u32,
-    gid: u32,
-}
-
 /// Extended credentials (stored alongside Task, indexed by task slot)
 #[derive(Clone, Copy)]
 struct ExtCred {

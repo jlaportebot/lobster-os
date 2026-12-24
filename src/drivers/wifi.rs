@@ -185,7 +185,7 @@ pub mod sha1 {
     const K: [u32; 4] = [0x5A827999, 0x6ED9EBA1, 0x8F1BBCDC, 0xCA62C1D6];
 
     fn rotl32(x: u32, n: u32) -> u32 {
-        (x << n) | (x >> (32 - n))
+        x.rotate_left(n)
     }
 
     fn f1(b: u32, c: u32, d: u32) -> u32 {
@@ -367,7 +367,6 @@ const FN_DATA: u32 = 2; // SDIO Fn2 — data path
 // ─── SDIO Fn1 Register Map ─────────────────────────────────────────
 
 // Backplane access (SDIO Fn1)
-const SB_32BIT_WIN: u32 = 0x8000; // 32KB window base
 const SB_ADDR_LOW: u32 = 0x1000A; // Backplane address [15:0]
 const SB_ADDR_MID: u32 = 0x1000B; // Backplane address [23:16]
 const SB_ADDR_HIGH: u32 = 0x1000C; // Backplane address [31:24]
@@ -377,25 +376,8 @@ const SB_WIN_DATA: u32 = 0x10000; // Window data (32KB from 0x10000)
 const CC_CHIPID: u32 = 0x18000000;
 const CC_CAPABILITIES: u32 = 0x18000004;
 
-// ARM core registers
-const ARM_CR4_RESET: u32 = 0x18001804; // AI_IOCTRL
-const ARM_CR4_HALT: u32 = 0x18001808; // AI_IOSTATUS
-const ARM_CR4_RESET_CTRL: u32 = 0x1800180C;
-
-// SOCSRAM registers
-const SOCSRAM_BANKIDX: u32 = 0x18108000;
-const SOCSRAM_BANKPDA: u32 = 0x18108004;
-const SOCSRAM_BANKINFO: u32 = 0x18108044;
-
-// SDIO core registers (via backplane)
-const SDIO_INTSTATUS: u32 = 0x18002020;
-const SDIO_INTMASK: u32 = 0x18002024;
-const SDIO_PCMBASE: u32 = 0x18004000;
-const SDIO_TOBUS: u32 = 0x1800400C;
-
 // ─── Backplane Window Size ─────────────────────────────────────────
 
-const BACKPLANE_WIN_SIZE: u32 = 0x8000; // 32KB
 const BACKPLANE_WIN_MASK: u32 = 0xFFFF8000;
 
 // ─── SSB Core IDs ──────────────────────────────────────────────────
@@ -437,7 +419,6 @@ const IOCTL_SET_INFRA: u32 = 0x14; // Set infra mode
 const IOCTL_SET_AUTH: u32 = 0x15; // Set auth type
 const IOCTL_SET_WSEC: u32 = 0x1C; // Set WSEC
 const IOCTL_SET_WSEC_PMK: u32 = 0x1D; // Set WSEC PMK
-const IOCTL_GET_BSS_INFO: u32 = 0x24; // Get BSS info
 const IOCTL_UP: u32 = 0x2E; // Bring up
 const IOCTL_DOWN: u32 = 0x2F; // Bring down
 const IOCTL_GET_MAC: u32 = 0x3E; // Get MAC address
@@ -447,7 +428,6 @@ const IOCTL_ESCAN: u32 = 0x64; // Extended scan
 // IOCTL flag bits
 const IOCTL_ACTION_SET: u32 = 2;
 const IOCTL_ACTION_GET: u32 = 3;
-const IOCTL_ACTION_ODE: u32 = 1 << 14; // ODE flag
 
 // ─── DPC (Deferred Procedure Call) / Event Definitions ─────────────
 
@@ -474,12 +454,9 @@ const EAPOL_KEY_DESC_RSN: u8 = 2;
 
 /// EAPOL-Key key information flags (16-bit)
 const EAPOL_KEY_TYPE_MASK: u16 = 0x0008; // 1=Pairwise, 0=Group
-const EAPOL_KEY_INSTALL: u16 = 0x0040; // Install flag
 const EAPOL_KEY_ACK: u16 = 0x0080; // ACK flag
 const EAPOL_KEY_MIC: u16 = 0x0100; // MIC flag
 const EAPOL_KEY_SECURE: u16 = 0x0200; // Secure flag
-const EAPOL_KEY_ERROR: u16 = 0x0400; // Error flag
-const EAPOL_KEY_REQUEST: u16 = 0x0800; // Request flag
 const EAPOL_KEY_ENCR: u16 = 0x1000; // Encrypted key data flag
 
 /// Key Replay Counter size
@@ -493,17 +470,12 @@ const EAPOL_KEY_RSC_LEN: usize = 8;
 /// Key ID size
 const EAPOL_KEY_ID_LEN: usize = 8;
 
-/// Maximum EAPOL key data length
-const EAPOL_KEY_DATA_MAX: usize = 512;
-
 /// 4-way handshake state machine
 #[derive(Clone, Copy, PartialEq)]
 enum HandshakeState {
     Idle,
     WaitingM1,
-    WaitingM2,
     WaitingM3,
-    WaitingM4,
     Completed,
     Failed,
 }
@@ -527,25 +499,7 @@ struct EapolKeyFrame {
                           // key_data follows (variable length)
 }
 
-impl EapolKeyFrame {
-    const fn empty() -> Self {
-        Self {
-            version: 0,
-            ptype: 0,
-            length: 0,
-            descriptor_type: 0,
-            key_info: 0,
-            key_length: 0,
-            replay_counter: [0; EAPOL_KEY_REPLAY_CTR_LEN],
-            key_nonce: [0; 32],
-            key_iv: [0; EAPOL_KEY_IV_LEN],
-            key_rsc: [0; EAPOL_KEY_RSC_LEN],
-            key_id: [0; EAPOL_KEY_ID_LEN],
-            key_mic: [0; EAPOL_KEY_MIC_LEN],
-            key_data_length: 0,
-        }
-    }
-}
+impl EapolKeyFrame {}
 
 // ─── SDIO Fn2 Data Frame Header ────────────────────────────────────
 
@@ -555,7 +509,6 @@ const SDPCM_HEADER_LEN: usize = 4;
 // Header flags
 const SDPCM_DATA_FLAG: u8 = 0x08; // Data frame
 const SDPCM_EVENT_FLAG: u8 = 0x10; // Event frame
-const SDPCM_CTRL_FLAG: u8 = 0x20; // Control frame
 const SDPCM_TX_SEQ_SHIFT: u8 = 4;
 
 // ─── Scan / BSS Info ───────────────────────────────────────────────
@@ -607,47 +560,17 @@ pub enum WifiState {
 /// Maximum IOCTL data size
 const IOCTL_MAX_DATA: usize = 1024;
 
-/// IOCTL request structure
-struct IoctlRequest {
-    cmd: u32,
-    action: u32,
-    data: [u8; IOCTL_MAX_DATA],
-    data_len: usize,
-    done: bool,
-    status: u32,
-}
-
-impl IoctlRequest {
-    const fn new() -> Self {
-        Self {
-            cmd: 0,
-            action: 0,
-            data: [0; IOCTL_MAX_DATA],
-            data_len: 0,
-            done: false,
-            status: 0,
-        }
-    }
-}
-
 // ─── Firmware Embedding ────────────────────────────────────────────
 // The actual firmware blobs would normally be embedded here.
 // Embedded firmware and NVRAM config
 const FIRMWARE_BYTES: &[u8] = include_bytes!("../../firmware/brcmfmac43455-sdio.bin");
 const NVRAM_CONFIG_BYTES: &[u8] = include_bytes!("../../firmware/brcmfmac43455-sdio.txt");
 
-// Placeholder firmware sizes (actual CYW43455 firmware is ~280KB,
-// CLM blob is ~4KB)
-const FIRMWARE_MAX_SIZE: usize = 300_000;
-const CLM_BLOB_MAX_SIZE: usize = 8_192;
-
 // ─── Core Descriptor ───────────────────────────────────────────────
 
 /// SSB core descriptor
 #[derive(Clone, Copy)]
 struct CoreDesc {
-    id: u16,
-    rev: u16,
     base_addr: u32,
     wrap_addr: u32,
 }
@@ -655,8 +578,6 @@ struct CoreDesc {
 impl CoreDesc {
     const fn empty() -> Self {
         Self {
-            id: 0,
-            rev: 0,
             base_addr: 0,
             wrap_addr: 0,
         }
@@ -689,8 +610,6 @@ struct WifiController {
     cc_core: CoreDesc,
     /// Backplane window current address
     bp_window_addr: u32,
-    /// IOCTL state
-    ioctl_pending: IoctlRequest,
     /// Tx sequence number
     tx_seq: u8,
     /// Rx buffer
@@ -757,7 +676,6 @@ static mut WIFI: WifiController = WifiController {
     sdio_core: CoreDesc::empty(),
     cc_core: CoreDesc::empty(),
     bp_window_addr: 0,
-    ioctl_pending: IoctlRequest::new(),
     tx_seq: 0,
     rx_buf: [0; RX_BUF_SIZE],
     scan_results: [BssInfo {
@@ -867,7 +785,7 @@ fn verify_eapol_key_mic(ptk_kck: &[u8; 16], frame: &EapolKeyFrame, key_data: &[u
     let computed_mic = sha1::hmac_sha1(ptk_kck, &frame_for_mic);
 
     // Compare first 16 bytes (128 bits)
-    &computed_mic[..16] == &frame.key_mic[..]
+    computed_mic[..16] == frame.key_mic[..]
 }
 
 /// PRF-512 using HMAC-SHA1 for WPA2 key derivation
@@ -1205,9 +1123,9 @@ fn process_eapol_frame_internal(data: &[u8]) {
 
         unsafe {
             match WIFI.handshake_state {
-                HandshakeState::WaitingM1 => {
+                HandshakeState::WaitingM1
                     // M1: AP → STA, has ANonce, no MIC
-                    if !has_mic && is_pairwise {
+                    if !has_mic && is_pairwise => {
                         WIFI.anonce.copy_from_slice(&frame.key_nonce);
                         // Capture AP MAC from frame (sender address would be in Ethernet header)
                         // For now, use the BSSID we connected to
@@ -1235,10 +1153,9 @@ fn process_eapol_frame_internal(data: &[u8]) {
                             println!("[wifi] EAPOL M1 received, M2 sent, waiting for M3");
                         }
                     }
-                }
-                HandshakeState::WaitingM3 => {
+                HandshakeState::WaitingM3
                     // M3: AP → STA, has GTK, MIC, encrypted
-                    if has_mic && !is_pairwise {
+                    if has_mic && !is_pairwise => {
                         // Verify MIC with PTK KCK
                         if verify_eapol_key_mic(
                             &WIFI.ptk[..16].try_into().unwrap(),
@@ -1268,7 +1185,6 @@ fn process_eapol_frame_internal(data: &[u8]) {
                             println!("[wifi] EAPOL M3 MIC verification FAILED");
                         }
                     }
-                }
                 _ => {}
             }
         }
@@ -1393,8 +1309,6 @@ unsafe fn enumerate_cores() -> Result<(), WifiError> {
 
         if found_id == id || found_id != 0 {
             let core = CoreDesc {
-                id: found_id,
-                rev: found_rev,
                 base_addr: base,
                 wrap_addr: wrap,
             };
@@ -1429,16 +1343,6 @@ unsafe fn enumerate_cores() -> Result<(), WifiError> {
 }
 
 // ─── Core Reset / Control ──────────────────────────────────────────
-
-/// Reset a specific SSB core
-unsafe fn core_reset(core: &CoreDesc) {
-    // Write to AI_IOCTRL at wrap_addr + 0x408
-    bp_write32(core.wrap_addr + AI_IOCTRL, 0x03); // Reset + clock enable
-    delay_ms(1);
-    // Clear reset
-    bp_write32(core.wrap_addr + AI_IOCTRL, 0x01); // Clock enable only
-    delay_ms(1);
-}
 
 /// Halt (reset) the ARM CR4 core
 unsafe fn arm_cr4_halt() {
@@ -1516,8 +1420,8 @@ unsafe fn socsram_init() {
     let num_banks = 128u32;
     for bank in 0..num_banks {
         let bankidx = (1 << 8) | (1 << 9) | bank; // Enable + write enable + bank index
-        bp_write32(base + 0x00, bankidx); // BANKIDX
-                                          // Bank PDA (power-down array) — set to 0 to enable
+        bp_write32(base, bankidx); // BANKIDX
+                                   // Bank PDA (power-down array) — set to 0 to enable
         bp_write32(base + 0x04, 0); // BANKPDA
     }
 
@@ -1662,7 +1566,7 @@ unsafe fn download_firmware_to_chip(firmware: &[u8], clm_blob: &[u8]) -> Result<
         offset += chunk.len();
 
         // Progress indicator every 64KB
-        if offset % (16 * BLOCK_SIZE) == 0 || offset == firmware.len() {
+        if offset.is_multiple_of(16 * BLOCK_SIZE) || offset == firmware.len() {
             println!(
                 "[wifi] Firmware download: {}/{} bytes ({}%)",
                 offset,
@@ -1895,31 +1799,6 @@ unsafe fn set_channel(channel: u32) -> Result<(), WifiError> {
 }
 
 // ─── Scan Implementation ───────────────────────────────────────────
-
-/// Extended scan result format from firmware
-#[repr(C)]
-struct EscanResult {
-    buflen: u32,
-    version: u32,
-    sync_id: u16,
-    bss_count: u16,
-    // Followed by BSS info structures
-}
-
-/// BSS info structure from firmware scan result
-#[repr(C)]
-struct BssInfoRaw {
-    version: u32,
-    length: u32,
-    bssid: [u8; 6],
-    beacon_period: u16,
-    capability: u16,
-    ssid_len: u32,
-    ssid: [u8; 32],
-    channel: u32,
-    rssi: i32,
-    // More fields follow...
-}
 
 /// Initiate a WiFi scan
 unsafe fn escan_start() -> Result<(), WifiError> {
@@ -2325,9 +2204,9 @@ unsafe fn parse_security_from_ies(data: &[u8], ie_offset: usize, data_len: usize
                     }
                 }
             }
-            0xDD => {
+            0xDD
                 // Vendor Specific IE - could be WPA (Microsoft) or WPA3
-                if len >= 4 && ie_data[0] == 0x00 && ie_data[1] == 0x50 && ie_data[2] == 0xF2 {
+                if len >= 4 && ie_data[0] == 0x00 && ie_data[1] == 0x50 && ie_data[2] == 0xF2 => {
                     // Microsoft OUI: 00:50:F2
                     let oui_type = ie_data[3];
                     if oui_type == 1 {
@@ -2336,7 +2215,6 @@ unsafe fn parse_security_from_ies(data: &[u8], ie_offset: usize, data_len: usize
                         has_wpa3 = true; // WPA3 (SAE)
                     }
                 }
-            }
             _ => {}
         }
 
@@ -2477,13 +2355,11 @@ unsafe fn check_roam_candidate() {
 
         // Found same SSID - check if significantly better
         let rssi_diff = result.rssi - WIFI.current_ap_rssi;
-        if rssi_diff > WIFI.roam_threshold_db {
-            if result.rssi > best_rssi {
-                best_rssi = result.rssi;
-                best_bssid = result.bssid;
-                best_channel = result.channel;
-                found_better = true;
-            }
+        if rssi_diff > WIFI.roam_threshold_db && result.rssi > best_rssi {
+            best_rssi = result.rssi;
+            best_bssid = result.bssid;
+            best_channel = result.channel;
+            found_better = true;
         }
     }
 
@@ -2598,7 +2474,7 @@ unsafe fn wifi_receive(buf: &mut [u8]) -> usize {
             let _offset = rx_tmp[2] as usize;
             let flags = rx_tmp[3];
 
-            if frame_len < SDPCM_HEADER_LEN || frame_len > RX_BUF_SIZE {
+            if !(SDPCM_HEADER_LEN..=RX_BUF_SIZE).contains(&frame_len) {
                 return 0;
             }
 
@@ -2823,28 +2699,6 @@ pub fn connected_ssid() -> (&'static [u8], usize) {
     }
 }
 
-// ─── Network Profiles ────────────────────────────────────────────────
-
-/// WiFi network profile for persistent storage
-#[derive(Clone, Copy)]
-struct WifiProfile {
-    ssid: [u8; MAX_SSID_LEN],
-    ssid_len: u8,
-    password: [u8; 64],
-    password_len: u8,
-}
-
-impl WifiProfile {
-    const fn empty() -> Self {
-        Self {
-            ssid: [0; MAX_SSID_LEN],
-            ssid_len: 0,
-            password: [0; 64],
-            password_len: 0,
-        }
-    }
-}
-
 /// Save a network profile to persistent storage (/etc/wifi/known_networks)
 /// Supports multiple networks by reading existing, updating/adding, then rewriting
 unsafe fn wifi_save_network(ssid: &[u8], password: &[u8]) -> Result<(), WifiError> {
@@ -2881,8 +2735,12 @@ unsafe fn wifi_save_network(ssid: &[u8], password: &[u8]) -> Result<(), WifiErro
 
     // Read existing profiles
     let mut existing_profiles = alloc::vec::Vec::new();
-    if let Ok(data) = read_file("/etc/wifi/known_networks") {
-        let content = core::str::from_utf8(&data).unwrap_or("");
+    // The file is rewritten below, so it must be read whole or left alone.
+    let data: alloc::vec::Vec<u8> = read_file("/etc/wifi/known_networks")
+        .or_else(crate::fs::vfs::missing_as_empty)
+        .map_err(|_| WifiError::NoData)?;
+    {
+        let content = core::str::from_utf8(&data).map_err(|_| WifiError::NoData)?;
         let mut current_ssid = alloc::vec::Vec::new();
         let mut current_password = alloc::vec::Vec::new();
         let mut in_network_section = false;

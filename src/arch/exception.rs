@@ -384,11 +384,9 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
     // schedule() does eret (noreturn) which corrupts the main loop context.
     // User processes are run directly from the shell's 'run' command instead.
     #[cfg(not(feature = "qemu_raspi5b"))]
-    if _is_timer_irq {
-        if sched::schedule_pending() {
-            sched::clear_schedule_flag();
-            sched::schedule();
-        }
+    if _is_timer_irq && sched::schedule_pending() {
+        sched::clear_schedule_flag();
+        sched::schedule();
     }
 
     gic::Gic::end_of_interrupt(irq_id);

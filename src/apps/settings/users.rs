@@ -176,7 +176,7 @@ mod tests {
     fn trims_surrounding_whitespace_before_validating() {
         assert_eq!(clean_name("  carol \n"), "carol");
         assert_eq!(
-            validate_new_name(&clean_name(" alice "), &existing()),
+            validate_new_name(clean_name(" alice "), &existing()),
             Err(NameError::Duplicate)
         );
     }

@@ -19,7 +19,10 @@ pub mod view;
 
 pub use state::Browser;
 
-use crate::wm::controls::{scroll, ControlState};
+#[cfg(any(feature = "qemu_raspi5b", test))]
+use crate::wm::controls::scroll;
+use crate::wm::controls::ControlState;
+#[cfg(feature = "qemu_raspi5b")]
 use crate::wm::hit_region::Hit;
 use crate::wm::window;
 
@@ -32,6 +35,7 @@ const WINDOW_W: u32 = 1024;
 const WINDOW_H: u32 = 700;
 /// Screen margin kept around a clamped window.
 const SCREEN_MARGIN: u32 = 24;
+#[cfg(feature = "qemu_raspi5b")]
 /// Longest page title shown in the caption, in characters.
 const CAPTION_CHARS: usize = 48;
 /// Scroll step of the shell diagnostics, in px.
@@ -135,10 +139,12 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
     instance().is_some_and(|b| input::handle_key(b, scancode, ch))
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 fn on_hit(hit: &Hit) -> bool {
     instance().is_some_and(|b| input::on_hit(b, hit))
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Window caption: the page title after the app name.
 fn caption(b: &Browser) -> alloc::string::String {
     let title = b.page_title();
@@ -172,6 +178,7 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
     b.tick_queue();
 }
 
+#[cfg(any(feature = "qemu_raspi5b", test))]
 /// Wheel: scroll the page by one notch per wheel tick. `dy > 0` (wheel up)
 /// scrolls toward the top of the page.
 fn on_wheel(_dx: i16, dy: i16) -> bool {

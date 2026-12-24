@@ -72,6 +72,7 @@ pub fn lookup(scancode: u8, super_held: bool, alt_held: bool) -> Option<Shortcut
     }
 }
 
+#[cfg(test)]
 /// Whether `(scancode, super_held, alt_held)` is a shortcut the window
 /// manager actually handles. Used by the Help app to validate its shortcut
 /// table against this mapping so the documented keys can never drift from

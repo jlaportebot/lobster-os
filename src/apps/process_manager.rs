@@ -192,9 +192,11 @@ pub fn init() {
     crate::println!("[apps] Process Manager initialized");
 }
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Global Process Manager instance
 static mut PROCESS_MANAGER: Option<ProcessManager> = None;
 
+#[cfg(feature = "qemu_raspi5b")]
 /// Get the global Process Manager instance
 fn get_process_manager() -> &'static mut ProcessManager {
     unsafe {

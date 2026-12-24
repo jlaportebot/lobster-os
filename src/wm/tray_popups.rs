@@ -5,6 +5,7 @@
 //! - Network popup: interface state + IP.
 //! - Volume/battery popup: level bars.
 //! - Quick Settings popup: brightness/volume sliders, network toggle, theme toggle.
+//!
 //! All popups render above the panel, below toasts, and close on outside click.
 
 use core::sync::atomic::{AtomicU32, Ordering};

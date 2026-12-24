@@ -1,6 +1,6 @@
 # LobsterOS + Pi 5 Emulator — Master Roadmap
 
-**This is the single source of truth.** It supersedes `docs/DESKTOP_PLAN.md` and absorbs the
+**This is the single source of truth.** It replaces the earlier plan documents (in git history) and absorbs the
 open items of `docs/AUDIT_2026-10-25.md` (the audit stays as the evidence file; its `Qn`
 numbers are cross-referenced here).
 
@@ -233,6 +233,12 @@ and tested by CI; nothing is hand-assembled.
       scrollbars, menus — one shared implementation used by every built-in app.
 - [ ] **O3.12 Accessibility basics**: keyboard navigation everywhere, high-contrast theme,
       large-text mode.
+- [ ] **O3.13 Desktop widget layer**: clock/weather widgets on the wallpaper.
+- [ ] **O3.14 Workspace grouping** in the window list previews (O3.5).
+- [ ] **O3.15 Unsaved-changes guard**: dirty marker in the title bar and a confirmation before
+      closing a window with unsaved text.
+- [ ] **O3.16 Per-app volume and mute** in the volume tray.
+- [ ] **O3.17 Corner radius control** in the theme settings.
 
 ### O4. Applications
 - [x] **O4.1 Settings**: fully clickable; pages Appearance (theme, accent, wallpaper),

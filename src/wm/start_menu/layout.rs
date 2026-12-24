@@ -65,6 +65,7 @@ impl Rect {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
     }
 
+    #[cfg(test)]
     /// Whether the two rectangles share at least one pixel.
     pub fn intersects(&self, other: &Rect) -> bool {
         self.x < other.x + other.w

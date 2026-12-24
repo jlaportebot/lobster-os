@@ -517,7 +517,7 @@ impl BlockDevice for PartitionBlockDevice {
     }
 
     fn media_present(&self) -> bool {
-        get_device(self.parent_index).map_or(false, |d| d.media_present())
+        get_device(self.parent_index).is_some_and(|d| d.media_present())
     }
 
     fn device_type(&self) -> &str {

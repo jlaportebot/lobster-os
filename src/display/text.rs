@@ -46,6 +46,7 @@ const ELLIPSIS: char = '\u{2026}';
 const HEADER_LEN: usize = 12;
 /// Length of one glyph record.
 const RECORD_LEN: usize = 12;
+#[cfg(test)]
 /// Magic bytes at the start of every atlas.
 const ATLAS_MAGIC: &[u8; 4] = b"LFA1";
 /// Colour of the box drawn for code points no atlas covers.

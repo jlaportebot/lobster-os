@@ -343,12 +343,12 @@ mod unit_tests {
     fn short_name_case_bits_read() {
         // NT case bits (DIR_NTRes byte 12) lower the base (0x08) and/or
         // extension (0x10) when there is no preceding LFN entry.
-        assert_eq!(short_display_case(&*b"ONE     BIN", 0x08 | 0x10), "one.bin");
-        assert_eq!(short_display_case(&*b"ONE     BIN", 0x08), "one.BIN");
-        assert_eq!(short_display_case(&*b"ONE     BIN", 0x10), "ONE.bin");
-        assert_eq!(short_display_case(&*b"ONE     BIN", 0), "ONE.BIN");
-        assert_eq!(short_display_case(&*b"MANY       ", 0x08), "many");
-        assert_eq!(short_display_case(&*b"README  TXT", 0), "README.TXT");
+        assert_eq!(short_display_case(b"ONE     BIN", 0x08 | 0x10), "one.bin");
+        assert_eq!(short_display_case(b"ONE     BIN", 0x08), "one.BIN");
+        assert_eq!(short_display_case(b"ONE     BIN", 0x10), "ONE.bin");
+        assert_eq!(short_display_case(b"ONE     BIN", 0), "ONE.BIN");
+        assert_eq!(short_display_case(b"MANY       ", 0x08), "many");
+        assert_eq!(short_display_case(b"README  TXT", 0), "README.TXT");
     }
 
     #[test]

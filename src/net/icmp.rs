@@ -144,7 +144,7 @@ pub fn send_echo_request(dst: [u8; 4], seq: u16) {
     );
 
     crate::println!("icmp: sending echo request to {:?}", dst);
-    genet::transmit(&eth_buf[..eth_len]);
+    let _ = genet::transmit(&eth_buf[..eth_len]);
 }
 
 /// Send an ICMP echo reply
@@ -205,7 +205,7 @@ fn send_echo_reply(dst: [u8; 4], identifier: u16, sequence: u16, payload: &[u8])
     );
 
     crate::println!("icmp: sending echo reply to {:?}", dst);
-    genet::transmit(&eth_buf[..eth_len]);
+    let _ = genet::transmit(&eth_buf[..eth_len]);
 }
 
 #[cfg(all(test, feature = "std"))]

@@ -24,9 +24,7 @@ const LAPIC_SVR: u64 = 0x0F0;
 /// LAPIC TPR (Task Priority Register)
 const LAPIC_TPR: u64 = 0x080;
 /// LAPIC LDR (Logical Destination Register)
-const LAPIC_LDR: u64 = 0x0D0;
 /// LAPIC DFR (Destination Format Register)
-const LAPIC_DFR: u64 = 0x0E0;
 /// LAPIC ICR (Interrupt Command Register) - low
 pub const LAPIC_ICR_LOW: u64 = 0x300;
 /// LAPIC ICR (Interrupt Command Register) - high
@@ -142,12 +140,12 @@ pub unsafe fn init_lapic() {
     lapic_write(LAPIC_LVT_ERROR, ERROR_VECTOR as u32);
 
     // Configure LVT LINT0/1 (NMI/INTR from legacy PIC) - mask them
-    lapic_write(LAPIC_LVT_LINT0, (1 << 16)); // Mask
-    lapic_write(LAPIC_LVT_LINT1, (1 << 16)); // Mask
+    lapic_write(LAPIC_LVT_LINT0, 1 << 16); // Mask
+    lapic_write(LAPIC_LVT_LINT1, 1 << 16); // Mask
 
     // Configure LVT Thermal and Perfmon - mask them
-    lapic_write(LAPIC_LVT_THERMAL, (1 << 16));
-    lapic_write(LAPIC_LVT_PERFMON, (1 << 16));
+    lapic_write(LAPIC_LVT_THERMAL, 1 << 16);
+    lapic_write(LAPIC_LVT_PERFMON, 1 << 16);
 
     // Initialize IPI vectors in LVT (we'll use ICR for IPIs, not LVT)
 
@@ -191,10 +189,10 @@ pub unsafe fn ioapic_set_irq(
 
     let mut low = vector as u32;
     low |= ((delivery_mode & 0x7) as u32) << 8; // Delivery mode
-    low |= (1 << 11); // Destination mode: physical
+    low |= 1 << 11; // Destination mode: physical
     low |= (polarity as u32) << 13; // Polarity (0=high, 1=low)
     low |= (trigger_mode as u32) << 15; // Trigger mode (0=edge, 1=level)
-    low |= (1 << 16); // Masked (we'll unmask when enabling)
+    low |= 1 << 16; // Masked (we'll unmask when enabling)
 
     let high = (destination_cpu as u32) << 24; // Destination field
 
@@ -214,7 +212,7 @@ pub unsafe fn ioapic_enable_irq(irq: u8) {
 pub unsafe fn ioapic_disable_irq(irq: u8) {
     let redir_low = IOAPIC_REDTBL + (irq as u32) * 2;
     let mut low = ioapic_read(redir_low);
-    low |= (1 << 16); // Set mask bit
+    low |= 1 << 16; // Set mask bit
     ioapic_write(redir_low, low);
 }
 
@@ -228,8 +226,8 @@ pub fn send_ipi(target_cpus: u32, vector: u8, delivery_mode: u8) {
 
         let mut icr_low = vector as u32;
         icr_low |= ((delivery_mode & 0x7) as u32) << 8;
-        icr_low |= (1 << 14); // Level = assert
-        icr_low |= (1 << 11); // Destination mode: physical
+        icr_low |= 1 << 14; // Level = assert
+        icr_low |= 1 << 11; // Destination mode: physical
 
         // Destination shorthand
         let dest_shorthand = if target_cpus == 0xFFFFFFFF {
@@ -276,9 +274,9 @@ pub unsafe fn init_timer(vector: u8, hz: u32) {
     let mut lvt = lapic_read(LAPIC_LVT_TIMER);
     lvt &= !(0xFF); // Clear vector
     lvt |= vector as u32;
-    lvt |= (1 << 17); // Periodic mode
-                      // Mask initially
-    lvt |= (1 << 16);
+    lvt |= 1 << 17; // Periodic mode
+                    // Mask initially
+    lvt |= 1 << 16;
     lapic_write(LAPIC_LVT_TIMER, lvt);
 
     // Set divide configuration (divide by 16)

@@ -425,63 +425,63 @@ pub fn topics() -> &'static [Topic] {
 fn getting_started_topic() -> Topic {
     Topic {
         title: "Getting started",
-        blocks: leak_slice([&GETTING_STARTED_BLOCKS]),
+        blocks: leak_slice([GETTING_STARTED_BLOCKS]),
     }
 }
 
 fn windows_desktop_topic() -> Topic {
     Topic {
         title: "Windows and desktop",
-        blocks: leak_slice([&WINDOWS_BLOCKS]),
+        blocks: leak_slice([WINDOWS_BLOCKS]),
     }
 }
 
 fn keyboard_shortcuts_topic() -> Topic {
     Topic {
         title: "Keyboard shortcuts",
-        blocks: leak_slice([&KEYBOARD_INTRO_BLOCKS, KEY_ROWS]),
+        blocks: leak_slice([KEYBOARD_INTRO_BLOCKS, KEY_ROWS]),
     }
 }
 
 fn applications_topic() -> Topic {
     Topic {
         title: "Applications",
-        blocks: leak_slice([&APP_INTRO_BLOCKS, app_blocks()]),
+        blocks: leak_slice([APP_INTRO_BLOCKS, app_blocks()]),
     }
 }
 
 fn files_topic() -> Topic {
     Topic {
         title: "Files",
-        blocks: leak_slice([&FILES_BLOCKS]),
+        blocks: leak_slice([FILES_BLOCKS]),
     }
 }
 
 fn terminal_shell_topic() -> Topic {
     Topic {
         title: "Terminal and shell",
-        blocks: leak_slice([&TERMINAL_INTRO_BLOCKS, COMMAND_ROWS]),
+        blocks: leak_slice([TERMINAL_INTRO_BLOCKS, COMMAND_ROWS]),
     }
 }
 
 fn settings_topic() -> Topic {
     Topic {
         title: "Settings, display and themes",
-        blocks: leak_slice([&SETTINGS_BLOCKS]),
+        blocks: leak_slice([SETTINGS_BLOCKS]),
     }
 }
 
 fn troubleshooting_topic() -> Topic {
     Topic {
         title: "Troubleshooting",
-        blocks: leak_slice([&TROUBLESHOOTING_BLOCKS]),
+        blocks: leak_slice([TROUBLESHOOTING_BLOCKS]),
     }
 }
 
 fn about_topic() -> Topic {
     Topic {
         title: "About",
-        blocks: leak_slice([&ABOUT_BLOCKS]),
+        blocks: leak_slice([ABOUT_BLOCKS]),
     }
 }
 

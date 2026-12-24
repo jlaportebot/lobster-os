@@ -33,20 +33,25 @@ pub fn join_lines(items: &[String]) -> String {
     body
 }
 
-/// Load the saved bookmarks (empty when none).
-#[must_use]
-pub fn load() -> Vec<String> {
-    crate::fs::vfs::read_file(BOOKMARKS_FILE)
-        .map(|d| parse_lines(&d))
-        .unwrap_or_default()
+/// Load the saved bookmarks (empty when none were saved).
+///
+/// # Errors
+/// The file exists but cannot be read as text; saving would erase it.
+pub fn load() -> Result<Vec<String>, String> {
+    let data = crate::apps::load::read_for_edit(BOOKMARKS_FILE)
+        .map_err(|err| alloc::format!("cannot read {BOOKMARKS_FILE}: {err}"))?
+        .unwrap_or_default();
+    if core::str::from_utf8(&data).is_err() {
+        return Err(alloc::format!("{BOOKMARKS_FILE} is not UTF-8 text"));
+    }
+    Ok(parse_lines(&data))
 }
 
-/// Save the bookmarks; failures are logged, never fatal.
+/// Save the bookmarks; a failure is shown to the user, never fatal.
 pub fn save(items: &[String]) {
     let _ = crate::fs::vfs::create_dir(DIR);
-    if let Err(e) = crate::fs::vfs::write_file(BOOKMARKS_FILE, join_lines(items).as_bytes()) {
-        crate::println!("[browser] bookmark save failed: {:?}", e);
-    }
+    let text = join_lines(items);
+    crate::apps::save::write_or_notify("Browser", BOOKMARKS_FILE, text.as_bytes());
 }
 
 /// Persist the most recent history entries.
@@ -54,7 +59,8 @@ pub fn save_history(history: &History) {
     let entries = history.entries();
     let start = entries.len().saturating_sub(PERSISTED_HISTORY);
     let _ = crate::fs::vfs::create_dir(DIR);
-    let _ = crate::fs::vfs::write_file(HISTORY_FILE, join_lines(&entries[start..]).as_bytes());
+    let text = join_lines(&entries[start..]);
+    crate::apps::save::write_or_notify("Browser", HISTORY_FILE, text.as_bytes());
 }
 
 #[cfg(all(test, feature = "std"))]

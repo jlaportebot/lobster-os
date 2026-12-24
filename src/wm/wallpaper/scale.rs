@@ -460,7 +460,7 @@ mod tests {
         for y in 0..4 {
             for x in 0..4 {
                 let q = if y < 2 { 0 } else { 2 } + if x < 2 { 0 } else { 1 };
-                src[(y * 4 + x) as usize] = 0xFF00_0000 | (q * 0x40 << 16);
+                src[(y * 4 + x) as usize] = 0xFF00_0000 | ((q * 0x40) << 16);
             }
         }
         // Downscale 4x4 to 2x2 by area average: each output pixel is one
@@ -477,7 +477,7 @@ mod tests {
             src_step_x: fixed(4) / 2, // = 2
             src_step_y: fixed(4) / 2, // = 2
         };
-        let mut out = vec![0u32; 4];
+        let mut out = [0u32; 4];
         for dy in 0..2 {
             for dx in 0..2 {
                 let fx0 = fixed(dx).saturating_mul(geom.src_step_x);

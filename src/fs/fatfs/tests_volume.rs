@@ -54,7 +54,7 @@ impl BlockDevice for MockDev {
 #[test]
 fn mount_reads_label() {
     let disk = MockDev(RefCell::new(formatted_image()));
-    let mut vol = FatVolume::mount(&disk, 0).expect("mount");
+    let vol = FatVolume::mount(&disk, 0).expect("mount");
     assert_eq!(vol.label(), "LOBSTER");
 }
 

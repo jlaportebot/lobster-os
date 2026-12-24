@@ -22,7 +22,7 @@ static mut BALANCE_TICK: u64 = 0;
 pub fn should_balance() -> bool {
     unsafe {
         BALANCE_TICK += 1;
-        BALANCE_TICK % BALANCE_INTERVAL_TICKS == 0
+        BALANCE_TICK.is_multiple_of(BALANCE_INTERVAL_TICKS)
     }
 }
 
@@ -84,12 +84,12 @@ pub fn balance() {
     if migrated {
         // Update load tracking
         unsafe {
-            crate::smp::core_local(max_core)
-                .as_mut()
-                .map(|c| c.load_avg = loads[max_load].saturating_sub(1) as u64);
-            crate::smp::core_local(min_core)
-                .as_mut()
-                .map(|c| c.load_avg = loads[min_load].saturating_add(1) as u64);
+            if let Some(c) = crate::smp::core_local(max_core).as_mut() {
+                c.load_avg = loads[max_load].saturating_sub(1) as u64;
+            }
+            if let Some(c) = crate::smp::core_local(min_core).as_mut() {
+                c.load_avg = loads[min_load].saturating_add(1) as u64;
+            }
         }
     }
 }

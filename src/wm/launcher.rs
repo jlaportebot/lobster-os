@@ -369,7 +369,7 @@ pub fn launch_app(launcher: &AppLauncher, name: &str) -> Result<(), &'static str
 mod tests {
     use super::{
         collect_installed_apps, exec_program, is_program_path, parse_desktop_file, AppLauncher,
-        DesktopEntry, PackageBins,
+        PackageBins,
     };
 
     #[test]

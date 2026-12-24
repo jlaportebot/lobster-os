@@ -15,9 +15,6 @@ use crate::memory::frame_alloc;
 use crate::println;
 use crate::sched::{self, Pid, TaskState, MAX_TASKS, TASK_TABLE};
 
-/// Maximum length of a generated /proc file content
-const PROC_BUF_SIZE: usize = 2048;
-
 /// /proc file types
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ProcEntry {

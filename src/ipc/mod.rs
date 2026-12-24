@@ -13,6 +13,9 @@
 //! All IPC objects are tracked in global tables with reference counting.
 //! File-descriptor integration is via the per-process fd table in `ipc::FdTable`.
 
+// Replaced by ADR 0003 steps K4 and K5 (syscalls, pipes and files); not pruned before then.
+#![allow(dead_code)]
+
 use crate::sched::uaccess::{read_user, write_user, UserPtr};
 
 /// `-EFAULT` as the negative status IPC calls return.
@@ -548,10 +551,8 @@ pub fn close_all_fds(task_idx: usize) {
     }
 
     // Now close each one
-    for entry_opt in open_fds.iter() {
-        if let Some(entry) = entry_opt {
-            close_ipc_object(entry);
-        }
+    for entry in open_fds.iter().flatten() {
+        close_ipc_object(entry);
     }
 }
 
@@ -2637,7 +2638,7 @@ pub fn fd_close(task_idx: usize, fd: usize) -> bool {
 /// Duplicate a file descriptor (dup). Returns new fd.
 pub fn fd_dup(task_idx: usize, old_fd: usize) -> Option<usize> {
     let fd_table = get_fd_table(task_idx)?;
-    let entry = fd_table.get(old_fd)?.clone();
+    let entry = *fd_table.get(old_fd)?;
     let new_fd = fd_table.alloc_fd(entry.kind, entry.index, entry.flags)?;
     increment_ipc_refcount(entry);
     Some(new_fd)
@@ -2650,7 +2651,7 @@ pub fn fd_dup2(task_idx: usize, old_fd: usize, new_fd: usize) -> Option<usize> {
     }
 
     let fd_table = get_fd_table(task_idx)?;
-    let entry = fd_table.get(old_fd)?.clone();
+    let entry = *fd_table.get(old_fd)?;
 
     // Close new_fd first (ignore errors if not open)
     fd_close(task_idx, new_fd);
