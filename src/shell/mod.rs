@@ -571,23 +571,31 @@ fn clock_start_timer(secs: &str) {
     }
 }
 
-/// `schedtest [max_late_us | overflow]`: the scheduler's self-test.
+/// `schedtest [late_us [wake_p99_us] | overflow]`: the scheduler's self-test.
+/// A limit of 0 is reported and not asserted.
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 fn cmd_schedtest(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
-    use crate::sched::schedtest;
-    /// How late a sleep may end unless the caller says otherwise.
-    const MAX_LATE_US: u64 = 2000;
-    let argument = (argc >= 2).then(|| args[1]);
-    if argument == Some("overflow") {
+    use crate::sched::{schedtest, timetest::Limits};
+    if argc >= 2 && args[1] == "overflow" {
         schedtest::overflow();
         return 1;
     }
-    let bound = argument.map_or(Some(MAX_LATE_US), |text| text.parse().ok());
-    let Some(max_late_us) = bound else {
-        out.puts("usage: schedtest [max_late_us | overflow]\r\n");
+    let limit = |at: usize, default: u64| {
+        if argc > at {
+            args[at].parse().ok()
+        } else {
+            Some(default)
+        }
+    };
+    let (Some(late_us), Some(wake_p99_us)) = (limit(1, 2000), limit(2, 200)) else {
+        out.puts("usage: schedtest [late_us [wake_p99_us] | overflow]\r\n");
         return 1;
     };
-    let passed = schedtest::run(max_late_us, &mut |line| {
+    let limits = Limits {
+        late_us,
+        wake_p99_us,
+    };
+    let passed = schedtest::run(limits, &mut |line| {
         out.puts(line);
         out.puts("\r\n");
     });

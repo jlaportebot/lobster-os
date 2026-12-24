@@ -13,6 +13,7 @@ use super::clock;
 use super::kstack;
 use super::policy::{Class, Tid};
 use super::thread;
+use super::timetest::{self, Limits};
 use super::wait::{self, WaitError, WaitQueue};
 use crate::arch::cpu;
 use crate::memory::frame_alloc;
@@ -24,43 +25,43 @@ use crate::sync::mutex::Mutex;
 const LOST: Duration = Duration::from_secs(5);
 const PINGPONG_THREADS: usize = 64;
 const PINGPONG_WAKES: u32 = 100_000;
-const SLEEPERS: u64 = 20;
-const SLEEPS_EACH: u64 = 50;
 const MUTEX_THREADS: u32 = 8;
 const MUTEX_ROUNDS: u32 = 1000;
 const CHURN_THREADS: usize = 2000;
 const CHURN_BATCH: usize = 50;
 
 /// What a part found: a line for the report, or what went wrong.
-type Outcome = Result<String, String>;
+pub(super) type Outcome = Result<String, String>;
 
-fn check(ok: bool, what: &str) -> Result<(), String> {
+pub(super) fn check(ok: bool, what: &str) -> Result<(), String> {
     ok.then_some(()).ok_or_else(|| String::from(what))
 }
 
-fn start(name: &str, body: impl FnOnce() + Send + 'static) -> Result<Tid, String> {
+pub(super) fn start(name: &str, body: impl FnOnce() + Send + 'static) -> Result<Tid, String> {
     thread::spawn(name, Class::Fair, 0, body).ok_or_else(|| String::from("spawn failed"))
 }
 
-fn join_all(threads: Vec<Tid>) {
+pub(super) fn join_all(threads: Vec<Tid>) {
     threads.into_iter().for_each(thread::join);
 }
 
 /// Run every part, printing through `say`; true when all passed.
-/// `max_late_us` bounds how late a sleep may end.
-pub fn run(max_late_us: u64, say: &mut dyn FnMut(&str)) -> bool {
-    let sleeps = move || sleeps(max_late_us);
-    let parts: [(&str, &dyn Fn() -> Outcome); 10] = [
+pub fn run(limits: Limits, say: &mut dyn FnMut(&str)) -> bool {
+    let sleeps = move || timetest::sleeps(limits);
+    let parts: [(&str, &dyn Fn() -> Outcome); 13] = [
         ("wake-before-switch", &wake_before_switch),
         ("ping-pong", &ping_pong),
         ("sleep", &sleeps),
-        ("past-deadline", &past_deadline),
-        ("earlier-deadline", &earlier_deadline),
+        ("wake-order", &timetest::wake_order),
+        ("past-deadline", &timetest::past_deadline),
+        ("earlier-deadline", &timetest::earlier_deadline),
+        ("late-arm", &timetest::late_arm_is_seen),
         ("mutex", &mutex),
         ("switch-state", &switch_state),
         ("kill", &kill),
         ("guard", &guard),
         ("create-exit", &churn),
+        ("compare-value", &timetest::compare_value),
     ];
     let mut passed = true;
     for (name, part) in parts {
@@ -152,86 +153,6 @@ fn ping_pong() -> Outcome {
     Ok(format!(
         "{wakes} wakes, 0 lost, {each} ns per wake and switch"
     ))
-}
-
-/// How late sleeps ended, in microseconds.
-#[derive(Default)]
-struct Lateness {
-    worst: AtomicU64,
-    total: AtomicU64,
-    early: AtomicU32,
-}
-
-fn timed_sleep(us: u64, late: &Lateness) {
-    let began = clock::ticks();
-    // Nothing kills these threads.
-    let _ = wait::sleep(Duration::from_micros(us));
-    let slept = clock::ticks() - began;
-    let slept_us = slept * 1_000_000 / clock::frequency();
-    if slept < clock::ticks_in_us(us) {
-        late.early.fetch_add(1, SeqCst);
-    }
-    let over = slept_us.saturating_sub(us);
-    late.worst.fetch_max(over, SeqCst);
-    late.total.fetch_add(over, SeqCst);
-}
-
-/// Many sleepers with different periods, so that shorter deadlines keep being
-/// set while longer ones are armed; one long one; and one already past.
-fn sleeps(max_late_us: u64) -> Outcome {
-    let late = Arc::new(Lateness::default());
-    let shared = Arc::clone(&late);
-    let mut threads = alloc::vec![start("long-sleep", move || timed_sleep(200_000, &shared))?];
-    for i in 0..SLEEPERS {
-        let late = Arc::clone(&late);
-        threads.push(start("sleeper", move || {
-            for round in 0..SLEEPS_EACH {
-                timed_sleep(1000 + (i * 7 + round * 13) % 40 * 100, &late);
-            }
-        })?);
-    }
-    join_all(threads);
-    timed_sleep(0, &late);
-    let count = SLEEPERS * SLEEPS_EACH + 2;
-    let (worst, mean) = (late.worst.load(SeqCst), late.total.load(SeqCst) / count);
-    check(late.early.load(SeqCst) == 0, "a sleep ended early")?;
-    let found = format!("{count} sleeps, late by mean {mean} us, worst {worst} us");
-    check(worst < max_late_us, &found)?;
-    Ok(found)
-}
-
-/// A comparator set behind the counter is pending at once.
-fn past_deadline() -> Outcome {
-    let daif = cpu::irq_save();
-    clock::set(Some(
-        clock::ticks().saturating_sub(clock::ticks_in_us(1000)),
-    ));
-    let fired = clock::fired();
-    cpu::irq_restore(daif);
-    // The interrupt has been taken and the handler has set the timer again.
-    check(fired, "a deadline in the past did not fire")?;
-    Ok(String::from("fired at once"))
-}
-
-/// With the periodic tick stopped only the one-shot timer can end a sleep, so
-/// a short one set after a long one proves the timer was set again.
-fn earlier_deadline() -> Outcome {
-    /// Far below the long sleeper's deadline, far above a slow wake.
-    const BOUND_US: u64 = 100_000;
-    thread::stop_tick();
-    let late = Arc::new(Lateness::default());
-    let shared = Arc::clone(&late);
-    let long = start("long-sleep", move || timed_sleep(500_000, &shared));
-    thread::yield_now();
-    let short = Lateness::default();
-    timed_sleep(5000, &short);
-    let worst = short.worst.load(SeqCst);
-    let joined = long.map(thread::join);
-    thread::start_tick(10_000);
-    joined?;
-    let found = format!("5 ms sleep behind a 500 ms one late by {worst} us");
-    check(worst < BOUND_US, &found)?;
-    Ok(found)
 }
 
 /// Read, yield, write: only the mutex keeps the count right.

@@ -126,7 +126,14 @@ impl Default for WaitQueue {
 
 /// Block the calling thread for `duration`; a kill ends it early.
 pub fn sleep(duration: Duration) -> Result<(), WaitError> {
-    match WaitQueue::new().wait_until_timeout(|| false, duration, true) {
+    let micros = u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
+    sleep_until(clock::ticks().saturating_add(clock::ticks_in_us(micros)))
+}
+
+/// Block the calling thread until the counter reaches `deadline`; a kill ends
+/// it early.
+pub fn sleep_until(deadline: u64) -> Result<(), WaitError> {
+    match WaitQueue::new().wait(&mut || false, Some(deadline), true) {
         Err(WaitError::Interrupted) => Err(WaitError::Interrupted),
         _ => Ok(()),
     }

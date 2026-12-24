@@ -17,6 +17,8 @@ use crate::println;
 use core::arch::asm;
 
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+mod arming;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub mod clock;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 mod context;
@@ -37,6 +39,8 @@ pub mod syscall;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub mod thread;
 pub mod timerq;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod timetest;
 pub mod uaccess;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub mod wait;

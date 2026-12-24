@@ -47,6 +47,18 @@ pub fn fired() -> bool {
     control & ISTATUS != 0
 }
 
+/// The compare value the timer is armed with, if it is.
+#[must_use]
+pub fn armed() -> Option<u64> {
+    let (compare, control): (u64, u64);
+    // SAFETY: reading the two registers has no side effect.
+    unsafe {
+        core::arch::asm!("isb", "mrs {}, cntp_cval_el0", "mrs {}, cntp_ctl_el0",
+            out(reg) compare, out(reg) control);
+    }
+    (control & 1 != 0).then_some(compare)
+}
+
 /// Interrupt when the counter reaches `deadline`; never, when None.
 pub fn set(deadline: Option<u64>) {
     let (compare, control) = deadline.map_or((u64::MAX, 0_u64), |at| (at, 1));

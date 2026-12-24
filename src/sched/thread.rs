@@ -6,6 +6,7 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
+use super::arming;
 use super::clock;
 use super::context::{switch_to, Context};
 use super::dispatch::{Alarm, Dispatch};
@@ -64,12 +65,16 @@ static REAPED: WaitQueue = WaitQueue::new();
 pub(super) fn with<R>(work: impl FnOnce(&mut State) -> R) -> Option<R> {
     let _guard = SCHEDULER.lock.lock();
     // SAFETY: the lock is held, IRQs are masked and `work` does not re-enter.
-    unsafe { (*SCHEDULER.state.get()).as_mut() }.map(work)
+    unsafe { (*SCHEDULER.state.get()).as_mut() }.map(|state| {
+        let result = work(state);
+        arming::verify(state.dispatch.next_deadline());
+        result
+    })
 }
 
 /// Program the timer for the earliest alarm.
 pub(super) fn program(state: &State) {
-    clock::set(state.dispatch.next_deadline());
+    arming::program(state.dispatch.next_deadline());
 }
 
 fn name_bytes(name: &str) -> [u8; NAME_BYTES] {
@@ -289,6 +294,11 @@ fn enable_timer_interrupt() {
     }
 }
 
+/// Set the timer again from the queue.
+pub(super) fn reprogram() {
+    with(|s| program(s));
+}
+
 /// Stop the periodic tick; thread alarms go on.
 pub fn stop_tick() {
     with(|s| {
@@ -308,11 +318,14 @@ pub fn start_tick(first_us: u64) {
 
 /// The timer interrupt: wake what is due and set the timer again. True when
 /// the periodic tick was among it.
-pub fn on_timer_irq() -> bool {
+pub fn on_timer_irq(taken: u64) -> bool {
     let tick = with(|s| {
         let now = clock::ticks();
         let mut tick = false;
         while let Some(alarm) = s.dispatch.expire(now) {
+            if let Alarm::Wake(tid) = alarm {
+                arming::record_wake(tid.slot(), taken);
+            }
             if alarm == Alarm::Tick {
                 tick = true;
                 s.dispatch

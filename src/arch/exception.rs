@@ -328,9 +328,9 @@ pub const TIMER_PPI: u32 = if cfg!(feature = "qemu_raspi5b") {
 };
 
 /// The timer woke what was due; true when the old loop's tick was among it.
-fn timer_alarms() -> bool {
+fn timer_alarms(taken: u64) -> bool {
     #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
-    return sched::thread::on_timer_irq();
+    return sched::thread::on_timer_irq(taken);
     #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
     false
 }
@@ -347,6 +347,11 @@ pub unsafe extern "C" fn handle_irq(spsr: u64, elr: u64, esr: u64, far: u64, reg
 /// Acknowledge, dispatch and EOI one IRQ. Returns the IRQ id, or
 /// `u32::MAX` if the acknowledge was spurious.
 unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u64) -> u32 {
+    // Read first: `schedtest` measures wake latency from here.
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    let taken = sched::clock::ticks();
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+    let taken = 0;
     let irq_id = gic::Gic::acknowledge();
 
     if irq_id >= 1020 {
@@ -361,7 +366,7 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             crate::smp::handle_ipi(irq_id);
         }
         TIMER_PPI => {
-            if !timer_alarms() {
+            if !timer_alarms(taken) {
                 gic::Gic::end_of_interrupt(irq_id);
                 return u32::MAX;
             }
