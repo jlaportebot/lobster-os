@@ -940,6 +940,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     let _unused_tick_guard: () = ();
     loop {
         // Drive window manager (runs every iteration on QEMU)
+        let loop_start_us = crate::arch::timer::Timer::system_time_us();
         crate::wm::tick();
         crate::sched::preempt::note_main_loop_iteration(crate::arch::ArchTimer::uptime_ms());
 
@@ -993,6 +994,9 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
             crate::drivers::power_mgmt::PowerManager::pet_watchdog();
             watchdog_counter = 0;
         }
+
+        let work_end_us = crate::arch::timer::Timer::system_time_us();
+        crate::wm::frame_probe::record(loop_start_us, work_end_us);
 
         // Wait for interrupt
         #[cfg(not(feature = "qemu_raspi5b"))]
