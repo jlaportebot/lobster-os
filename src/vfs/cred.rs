@@ -116,9 +116,15 @@ mod tests {
     #[test]
     fn only_the_matching_class_of_bits_counts() {
         let file = attr(FileKind::Regular, 0o047);
-        assert_eq!(Cred::user(100, 1).access(&file, MAY_READ), Err(Errno::EACCES));
+        assert_eq!(
+            Cred::user(100, 1).access(&file, MAY_READ),
+            Err(Errno::EACCES)
+        );
         assert_eq!(Cred::user(1, 200).access(&file, MAY_READ), Ok(()));
-        assert_eq!(Cred::user(1, 200).access(&file, MAY_WRITE), Err(Errno::EACCES));
+        assert_eq!(
+            Cred::user(1, 200).access(&file, MAY_WRITE),
+            Err(Errno::EACCES)
+        );
         assert_eq!(Cred::user(1, 1).access(&file, MAY_WRITE), Ok(()));
     }
 
@@ -126,7 +132,10 @@ mod tests {
     fn supplementary_groups_count() {
         let mut cred = Cred::user(1, 1);
         cred.groups.push(200);
-        assert_eq!(cred.access(&attr(FileKind::Regular, 0o040), MAY_READ), Ok(()));
+        assert_eq!(
+            cred.access(&attr(FileKind::Regular, 0o040), MAY_READ),
+            Ok(())
+        );
     }
 
     #[test]
@@ -135,7 +144,10 @@ mod tests {
         let file = attr(FileKind::Regular, 0);
         assert_eq!(root.access(&file, MAY_READ | MAY_WRITE), Ok(()));
         assert_eq!(root.access(&file, MAY_EXEC), Err(Errno::EACCES));
-        assert_eq!(root.access(&attr(FileKind::Regular, 0o001), MAY_EXEC), Ok(()));
+        assert_eq!(
+            root.access(&attr(FileKind::Regular, 0o001), MAY_EXEC),
+            Ok(())
+        );
         assert_eq!(root.access(&attr(FileKind::Directory, 0), MAY_EXEC), Ok(()));
     }
 
@@ -143,7 +155,10 @@ mod tests {
     fn sticky_directory_protects_other_users_files() {
         let dir = attr(FileKind::Directory, 0o1777);
         let victim = Attr::new(FileKind::Regular, 0o666, 300, 300, 0);
-        assert_eq!(Cred::user(1, 1).may_delete(&dir, &victim), Err(Errno::EPERM));
+        assert_eq!(
+            Cred::user(1, 1).may_delete(&dir, &victim),
+            Err(Errno::EPERM)
+        );
         assert_eq!(Cred::user(300, 1).may_delete(&dir, &victim), Ok(()));
         assert_eq!(Cred::user(100, 1).may_delete(&dir, &victim), Ok(()));
         assert_eq!(Cred::root().may_delete(&dir, &victim), Ok(()));

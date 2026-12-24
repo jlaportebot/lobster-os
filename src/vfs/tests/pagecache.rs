@@ -78,7 +78,10 @@ fn eviction_keeps_dirty_and_pinned_pages() {
     }
     assert!(disk.cache.resident_pages() <= 8);
     assert_eq!(disk.cache.dirty_pages(), 1);
-    assert!(alloc::sync::Arc::ptr_eq(&pinned, &file.page(0).expect("same")));
+    assert!(alloc::sync::Arc::ptr_eq(
+        &pinned,
+        &file.page(0).expect("same")
+    ));
     assert_eq!(read(&file, PAGE, 1), [1]);
 }
 
@@ -117,7 +120,10 @@ fn dirty_data_outlives_the_last_reference() {
     drop(file);
     assert_eq!(disk.cache.sync_dev(99), Ok(()));
     assert_eq!(&device.lock().blocks[&0][..4], b"keep");
-    assert_eq!((disk.cache.resident_pages(), disk.cache.listed_pages()), (0, 0));
+    assert_eq!(
+        (disk.cache.resident_pages(), disk.cache.listed_pages()),
+        (0, 0)
+    );
 }
 
 #[test]

@@ -230,7 +230,10 @@ mod tests {
         let page = Page::new(HeapFrames::new(1).alloc().expect("frame"), counts.clone());
         page.set_dirty(5);
         page.set_dirty(9);
-        assert_eq!((page.dirtied_at(), counts.dirty.load(Ordering::Relaxed)), (5, 1));
+        assert_eq!(
+            (page.dirtied_at(), counts.dirty.load(Ordering::Relaxed)),
+            (5, 1)
+        );
         drop(page);
         assert_eq!(counts.dirty.load(Ordering::Relaxed), 0);
         assert_eq!(counts.resident.load(Ordering::Relaxed), 0);

@@ -406,10 +406,7 @@ mod tests {
         let parts: Vec<_> = chunks(4090, 4200)
             .map(|c| (c.index, c.start, c.len, c.done))
             .collect();
-        assert_eq!(
-            parts,
-            [(0, 4090, 6, 0), (1, 0, 4096, 6), (2, 0, 98, 4102)]
-        );
+        assert_eq!(parts, [(0, 4090, 6, 0), (1, 0, 4096, 6), (2, 0, 98, 4102)]);
     }
 
     #[test]

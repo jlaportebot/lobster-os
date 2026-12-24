@@ -30,9 +30,9 @@ pub mod security;
 pub mod sync;
 pub mod syslog;
 pub mod terminal;
-pub mod vfs;
 #[cfg(all(test, feature = "std"))]
 pub(crate) mod test_support;
+pub mod vfs;
 
 // AArch64-specific modules
 #[cfg(target_arch = "aarch64")]
