@@ -1,12 +1,11 @@
 //! Deterministic fuzzing: mutated images must never panic or hang the driver.
 
-use super::tests_disk::{cluster_offset, Rng, TestDisk, BLOCK};
+use super::tests_disk::{cluster_offset, Image, Rng, TestDisk, BLOCK};
 use super::tests_support::RESERVED_SECTORS;
 use super::FatVolume;
 use crate::fs::block_dev::{BlockDevice, BlockError};
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::cell::RefCell;
 use core::time::Duration;
 use std::sync::mpsc::{channel, Sender};
@@ -72,7 +71,7 @@ impl BlockDevice for Overlay<'_> {
 }
 
 /// A volume with directories, long names and multi-cluster files.
-fn seed_image() -> Vec<u8> {
+fn seed_image() -> Image {
     let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.create_dir("/docs").unwrap();
@@ -89,7 +88,7 @@ fn seed_image() -> Vec<u8> {
 }
 
 /// Byte ranges that hold metadata.
-fn targets(image: &[u8]) -> [(usize, usize); 5] {
+fn targets(image: &Image) -> [(usize, usize); 5] {
     let fat = RESERVED_SECTORS * BLOCK;
     [
         (11, 52),
@@ -199,11 +198,10 @@ fn run_image(base: &[u8], targets: &[(usize, usize)], image: usize) -> bool {
 }
 
 /// Run every `WORKERS`th image from `first`, reporting how many mounted.
-fn run_share(base: &[u8], first: usize, done: &Sender<usize>) {
-    let targets = targets(base);
+fn run_share(base: &[u8], targets: &[(usize, usize)], first: usize, done: &Sender<usize>) {
     let mut mounted = 0;
     for image in (first..IMAGES).step_by(WORKERS) {
-        let run = || run_image(base, &targets, image);
+        let run = || run_image(base, targets, image);
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
             Ok(ok) => mounted += usize::from(ok),
             Err(_) => panic!("image {image} panicked (seed {SEED:#x})"),
@@ -215,11 +213,13 @@ fn run_share(base: &[u8], first: usize, done: &Sender<usize>) {
 #[test]
 fn mutated_images_never_panic_or_hang() {
     let started = std::time::Instant::now();
-    let base = Arc::new(seed_image());
+    let seed = seed_image();
+    let targets = targets(&seed);
+    let base = Arc::new(seed.to_vec());
     let (done, results) = channel();
     for first in 0..WORKERS {
         let (base, done) = (base.clone(), done.clone());
-        std::thread::spawn(move || run_share(&base, first, &done));
+        std::thread::spawn(move || run_share(&base, &targets, first, &done));
     }
     drop(done);
     // A worker that hangs or panics never reports, which fails the receive.

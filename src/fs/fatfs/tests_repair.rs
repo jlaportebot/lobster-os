@@ -1,7 +1,7 @@
 //! Mounting after a power cut: the dirty marks and the repair of a cut rename.
 
 use super::tests_disk::{
-    assert_clean, cluster_offset, fsck, scratch_file, snapshot, TestDisk, Tree,
+    assert_clean, cluster_offset, fsck, scratch_file, snapshot, Image, TestDisk, Tree, BLOCK,
 };
 use super::{FatError, FatVolume};
 use alloc::string::String;
@@ -164,7 +164,7 @@ fn repair_then_use(case: &Rename, disk: &TestDisk, old: &Tree, new: &Tree, what:
     assert!(got == want, "{what}: files changed: {changed:?}");
 }
 
-fn base_image() -> Vec<u8> {
+fn base_image() -> Image {
     let disk = TestDisk::formatted();
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     setup(&mut vol).unwrap();
@@ -172,8 +172,8 @@ fn base_image() -> Vec<u8> {
     disk.image()
 }
 
-fn cut_disk(base: &[u8], run: Step, cut: usize) -> TestDisk {
-    let disk = TestDisk::new(base.to_vec());
+fn cut_disk(base: &Image, run: Step, cut: usize) -> TestDisk {
+    let disk = TestDisk::new(base.clone());
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     run(&mut vol).unwrap();
     disk.cut_after.set(cut);
@@ -182,14 +182,14 @@ fn cut_disk(base: &[u8], run: Step, cut: usize) -> TestDisk {
     disk
 }
 
-fn cut_rename(case: &Rename, base: &[u8]) {
-    let disk = TestDisk::new(base.to_vec());
+fn cut_rename(case: &Rename, base: &Image) {
+    let disk = TestDisk::new(base.clone());
     let old = tree_of(&disk, case.name);
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     (case.run)(&mut vol).unwrap();
     vol.flush().unwrap();
     let new = tree_of(&disk, case.name);
-    for cut in 0..disk.writes.get() {
+    for cut in 0..=disk.writes.get() {
         for seed in 0..=CACHE_SEEDS {
             let disk = cut_disk(base, case.run, cut);
             if seed > 0 {
@@ -213,10 +213,11 @@ fn a_cut_rename_is_repaired_at_mount_and_shares_nothing() {
 }
 
 fn state_bits(disk: &TestDisk) -> (bool, bool) {
-    let image = disk.image();
     let at = 32 * 512 + 4;
-    let entry = u32::from_le_bytes([image[at], image[at + 1], image[at + 2], image[at + 3]]);
-    (image[BOOT_STATE] & BOOT_DIRTY != 0, entry & FAT_CLEAN == 0)
+    let raw = disk.bytes(at..at + 4);
+    let entry = u32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]);
+    let boot = disk.bytes(BOOT_STATE..BOOT_STATE + 1)[0];
+    (boot & BOOT_DIRTY != 0, entry & FAT_CLEAN == 0)
 }
 
 #[test]
@@ -254,15 +255,14 @@ fn a_dirty_volume_with_damage_is_mounted_read_only() {
     // Cross-link: make the second file start where the first one does, with
     // another size, which no cut rename produces.
     let root = cluster_offset(&disk.image(), 2);
-    let image = disk.image();
     let at = |name: &[u8]| {
         (root..root + 512)
             .step_by(32)
-            .find(|&i| image[i..i + 3] == *name)
+            .find(|&i| disk.bytes(i..i + 3) == name)
             .unwrap()
     };
     let (one, two) = (at(b"ONE"), at(b"TWO"));
-    disk.patch(two + 26, &image[one + 26..one + 28]);
+    disk.patch(two + 26, &disk.bytes(one + 26..one + 28));
     disk.patch(two + 28, &599u32.to_le_bytes());
     let before = disk.image();
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
@@ -360,9 +360,17 @@ fn cut_save(tmp: &str, target: &str) {
 fn assert_no_mark(disk: &TestDisk, what: &str) {
     let image = disk.image();
     let data = cluster_offset(&image, 2);
-    let marked = image[data..].chunks_exact(32).any(|slot| {
-        slot[0] != 0 && slot[0] != 0xE5 && slot[11] & 0x0F != 0x0F && slot[TENTHS] == MOVING
-    });
+    // An all-zero block holds no live entry.
+    let marked = image
+        .used_blocks()
+        .into_iter()
+        .map(|block| block as usize * BLOCK)
+        .filter(|&at| at >= data)
+        .any(|at| {
+            image.bytes(at..at + BLOCK).chunks_exact(32).any(|slot| {
+                slot[0] != 0 && slot[0] != 0xE5 && slot[11] & 0x0F != 0x0F && slot[TENTHS] == MOVING
+            })
+        });
     assert!(!marked, "{what}: a surviving entry is marked");
 }
 
@@ -380,11 +388,10 @@ fn an_atomic_save_never_loses_the_target_name() {
 
 /// Byte offset of the root entry whose 8.3 name starts with `name`.
 fn root_slot(disk: &TestDisk, name: &[u8]) -> usize {
-    let image = disk.image();
-    let root = cluster_offset(&image, 2);
+    let root = cluster_offset(&disk.image(), 2);
     (root..root + 512)
         .step_by(32)
-        .find(|&i| image[i..].starts_with(name))
+        .find(|&i| disk.bytes(i..i + name.len()) == name)
         .unwrap()
 }
 
@@ -415,7 +422,7 @@ fn two_unmarked_names_for_one_chain_are_not_guessed_at() {
     vol.flush().unwrap();
     // As another system would leave them: identical but for the name.
     let (one, two) = (root_slot(&disk, b"ONE"), root_slot(&disk, b"TWO"));
-    let rest = disk.image()[one + 11..one + 32].to_vec();
+    let rest = disk.bytes(one + 11..one + 32);
     disk.patch(two + 11, &rest);
     let before = disk.image();
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
@@ -428,8 +435,7 @@ const CLUSTER: usize = 512;
 
 /// The bytes of both FAT copies.
 fn fats(disk: &TestDisk) -> Vec<u8> {
-    let image = disk.image();
-    image[32 * 512..cluster_offset(&image, 2)].to_vec()
+    disk.bytes(32 * 512..cluster_offset(&disk.image(), 2))
 }
 
 fn free_of(disk: &TestDisk) -> u32 {
@@ -509,22 +515,18 @@ fn a_name_that_cannot_be_shown_is_kept_and_reached_by_its_short_name() {
     vol.write_file("/photo X long name.jpg", b"picture")
         .unwrap();
     vol.unmount().unwrap();
-    let image = disk.image();
-    let root = cluster_offset(&image, 2);
+    let root = cluster_offset(&disk.image(), 2);
     let first = (root..root + 512)
         .step_by(32)
-        .find(|&i| image[i + 11] == 0x0F && image[i] & 0x1F == 1)
+        .find(|&i| disk.bytes(i + 11..i + 12)[0] == 0x0F && disk.bytes(i..i + 1)[0] & 0x1F == 1)
         .unwrap();
     // An unpaired surrogate, which Windows allows in a name.
     disk.patch(first + 3, &0xD800u16.to_le_bytes());
     disk.patch(BOOT_STATE, &[BOOT_DIRTY]);
-    let dir = disk.image()[root..root + 512].to_vec();
+    let dir = disk.bytes(root..root + 512);
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     assert_eq!(vol.repair_report().orphan_slots, 0);
-    assert!(
-        disk.image()[root..root + 512] == dir,
-        "repair changed a name"
-    );
+    assert!(disk.bytes(root..root + 512) == dir, "repair changed a name");
     let names: Vec<String> = vol
         .read_dir("/")
         .unwrap()
@@ -537,8 +539,8 @@ fn a_name_that_cannot_be_shown_is_kept_and_reached_by_its_short_name() {
     // Removing the file takes its long-name slots with it.
     vol.remove(&path).unwrap();
     vol.unmount().unwrap();
-    let image = disk.image();
-    let live = image[root..root + 512]
+    let live = disk
+        .bytes(root..root + 512)
         .chunks_exact(32)
         // The volume label stays.
         .filter(|s| s[0] != 0 && s[0] != 0xE5 && s[11] != 0x08)
@@ -569,7 +571,7 @@ fn a_retry_after_a_failed_final_barrier_writes_the_free_count_again() {
         let mut vol = FatVolume::mount(&disk, 0).unwrap();
         vol.write_file("/a", &content(b'a', 3 * CLUSTER)).unwrap();
         vol.flush().unwrap();
-        let info = disk.image()[512..1024].to_vec();
+        let info = disk.bytes(512..1024);
         vol.remove("/a").unwrap();
         if let Some(index) = fail {
             disk.fail_barrier.set(index);
@@ -578,7 +580,7 @@ fn a_retry_after_a_failed_final_barrier_writes_the_free_count_again() {
             disk.patch(512, &info);
         }
         vol.flush().unwrap();
-        (disk.barriers.get(), disk.image()[512..1024].to_vec())
+        (disk.barriers.get(), disk.bytes(512..1024))
     };
     let (barriers, good) = run(None);
     let (_, retried) = run(Some(barriers - 1));

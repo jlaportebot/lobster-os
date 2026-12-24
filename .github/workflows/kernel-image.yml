@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # Same pinned toolchain as ci.yml and the local gate.
+      # Same pinned toolchain as gate.yml.
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:

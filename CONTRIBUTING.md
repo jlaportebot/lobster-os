@@ -74,7 +74,7 @@ The container includes:
 
 ### Local Setup (Alternative)
 
-If not using dev container, ensure your local environment matches the CI configuration in `.github/workflows/ci.yml`.
+If not using dev container, ensure your local environment matches the CI configuration in `.github/workflows/gate.yml`.
 
 ## How to Contribute
 
