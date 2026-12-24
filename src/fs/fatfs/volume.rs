@@ -14,6 +14,15 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+/// The dirty marks as this mount knows them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mark {
+    Clean,
+    Dirty,
+    /// Clearing them failed: set them again before the next write.
+    Unknown,
+}
+
 /// A mounted FAT32 volume together with its staged changes.
 ///
 /// Mutating operations only stage; `flush` writes them. A failed operation
@@ -25,8 +34,8 @@ pub struct FatVolume<'d> {
     pub(super) staged: Staged,
     pub(super) free_hint: u32,
     pub(super) now: FatTimestamp,
-    /// The dirty marks are set on disk.
-    pub(super) marked: bool,
+    /// What the dirty marks on disk say.
+    pub(super) mark: Mark,
     /// Why nothing may be written, if so.
     pub(super) read_only: Option<&'static str>,
     pub(super) report: RepairReport,
@@ -51,7 +60,7 @@ impl<'d> FatVolume<'d> {
             staged: Staged::default(),
             free_hint: FIRST_DATA_CLUSTER,
             now: FatTimestamp::default(),
-            marked: false,
+            mark: Mark::Clean,
             read_only: dev.read_only().then_some("the device is read-only"),
             report: RepairReport::default(),
         };
@@ -68,9 +77,11 @@ impl<'d> FatVolume<'d> {
     /// before the volume is dropped; it may be retried after an error.
     pub fn unmount(&mut self) -> Result<(), FatError> {
         self.flush()?;
-        if self.marked {
+        if self.mark != Mark::Clean {
+            // A failed clear may or may not have reached the card.
+            self.mark = Mark::Unknown;
             self.set_marks(false)?;
-            self.marked = false;
+            self.mark = Mark::Clean;
         }
         Ok(())
     }

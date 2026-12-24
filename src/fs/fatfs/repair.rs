@@ -11,6 +11,7 @@ use super::dir::{DIR_ENTRY_SIZE, MOVING, OFF_TENTHS};
 use super::directory::{Found, Slot};
 use super::fat::{FAT_BAD, FAT_FREE, FIRST_DATA_CLUSTER};
 use super::names::fold;
+use super::volume::Mark;
 use super::{FatError, FatVolume};
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -333,7 +334,7 @@ impl FatVolume<'_> {
 
     fn repair(&mut self, survey: Survey) -> Result<(), FatError> {
         self.set_marks(true)?;
-        self.marked = true;
+        self.mark = Mark::Dirty;
         self.fat.mirror(self.disk, &self.geo)?;
         for &(dir, parent) in &survey.parents {
             self.set_dotdot(dir, parent)?;

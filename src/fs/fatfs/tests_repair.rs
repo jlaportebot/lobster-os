@@ -545,3 +545,19 @@ fn a_name_that_cannot_be_shown_is_kept_and_reached_by_its_short_name() {
         .count();
     assert_eq!(live, 0, "long-name slots left behind");
 }
+
+#[test]
+fn writes_after_a_failed_unmount_are_marked_dirty_again() {
+    let disk = TestDisk::formatted();
+    let mut vol = FatVolume::mount(&disk, 0).unwrap();
+    vol.write_file("/a", b"a").unwrap();
+    vol.flush().unwrap();
+    // The barrier that would make the clean mark durable.
+    disk.fail_barrier.set(disk.barriers.get() + 1);
+    assert!(vol.unmount().is_err());
+    vol.write_file("/b", b"b").unwrap();
+    vol.flush().unwrap();
+    assert_eq!(state_bits(&disk), (true, true));
+    vol.unmount().unwrap();
+    assert_eq!(state_bits(&disk), (false, false));
+}

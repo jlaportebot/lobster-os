@@ -13,6 +13,7 @@
 use super::disk::Block;
 use super::fat::FAT_FREE;
 use super::staged::Step;
+use super::volume::Mark;
 use super::{FatError, FatVolume};
 use alloc::collections::BTreeMap;
 
@@ -42,9 +43,9 @@ impl FatVolume<'_> {
     }
 
     fn flush_phases(&mut self) -> Result<(), FatError> {
-        if !self.marked && !self.staged.is_empty() {
+        if self.mark != Mark::Dirty && !self.staged.is_empty() {
             self.set_marks(true)?;
-            self.marked = true;
+            self.mark = Mark::Dirty;
         }
         self.flush_data()?;
         self.flush_new_entries()?;
