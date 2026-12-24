@@ -317,6 +317,10 @@ fn usable_ram_of(dtb: u64) -> crate::memory::ramlist::Ram {
 }
 
 /// Kernel initialization entry point — called by the binary
+/// Delay of the first timer tick after boot.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+const FIRST_TICK_US: u64 = 500_000;
+
 /// This is the real kernel initialization for AArch64
 #[cfg(target_arch = "aarch64")]
 pub fn kernel_main(dtb_ptr: *const u8) -> ! {
@@ -647,6 +651,8 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     // 10. Start scheduler and services
     crate::println!("[sched] Starting scheduler...");
     crate::sched::init();
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    crate::sched::thread::init();
 
     // 11. Initialize SMP (bring up secondary cores)
     crate::println!("[smp] Starting secondary cores...");
@@ -903,20 +909,10 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     }
     #[cfg(feature = "qemu_raspi5b")]
     {
-        // S3: preemptive ticking via the architectural EL1 physical timer
-        // (the only timer QEMU raspi5b implements; bcm2712 wires CNTP to
-        // GIC PPI 29). First tick delayed 500ms so it lands in the idle
-        // main loop, not mid-boot. The frame-backed exception path makes
-        // EL0-taken ticks safe (the old live-register eret raced nested
-        // exceptions AND the coop-exit wrote past its frame via a u64
-        // element-offset bug — fixed).
-        unsafe {
-            crate::arch::gic::Gic::enable_ppi(29);
-            crate::arch::gic::Gic::set_priority(29, 0x00);
-            crate::arch::gic::Gic::set_config(29, 0b10);
-            crate::arch::gic::Gic::set_priority_mask(0xFF);
-            crate::arch::timer::Timer::enable_arch_timer(500);
-        }
+        // The tick is one alarm of the thread timer. First one delayed 500ms
+        // so that it lands in the idle main loop, not mid-boot.
+        #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+        crate::sched::thread::start_tick(FIRST_TICK_US);
         crate::sched::set_preempt(true);
         crate::println!("[boot] QEMU build: PREEMPTIVE ticks via arch timer (PPI 29, 10ms)");
     }
@@ -994,6 +990,10 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
             crate::drivers::power_mgmt::PowerManager::pet_watchdog();
             watchdog_counter = 0;
         }
+
+        // This loop is the first thread: let the others have their turn.
+        #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+        crate::sched::thread::yield_now();
 
         let work_end_us = crate::arch::timer::Timer::system_time_us();
         crate::wm::frame_probe::record(loop_start_us, work_end_us);

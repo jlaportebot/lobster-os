@@ -142,6 +142,16 @@ _boot:
     add     x10, x21, #1
     madd    x8, x9, x10, x8
     mov     sp, x8
+    // This core's entry of __kstack_limits for CHECK_KERNEL_SP, until a
+    // thread switch (sched::kstack) replaces it: the lowest SP an IRQ may
+    // find and the span above it.
+    ldr     x9, =__stack_stride
+    sub     x9, x9, #GUARD_BYTES
+    sub     x9, x9, #IRQ_HEADROOM_BYTES
+    sub     x10, x8, x9
+    ldr     x11, =__kstack_limits
+    add     x11, x11, x21, lsl #4
+    stp     x10, x9, [x11]
     mrs     x8, CPACR_EL1
     orr     x8, x8, #(3 << 20)    // FP/SIMD at EL0 and EL1
     msr     CPACR_EL1, x8
@@ -284,6 +294,14 @@ __boot_l0_low:    .skip PAGE_BYTES
 __boot_l0_high:   .skip PAGE_BYTES
 __boot_l1_ram:    .skip PAGE_BYTES
 __boot_l1_device: .skip PAGE_BYTES
+    .popsection
+
+// What CHECK_KERNEL_SP compares SP with. In .data: core 0 fills its entry
+// before it zeroes BSS.
+    .pushsection .data.kstack_limits, "aw"
+    .balign 16
+    .global __kstack_limits
+__kstack_limits:  .skip CORE_COUNT * 16
     .popsection
 
 // The empty TTBR0 root. Nothing writes it, so it lives with the constants.
@@ -445,24 +463,17 @@ exception_vector_table:
     mrs     x0, TPIDR_EL1
 .endm
 
-// First thing on an IRQ or FIQ from EL1: make sure SP points into this core's
-// stack with headroom for the handler. If it does not (overflow, or SP gone
-// wild), halt on the emergency stack.
+// First thing on an IRQ or FIQ from EL1: make sure SP points into the running
+// stack with headroom for the handler (__kstack_limits, one pair per core). If
+// it does not (overflow, or SP gone wild), halt on the emergency stack.
 .macro CHECK_KERNEL_SP
     PARK_X0_X1
     CORE_ID x0
-    ldr     x1, =__stack_stride
-    mul     x0, x0, x1
-    adrp    x1, __stack_start
-    add     x1, x1, :lo12:__stack_start
-    add     x1, x1, x0                    // this core's guard page
-    mov     x0, sp
-    sub     x0, x0, x1
-    sub     x0, x0, #GUARD_BYTES          // wraps if SP is in or below the guard
-    sub     x0, x0, #IRQ_HEADROOM_BYTES   // wraps if the headroom is gone
-    ldr     x1, =__stack_stride
-    sub     x1, x1, #GUARD_BYTES
-    sub     x1, x1, #IRQ_HEADROOM_BYTES
+    adrp    x1, __kstack_limits
+    add     x1, x1, :lo12:__kstack_limits
+    add     x1, x1, x0, lsl #4
+    ldp     x0, x1, [x1]                  // lowest SP allowed, span above it
+    sub     x0, sp, x0                    // wraps if SP is below it
     cmp     x0, x1
     b.hi    .Lbad_stack
     UNPARK_X0_X1

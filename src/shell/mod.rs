@@ -571,6 +571,31 @@ fn clock_start_timer(secs: &str) {
     }
 }
 
+/// `schedtest [max_late_us | overflow]`: the scheduler's self-test.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+fn cmd_schedtest(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
+    use crate::sched::schedtest;
+    /// How late a sleep may end unless the caller says otherwise.
+    const MAX_LATE_US: u64 = 2000;
+    let argument = (argc >= 2).then(|| args[1]);
+    if argument == Some("overflow") {
+        schedtest::overflow();
+        return 1;
+    }
+    let bound = argument.map_or(Some(MAX_LATE_US), |text| text.parse().ok());
+    let Some(max_late_us) = bound else {
+        out.puts("usage: schedtest [max_late_us | overflow]\r\n");
+        return 1;
+    };
+    let passed = schedtest::run(max_late_us, &mut |line| {
+        out.puts(line);
+        out.puts("\r\n");
+    });
+    let status = i32::from(!passed);
+    out.puts(&alloc::format!("schedtest: exit status {status}\r\n"));
+    status
+}
+
 /// `frametimes [reset]`: percentiles of the desktop's frame timing.
 fn cmd_frametimes(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     use crate::wm::frame_probe;
@@ -639,6 +664,8 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             }
         }
         "frametimes" => cmd_frametimes(args, argc, out),
+        #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+        "schedtest" => cmd_schedtest(args, argc, out),
         "frames" => {
             let (total, used, _) = crate::memory::frame_alloc::stats();
             out.puts(&alloc::format!(
@@ -4072,12 +4099,10 @@ fn cmd_preempt(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                         // the arch timer itself.
                         Uart10::puts("preempt: GIC+PMR on, timer NOT armed\r\n");
                     } else {
-                        // Arm the EL1 physical timer, 10ms period
-                        // First tick delayed 500ms so it lands while
-                        // the main loop idles (a 10ms first tick races
-                        // the command-return path — observed as the
-                        // abort-at-VA-0 storm). Handler re-arms at 10ms.
-                        crate::arch::timer::Timer::enable_arch_timer(500);
+                        // First tick delayed 500ms so it lands while the
+                        // main loop idles.
+                        #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+                        crate::sched::thread::start_tick(500_000);
                         Uart10::puts("preempt: architectural timer ON (PPI 29, 10ms slice)\r\n");
                     }
                     // Unmask IRQs + record mode for the main loop
@@ -4085,8 +4110,9 @@ fn cmd_preempt(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                     crate::arch::cpu::enable_irqs();
                 }
                 "off" => {
-                    // Mask the timer IRQ source: CTL Imask=1, Enable=0
-                    core::arch::asm!("msr CNTP_CTL_EL0, xzr");
+                    // The timer stays on for thread alarms.
+                    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+                    crate::sched::thread::stop_tick();
                     crate::sched::set_preempt(false);
                     Uart10::puts("preempt: architectural timer OFF\r\n");
                 }

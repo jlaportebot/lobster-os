@@ -319,8 +319,21 @@ pub unsafe extern "C" fn handle_irq_el0(
     unsafe { finish_cooperative_return(regs, elr, spsr, true, snapshot) };
 }
 
-/// GIC PPI carrying the EL1 physical timer (CNTP) on QEMU raspi5b.
-const TIMER_PPI: u32 = 29;
+/// GIC interrupt of the EL1 physical timer (CNTP): QEMU's raspi5b wires it to
+/// PPI 29, a BCM2712 to the architectural PPI 30.
+pub const TIMER_PPI: u32 = if cfg!(feature = "qemu_raspi5b") {
+    29
+} else {
+    30
+};
+
+/// The timer woke what was due; true when the old loop's tick was among it.
+fn timer_alarms() -> bool {
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    return sched::thread::on_timer_irq();
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+    false
+}
 
 /// IRQ handler for IRQs taken at EL1 — hardware interrupts + timer ticks.
 /// Kernel code is never preempted by the timer: this path always resumes
@@ -340,14 +353,18 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
         return u32::MAX;
     }
 
-    let _is_timer_irq = irq_id == 29 || (64..=67).contains(&irq_id);
+    let _is_timer_irq = irq_id == TIMER_PPI || (64..=67).contains(&irq_id);
 
     match irq_id {
         0..=15 => {
             // SGI (Software Generated Interrupt) — these are IPIs
             crate::smp::handle_ipi(irq_id);
         }
-        29 => {
+        TIMER_PPI => {
+            if !timer_alarms() {
+                gic::Gic::end_of_interrupt(irq_id);
+                return u32::MAX;
+            }
             // On QEMU raspi5b the bcm2712 wiring routes the EL1 physical
             // timer (CNTP) to PPI 29 — the BCM system-timer MMIO does not
             // exist there. On real hardware this is the BCM timer.
@@ -357,8 +374,6 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             if n < 5 {
                 crate::println!("[irq] timer tick #{}", n);
             }
-            #[cfg(feature = "qemu_raspi5b")]
-            crate::arch::timer::Timer::handle_arch_timer_irq();
             #[cfg(not(feature = "qemu_raspi5b"))]
             crate::arch::timer::Timer::handle_irq();
             // Drive scheduler from timer tick
@@ -368,6 +383,7 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             crate::smp::runqueue::on_core_timer_tick(core_id);
             crate::smp::balance::on_timer_tick();
         }
+        #[cfg(feature = "qemu_raspi5b")]
         30 => {
             // Virtual timer (CNTV) — bcm2712 wiring routes it to PPI 30.
             // Used when 'preempt on virt' selects the virtual timer.

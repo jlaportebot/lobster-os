@@ -16,17 +16,30 @@ use crate::net::dhcp;
 use crate::println;
 use core::arch::asm;
 
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod clock;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+mod context;
+pub mod dispatch;
 pub mod dlinker;
 pub mod elf;
 pub mod init;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod kstack;
 pub mod policy;
 pub mod preempt;
 pub mod process;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod schedtest;
 pub mod shared_lib;
 pub mod signal;
 pub mod syscall;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod thread;
 pub mod timerq;
 pub mod uaccess;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod wait;
 pub mod waitstate;
 
 /// Maximum number of concurrent tasks

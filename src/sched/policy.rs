@@ -22,6 +22,12 @@ impl Tid {
         Self(((generation as u32) << SLOT_BITS) | slot as u32)
     }
 
+    /// The name as one number, for reports.
+    #[must_use]
+    pub const fn number(self) -> u32 {
+        self.0
+    }
+
     /// Index into the thread table.
     #[must_use]
     pub const fn slot(self) -> usize {
