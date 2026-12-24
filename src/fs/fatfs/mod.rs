@@ -85,55 +85,12 @@ pub struct FatEntry {
 #[cfg(test)]
 mod tests {
     use super::dir::DIR_ENTRY_SIZE;
+    use super::tests_disk::TestDisk;
     use super::*;
-    use crate::fs::block_dev::{BlockDevice, BlockError};
-    use crate::fs::fatfs::tests_support::formatted_image;
-    use alloc::vec::Vec;
-    use core::cell::RefCell;
-
-    struct RamDisk(RefCell<Vec<u8>>);
-    impl RamDisk {
-        fn new(image: Vec<u8>) -> Self {
-            RamDisk(RefCell::new(image))
-        }
-    }
-    impl BlockDevice for RamDisk {
-        fn read_block(&self, block: u64, buf: &mut [u8; 512]) -> Result<(), BlockError> {
-            let data = self.0.borrow();
-            let start = block as usize * 512;
-            let slice = data
-                .get(start..start + 512)
-                .ok_or(BlockError::InvalidBlock)?;
-            buf.copy_from_slice(slice);
-            Ok(())
-        }
-        fn write_block(&self, block: u64, buf: &[u8; 512]) -> Result<(), BlockError> {
-            let mut data = self.0.borrow_mut();
-            let start = block as usize * 512;
-            let slice = data
-                .get_mut(start..start + 512)
-                .ok_or(BlockError::InvalidBlock)?;
-            slice.copy_from_slice(buf);
-            Ok(())
-        }
-        fn flush(&self) -> Result<(), BlockError> {
-            Ok(())
-        }
-        fn block_size(&self) -> usize {
-            512
-        }
-        fn total_blocks(&self) -> u64 {
-            self.0.borrow().len() as u64 / 512
-        }
-        fn name(&self) -> &str {
-            "fatfs-test-ram-disk"
-        }
-    }
 
     #[test]
     fn mount_valid_volume() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let vol = FatVolume::mount(&disk, 0).expect("mount");
         assert_eq!(vol.label(), "LOBSTER");
         assert_eq!(vol.cluster_size(), 512);
@@ -141,8 +98,7 @@ mod tests {
 
     #[test]
     fn read_root_dir() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         let entries = vol.read_dir("/").expect("read_dir");
         assert!(entries.is_empty());
@@ -150,8 +106,7 @@ mod tests {
 
     #[test]
     fn stat_file() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         let entry = vol.stat("/").expect("stat root");
         assert!(entry.is_dir);
@@ -160,8 +115,7 @@ mod tests {
 
     #[test]
     fn write_read_round_trip() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         vol.write_file("/hello.txt", b"world").expect("write");
         let data = vol.read_file("/hello.txt").expect("read");
@@ -170,8 +124,7 @@ mod tests {
 
     #[test]
     fn overwrite_replaces() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         vol.write_file("/f.txt", b"old").expect("write1");
         vol.write_file("/f.txt", b"new").expect("write2");
@@ -181,8 +134,7 @@ mod tests {
 
     #[test]
     fn create_and_remove_dir() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         vol.create_dir("/sub").expect("mkdir");
         let entries = vol.read_dir("/").expect("read_dir");
@@ -193,8 +145,7 @@ mod tests {
 
     #[test]
     fn remove_non_empty_dir_fails() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         vol.create_dir("/sub").expect("mkdir");
         vol.write_file("/sub/file.txt", b"x").expect("write");
@@ -203,8 +154,7 @@ mod tests {
 
     #[test]
     fn rename_file() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         vol.write_file("/a.txt", b"data").expect("write");
         vol.rename("/a.txt", "/b.txt").expect("rename");
@@ -214,8 +164,7 @@ mod tests {
 
     #[test]
     fn rename_dir_updates_dotdot() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         vol.create_dir("/old").expect("mkdir");
         vol.write_file("/old/inner.txt", b"hi").expect("write");
@@ -227,8 +176,7 @@ mod tests {
 
     #[test]
     fn error_kinds() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         vol.create_dir("/docs").expect("mkdir");
         assert_eq!(vol.create_dir("/docs"), Err(FatError::AlreadyExists));
@@ -259,8 +207,7 @@ mod tests {
 
     #[test]
     fn free_clusters_reflects_allocations() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         let before = vol.free_clusters().expect("free");
         vol.write_file("/f.bin", &vec![0xAA; 100_000])
@@ -271,8 +218,7 @@ mod tests {
 
     #[test]
     fn flush_persists() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         {
             let mut vol = FatVolume::mount(&disk, 0).expect("mount");
             vol.write_file("/persist.txt", b"data").expect("write");
@@ -287,16 +233,14 @@ mod tests {
 
     #[test]
     fn read_file_on_dir_is_error() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         assert_eq!(vol.read_file("/"), Err(FatError::IsADirectory));
     }
 
     #[test]
     fn long_names_preserved() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         let long = "A very long file name that needs several LFN entries.markdown";
         vol.write_file(&format!("/{long}"), b"content")
@@ -309,8 +253,7 @@ mod tests {
 
     #[test]
     fn case_insensitive_lookup() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         vol.write_file("/Hello.TXT", b"x").expect("write");
         let data = vol.read_file("/hello.txt").expect("read");
@@ -321,8 +264,7 @@ mod tests {
 
     #[test]
     fn dir_growth_past_one_cluster() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         let mut vol = FatVolume::mount(&disk, 0).expect("mount");
         vol.create_dir("/many").expect("mkdir");
         for i in 0..200 {
@@ -338,8 +280,7 @@ mod tests {
         // Enough long-named files to spill the directory into a third cluster,
         // then remount: every entry must be listed and no 0x00 slot may appear
         // before the last used one (a premature end-of-directory).
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         {
             let mut vol = FatVolume::mount(&disk, 0).expect("mount");
             vol.create_dir("/many").expect("mkdir");
@@ -389,8 +330,7 @@ mod tests {
 
     #[test]
     fn multiple_write_ops_then_flush_then_remount() {
-        let image = formatted_image();
-        let disk = RamDisk::new(image);
+        let disk = TestDisk::formatted();
         {
             let mut vol = FatVolume::mount(&disk, 0).expect("mount");
             vol.create_dir("/newdir").expect("mkdir");
