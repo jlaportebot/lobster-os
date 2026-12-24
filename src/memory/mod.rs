@@ -3,12 +3,17 @@
 pub mod asid;
 pub mod aspace;
 pub mod cache;
+pub mod devmap;
 pub mod frame_alloc;
 pub mod heap;
+pub mod kmap;
 pub mod mmu;
 pub mod oom;
+pub mod paging;
 pub mod process_vmem;
+pub mod ramlist;
 pub mod vmem;
+pub mod vmmap;
 
 /// Physical address
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -67,6 +72,21 @@ impl VirtAddr {
 pub const PAGE_SIZE: u64 = 4096;
 pub const PAGE_SHIFT: u64 = 12;
 
+// The layout of a process's half of the address space (ADR 0003), in one place.
+
+/// Lowest address a process may use.
+pub const USER_WINDOW_START: u64 = 0x1_0000;
+/// One past the highest address a process may use.
+pub const USER_WINDOW_END: u64 = 0x7FFF_FFFF_F000;
+/// Load base of position-independent programs; the in-tree programs link here.
+pub const USER_CODE_START: u64 = 0x1000_0000;
+/// Start of a process's heap.
+pub const USER_HEAP_START: u64 = 0x2000_0000;
+/// Top of the initial user stack, which grows down.
+pub const USER_STACK_TOP: u64 = 0x7F00_0000;
+/// Bytes of user stack mapped at load.
+pub const USER_STACK_SIZE: u64 = 0x10_0000;
+
 /// Kernel address space layout
 /// BCM2712 has up to 8GB RAM mapped starting at physical 0x0.
 /// We use a direct physical map at a high virtual address.
@@ -82,10 +102,17 @@ pub const fn phys_to_virt(paddr: PhysAddr) -> VirtAddr {
     VirtAddr::new(paddr.0 + PHYS_MAP_OFFSET)
 }
 
-/// Convert direct-mapped virtual address back to physical
+/// Physical address behind a kernel address, or `None` when it is not in the
+/// linear map: heap, device-window and user addresses have no fixed offset,
+/// so handing one to hardware would be a silent corruption.
 #[inline]
-pub const fn virt_to_phys(vaddr: VirtAddr) -> PhysAddr {
-    PhysAddr::new(vaddr.0 - PHYS_MAP_OFFSET)
+#[must_use]
+pub const fn virt_to_phys(vaddr: VirtAddr) -> Option<PhysAddr> {
+    if vaddr.0 >= PHYS_MAP_OFFSET && vaddr.0 < HEAP_START {
+        Some(PhysAddr::new(vaddr.0 - PHYS_MAP_OFFSET))
+    } else {
+        None
+    }
 }
 
 /// Kernel image virtual addresses (identity-mapped at first, then switched)
@@ -97,3 +124,26 @@ pub const HEAP_SIZE: u64 = 256 * 1024 * 1024; // 256 MB
 
 /// Device memory (MMIO) is mapped at a fixed high address
 pub const DEVICE_MAP_START: u64 = 0xFFFF_C000_0000_0000;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn linear_map_addresses_convert_both_ways() {
+        let pa = PhysAddr::new(0x1234_5000);
+        assert_eq!(virt_to_phys(phys_to_virt(pa)), Some(pa));
+    }
+
+    #[test]
+    fn heap_device_and_user_addresses_have_no_physical_address() {
+        for va in [
+            HEAP_START,
+            DEVICE_MAP_START + 0x7D00_0000,
+            0x8_0000,
+            0x4000_0000,
+        ] {
+            assert_eq!(virt_to_phys(VirtAddr::new(va)), None, "{va:#x}");
+        }
+    }
+}

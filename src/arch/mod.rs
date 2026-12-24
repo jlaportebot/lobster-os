@@ -5,6 +5,8 @@ pub mod cpu;
 #[cfg(target_arch = "aarch64")]
 pub mod exception;
 #[cfg(target_arch = "aarch64")]
+pub mod fatal;
+#[cfg(target_arch = "aarch64")]
 pub mod gic;
 #[cfg(target_arch = "aarch64")]
 pub mod timer;

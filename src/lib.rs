@@ -289,8 +289,26 @@ pub use crate::sync::Spinlock;
 // Linker symbols for kernel boundaries (defined in linker script)
 extern "C" {
     static __kernel_end: u64;
-    static __bss_start: u64;
-    static __bss_end: u64;
+}
+
+/// The usable RAM listed by the device tree mapped at `dtb`.
+#[cfg(target_arch = "aarch64")]
+fn usable_ram_of(dtb: u64) -> crate::memory::ramlist::Ram {
+    use crate::memory::{devmap, ramlist};
+    // SAFETY: `dtb::parse` accepted the tree, so its header is readable.
+    let head = unsafe { core::slice::from_raw_parts(dtb as *const u8, 8) };
+    let size = ramlist::blob_size(head).expect("[boot] no device tree");
+    // SAFETY: the firmware placed `size` bytes of device tree here.
+    let blob = unsafe { core::slice::from_raw_parts(dtb as *const u8, size) };
+    let blob_at = crate::memory::virt_to_phys(crate::memory::VirtAddr::new(dtb))
+        .expect("[boot] device tree outside the linear map");
+    let ram =
+        ramlist::usable_ram(blob, blob_at.0, devmap::WINDOWS).expect("[boot] bad device tree");
+    assert!(
+        ram.mapped.end() != 0,
+        "[boot] the device tree lists no usable RAM"
+    );
+    ram
 }
 
 /// Kernel initialization entry point — called by the binary
@@ -321,23 +339,11 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::arch::cpu::read_sp()
     );
 
-    // 2. Zero BSS
-    let bss_start = unsafe { &__bss_start as *const u64 as u64 };
-    let bss_end = unsafe { &__bss_end as *const u64 as u64 };
-    let bss_size = bss_end - bss_start;
-    unsafe {
-        core::ptr::write_bytes(bss_start as *mut u8, 0, bss_size as usize);
-    }
-    crate::println!(
-        "[boot] BSS zeroed: {:#010x}..{:#010x} ({} bytes)",
-        bss_start,
-        bss_end,
-        bss_size
-    );
-
     // 2b. Parse DTB early for memory detection (16GB Pi 5 variant support)
     crate::println!("[dtb] Parsing device tree (early)...");
-    crate::dtb::parse(dtb_ptr as u64);
+    // Firmware hands over a physical address.
+    let dtb = crate::memory::phys_to_virt(PhysAddr::new(dtb_ptr as u64));
+    crate::dtb::parse(dtb.0);
 
     // 3. GIC
     crate::println!("[gic] Initializing GIC-400...");
@@ -358,25 +364,15 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // 6. Memory Management (Phase 2) — enable MMU
     let kernel_phys_start = 0x80000u64; // kernel8.img load address
-    let kernel_end = unsafe { &__kernel_end as *const u64 as u64 };
+    let kernel_end_virt =
+        crate::memory::VirtAddr::new(unsafe { &__kernel_end as *const u64 as u64 });
+    let kernel_end = crate::memory::virt_to_phys(kernel_end_virt)
+        .expect("[boot] kernel image outside the linear map")
+        .0;
     let kernel_size = kernel_end - kernel_phys_start;
-    // RAM size detection: DTB first, then feature-based defaults
-    // Pi 5 16GB variant reports full memory via DTB /memory/reg
-    #[cfg(feature = "qemu_raspi5b")]
-    let ram_size = 4 * 1024 * 1024 * 1024u64;
-    #[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-    let ram_size = 2 * 1024 * 1024 * 1024u64;
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    let ram_size = {
-        // Try DTB-detected memory first (supports 1/2/4/8/16GB variants)
-        let dtb_mem = crate::dtb::get_memory_size();
-        if dtb_mem > 0 {
-            dtb_mem
-        } else {
-            // Fallback: 8GB default for Pi 5
-            8 * 1024 * 1024 * 1024u64
-        }
-    };
+    // The RAM to map and allocate from, taken from the device tree once.
+    let ram = usable_ram_of(dtb.0);
+    let ram_size = ram.mapped.end();
 
     crate::println!(
         "[boot] Kernel: {:#010x}..{:#010x} ({} KB)",
@@ -387,14 +383,14 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // Initialize MMU (this will set up page tables and enable virtual memory)
     unsafe {
-        crate::memory::mmu::init(kernel_phys_start, kernel_size, ram_size);
+        crate::memory::mmu::init(ram.mapped.as_slice());
 
         // Now running with virtual memory enabled!
         // Switch to high VA kernel addresses (the identity map is still there
         // for transition, but we'll use the direct phys map from now on)
 
         // Initialize frame allocator
-        crate::memory::frame_alloc::init(ram_size, kernel_end);
+        crate::memory::frame_alloc::init(ram.free.as_slice(), kernel_end);
 
         // Initialize heap
         crate::println!("[boot] About to init heap...");
@@ -439,9 +435,11 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::println!("[boot] Region 3 registered.");
         crate::println!("[boot] Registering region 4 (devices)...");
         crate::memory::vmem::register_region(crate::memory::vmem::MemoryRegion {
-            virt_start: crate::memory::VirtAddr::new(crate::memory::DEVICE_MAP_START),
-            phys_start: crate::memory::PhysAddr::new(0x10_0000_0000),
-            size: 0x1_0000_0000,
+            virt_start: crate::memory::VirtAddr::new(crate::memory::devmap::mmio(
+                crate::memory::devmap::SOC_PHYS_BASE,
+            )),
+            phys_start: crate::memory::PhysAddr::new(crate::memory::devmap::SOC_PHYS_BASE),
+            size: crate::memory::devmap::SOC_PHYS_SIZE,
             flags: crate::memory::vmem::PTE_DEVICE,
             name: "devices",
         });
@@ -450,23 +448,14 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     crate::println!("[boot] Memory regions registered, continuing boot...");
 
-    // Initialize UART: keep using physical addresses via TTBR0 identity map.
-    // The TTBR0 identity map covers 0x7C00_0000-0x7E00_0000 as device memory,
-    // so the physical UART at 0x7D00_1000 works after MMU enable.
-    // We skip init_virtual() and let the UART driver use physical addresses.
-    crate::println!("[boot] Using physical UART via TTBR0 identity map");
-
-    // GIC: keep using physical addresses via identity map.
-    // The TTBR0 identity map covers 0x7C00_0000-0x7E00_0000,
-    // and we also mapped the GIC at VA=pysical in TTBR0.
-    // No init_virtual needed — physical addresses work.
-    crate::println!("[gic] Re-initializing GIC-400 (physical addresses)...");
+    // The GIC and timer are set up again now that the final tables are live.
+    crate::println!("[gic] Re-initializing GIC-400...");
     unsafe {
         crate::arch::gic::Gic::init();
     }
     crate::println!("[gic] GIC-400 distributor + CPU interface enabled");
 
-    // 5. Timer - NOW uses virtual addresses (System timer at 0x10_7C00_3000 in DEVICE_MAP)
+    // 5. Timer
     crate::println!("[timer] Initializing system timer...");
     unsafe {
         crate::arch::timer::Timer::init();

@@ -626,6 +626,10 @@ fn run_builtin_out(cmd: &str, args: [&str; MAX_ARGS], argc: usize, out: &ShellOu
             ));
             0
         }
+        "vmmap" => {
+            out.puts(&crate::memory::vmmap::report());
+            0
+        }
         "aspace" => {
             out.puts(&alloc::format!(
                 "aspace: root={:#x} asid={}\r\n",
@@ -1802,7 +1806,7 @@ fn cmd_cpu(out: &ShellOut) {
     unsafe {
         core::arch::asm!("mrs {}, MPIDR_EL1", out(reg) mpidr);
     }
-    let core_id = mpidr & 0xFF;
+    let core_id = crate::arch::cpu::core_id();
     out.puts(&alloc::format!(
         "Core ID: {} (MPIDR={:#x})\r\n",
         core_id,
@@ -4486,8 +4490,8 @@ fn cmd_which(args: [&str; MAX_ARGS], argc: usize) -> i32 {
     }
     // All commands are built-in shell commands
     let builtin = [
-        "help", "clear", "cursor", "uptime", "frames", "aspace", "mem", "ps", "kill", "echo",
-        "version", "cpu", "timer", "login", "su", "sudo", "passwd", "useradd", "userdel",
+        "help", "clear", "cursor", "uptime", "frames", "aspace", "vmmap", "mem", "ps", "kill",
+        "echo", "version", "cpu", "timer", "login", "su", "sudo", "passwd", "useradd", "userdel",
         "groupadd", "groupdel", "id", "whoami", "yield", "test", "set", "export", "unset", "env",
         "printenv", "history", "cat", "ls", "cd", "home", "pwd", "mkdir", "rm", "mv", "chmod",
         "chown", "touch", "cp", "head", "tail", "wc", "du", "df", "free", "which", "uname", "date",
@@ -5970,6 +5974,7 @@ const COMMANDS: &[&str] = &[
     "uptime",
     "frames",
     "aspace",
+    "vmmap",
     "lock",
     "logout",
     "random",

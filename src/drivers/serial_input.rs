@@ -8,6 +8,8 @@
 
 use crate::cmdline::{LineError, LineQueue, SerialLine};
 use crate::drivers::uart::Uart10;
+#[cfg(target_arch = "aarch64")]
+use crate::memory::devmap::{mmio, UART_RX_PHYS};
 use crate::shell::history::{self, Recall};
 use crate::sync::spinlock::Spinlock;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -55,13 +57,7 @@ pub unsafe fn init() {
     input().clear();
     ECHO_ENABLED = true;
 
-    // UART base address — QEMU uses 0x7D00_1000, real Pi 5 uses 0x10_7D00_1000
-    #[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-    const UART10_BASE: u64 = 0x7D00_1000;
-    #[cfg(feature = "qemu_raspi5b")]
-    const UART10_BASE: u64 = 0x7D00_1000;
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    const UART10_BASE: u64 = 0x10_7D00_1000;
+    const UART10_BASE: u64 = mmio(UART_RX_PHYS);
 
     const UART_IMSC: u64 = UART10_BASE + 0x038;
     const UART_ICR: u64 = UART10_BASE + 0x044;
@@ -91,12 +87,7 @@ pub unsafe fn init() {}
 /// Called from IRQ handler when UART10 interrupt fires
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn handle_irq() {
-    #[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-    const UART10_BASE: u64 = 0x7D00_1000;
-    #[cfg(feature = "qemu_raspi5b")]
-    const UART10_BASE: u64 = 0x7D00_1000;
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    const UART10_BASE: u64 = 0x10_7D00_1000;
+    const UART10_BASE: u64 = mmio(UART_RX_PHYS);
     const UART_DR: u64 = UART10_BASE;
     const UART_FR: u64 = UART10_BASE + 0x018;
     const UART_RIS: u64 = UART10_BASE + 0x03C;
