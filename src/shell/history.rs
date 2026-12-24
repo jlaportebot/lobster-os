@@ -13,6 +13,59 @@ pub const PATH: &str = "/home/user/.lobster_history";
 pub const MAX_ENTRIES: usize = 100;
 /// Largest history file; the oldest commands go first.
 pub const MAX_FILE_BYTES: usize = 8 * 1024;
+/// Only the owner may read or write the history file.
+const FILE_MODE: u32 = 0o600;
+/// Parts of a variable or query name that mark its value as secret.
+const SECRET_NAMES: &[&str] = &["auth", "key", "pass", "secret", "token"];
+
+/// Whether a command carries a password, token or key in its arguments, so
+/// that its line must not be kept. Every position is looked at, to see
+/// through `sudo`.
+pub fn takes_secret(args: &[&str]) -> bool {
+    (0..args.len()).any(|start| names_secret(&args[start..]))
+}
+
+/// Like [`takes_secret`] for the command starting at `words`.
+fn names_secret(words: &[&str]) -> bool {
+    match words {
+        ["wifi", "connect" | "save", _, _, ..] | ["gh", "auth", ..] => true,
+        ["login" | "su" | "passwd", _, _, ..] => true,
+        ["useradd", options @ ..] => options.iter().any(|o| o.starts_with("-p")),
+        ["set" | "export", value, ..] => value
+            .split_once('=')
+            .is_some_and(|(name, _)| is_secret_name(name)),
+        ["curl" | "wget", options @ ..] => options.iter().any(|o| is_secret_option(o)),
+        _ => false,
+    }
+}
+
+/// Whether a `curl` or `wget` word carries credentials.
+fn is_secret_option(word: &str) -> bool {
+    let has_userinfo = word
+        .split_once("://")
+        .is_some_and(|(_, rest)| rest.split('/').next().is_some_and(|h| h.contains('@')));
+    let has_query = word.split(['?', '&']).skip(1).any(|pair| {
+        pair.split_once('=')
+            .is_some_and(|(name, _)| is_secret_name(name))
+    });
+    let is_flag = ["-u", "-H", "--user", "--header", "--password"]
+        .iter()
+        .any(|flag| word.starts_with(flag));
+    has_userinfo || has_query || is_flag
+}
+
+/// Whether a variable or query parameter of this name holds a secret.
+fn is_secret_name(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    SECRET_NAMES.iter().any(|part| name.contains(part))
+}
+
+/// Keep the history file to its owner.
+fn make_private() {
+    if let Err(err) = vfs::chmod(PATH, FILE_MODE) {
+        crate::println!("history: cannot protect {}: {:?}", PATH, err);
+    }
+}
 
 /// The remembered commands, oldest first.
 #[derive(Default)]
@@ -142,8 +195,9 @@ pub fn record(line: &str) {
     let Some(Some(text)) = changed else {
         return;
     };
-    if let Err(err) = vfs::write_file(PATH, text.as_bytes()) {
-        crate::println!("history: cannot save {}: {:?}", PATH, err);
+    match vfs::write_file(PATH, text.as_bytes()) {
+        Ok(_) => make_private(),
+        Err(err) => crate::println!("history: cannot save {}: {:?}", PATH, err),
     }
 }
 
@@ -216,5 +270,39 @@ mod tests {
         assert_eq!(recall.newer(&history).as_deref(), Some("two"));
         assert_eq!(recall.newer(&history).as_deref(), Some("dr"));
         assert_eq!(recall.newer(&history), None);
+    }
+
+    #[test]
+    fn lines_with_secrets_are_not_recorded_and_the_file_is_private() {
+        let _guard = crate::test_support::serial_guard();
+        vfs::init();
+        let _ = vfs::mkdir("/home");
+        let _ = vfs::mkdir("/home/user");
+        clear_for_test();
+        for line in [
+            "wifi connect Home hunter2",
+            "wifi save Home hunter2",
+            "useradd -m -p hunter2 alice",
+            "sudo useradd -p hunter2 alice",
+            "gh auth login hunter2",
+            "login root hunter2",
+            "su root hunter2",
+            "passwd root hunter2",
+            "export API_TOKEN=hunter2",
+            "set wifi_password=hunter2",
+            "curl http://me:hunter2@example.com/",
+            "wget http://example.com/?token=hunter2",
+            "curl -H Authorization:hunter2 http://example.com/",
+            "echo a | wifi connect Home hunter2",
+        ] {
+            crate::shell::execute_for_gui(line);
+            assert!(entries().iter().all(|e| !e.contains("hunter2")), "{line}");
+        }
+        for line in ["wifi connect Open", "useradd -m bob", "export EDITOR=vi"] {
+            crate::shell::execute_for_gui(line);
+            assert_eq!(entries().last().map(String::as_str), Some(line));
+        }
+        let mode = vfs::stat(PATH).map(|meta| meta.permissions);
+        assert_eq!(mode, Some(0o600));
     }
 }
