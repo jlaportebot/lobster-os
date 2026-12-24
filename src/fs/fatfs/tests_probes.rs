@@ -1,7 +1,7 @@
 //! The critic's probes (findings B1, M1-M8) as tests.
 
 use super::dir::build_entry_set;
-use super::tests_disk::{assert_clean, cluster_offset, set_fat, snapshot, TestDisk, BLOCK};
+use super::tests_disk::{assert_clean, cluster_offset, set_fat, snapshot, Image, TestDisk, BLOCK};
 use super::{FatError, FatTimestamp, FatVolume};
 use alloc::string::String;
 use alloc::vec;
@@ -12,9 +12,10 @@ const ATTR_LFN: u8 = 0x0F;
 const EOC: u32 = 0x0FFF_FFFF;
 
 /// Raw 32-byte slots of a one-cluster directory.
-fn raw_slots(image: &[u8], cluster: u32) -> Vec<Vec<u8>> {
+fn raw_slots(image: &Image, cluster: u32) -> Vec<Vec<u8>> {
     let at = cluster_offset(image, cluster);
-    image[at..at + BLOCK]
+    image
+        .bytes(at..at + BLOCK)
         .chunks(ENTRY)
         .map(<[u8]>::to_vec)
         .collect()
@@ -74,15 +75,11 @@ fn m1_flush_retry_after_io_error_finishes_the_job() {
 fn assert_boot_untouched(fs_info: u16) {
     let disk = TestDisk::formatted();
     disk.patch(48, &fs_info.to_le_bytes());
-    let boot = disk.image()[..BLOCK].to_vec();
+    let boot = disk.bytes(0..BLOCK);
     let mut vol = FatVolume::mount(&disk, 0).unwrap();
     vol.write_file("/a.txt", b"data").unwrap();
     vol.unmount().unwrap();
-    assert_eq!(
-        &disk.image()[..BLOCK],
-        &boot[..],
-        "boot sector, FSInfo={fs_info}"
-    );
+    assert_eq!(disk.bytes(0..BLOCK), boot, "boot sector, FSInfo={fs_info}");
     assert_eq!(vol.read_file("/a.txt"), Ok(b"data".to_vec()));
 }
 
