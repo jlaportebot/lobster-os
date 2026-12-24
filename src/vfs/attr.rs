@@ -1,6 +1,6 @@
 //! `stat`, `access`, `chmod`, `chown`, `utimes`, `truncate` and `statfs`.
 
-use crate::vfs::cred::{Cred, MAY_WRITE};
+use crate::vfs::cred::{Cred, MAY_EXEC, MAY_WRITE};
 use crate::vfs::inode::{Inode, SetAttr};
 use crate::vfs::mount::Location;
 use crate::vfs::path::{Ctx, PathAt};
@@ -85,8 +85,13 @@ impl Vfs {
     pub fn access(&self, ctx: &Ctx, at: PathAt<'_>, mask: u32) -> Result<()> {
         let found = self.resolve(ctx, at, true)?;
         let inode = found.inode()?;
-        if mask & MAY_WRITE != 0 && inode.kind() == FileKind::Regular {
-            found.mnt.require_writable()?;
+        if inode.kind() == FileKind::Regular {
+            if mask & MAY_WRITE != 0 {
+                found.mnt.require_writable()?;
+            }
+            if mask & MAY_EXEC != 0 && found.mnt.flags.no_exec {
+                return Err(Errno::EACCES);
+            }
         }
         ctx.cred.access(&inode.attr(), mask)
     }
