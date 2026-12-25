@@ -109,6 +109,7 @@ fn clipped(target: &FramebufferInfo, rect: Rect) -> FramebufferInfo {
 
 /// Repaint the clip rectangle of `target`: `background` wherever no window
 /// hides it, then the `windows`, given bottom-most first.
+#[inline(never)]
 pub fn compose(
     target: &FramebufferInfo,
     windows: &[WindowView],
@@ -180,6 +181,7 @@ const CHUNK: usize = 256;
 
 /// The surface scaled (nearest pixel) into the window's rectangle and faded;
 /// only animations take this path.
+#[inline(never)]
 fn draw_scaled(target: &FramebufferInfo, window: &WindowView) {
     let (source_w, source_h) = window.source;
     let first_row = target.clip_y0.saturating_sub(window.y);

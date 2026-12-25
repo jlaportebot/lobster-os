@@ -430,6 +430,7 @@ fn draw_snap_preview(target: &FramebufferInfo) {
 }
 
 /// Shell layers drawn above the windows.
+#[inline(never)]
 fn draw_overlays(target: &FramebufferInfo) {
     crate::wm::panel::draw(target);
     crate::wm::start_menu::draw(target);
