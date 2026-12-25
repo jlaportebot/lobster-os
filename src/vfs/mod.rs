@@ -107,7 +107,9 @@ impl Vfs {
         self.mounts.attach(target, fs, flags)
     }
 
-    /// Unmount the volume whose root is at `at`, after syncing it.
+    /// Unmount the volume whose root is at `at`, after syncing it. Nothing
+    /// is forgotten unless the mount really goes, and the names of the file
+    /// system only with its last mount.
     ///
     /// # Errors
     /// `EBUSY` while anything holds a place in it, `EINVAL` when `at` is not
@@ -116,8 +118,11 @@ impl Vfs {
         let found = self.resolve(ctx, at, true)?;
         let dev = found.inode()?.dev();
         self.sync_volume(dev, &*found.mnt.fs)?;
-        self.dcache.purge(dev);
-        self.mounts.detach(found).map(drop)
+        let gone = self.mounts.detach(found)?;
+        if !self.mounts.shows(&gone.root) {
+            self.dcache.purge(dev);
+        }
+        Ok(())
     }
 
     fn sync_volume(&self, dev: u64, fs: &dyn FileSystem) -> Result<()> {

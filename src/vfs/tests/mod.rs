@@ -1,5 +1,6 @@
 //! Host tests of the file layer.
 
+mod critic;
 mod disk;
 mod files;
 mod fs;

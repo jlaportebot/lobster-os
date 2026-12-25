@@ -244,19 +244,26 @@ impl DentryCache {
         drop((old_parent, replaced));
     }
 
-    /// Drop every name of volume `dev`.
+    /// Drop every name of volume `dev` that nothing holds. Leaves go first,
+    /// which frees their directories for the next round.
     pub fn purge(&self, dev: u64) {
-        let mut removed = Vec::new();
-        {
-            let mut names = self.names.lock();
-            let keys: Vec<Key> = names
-                .map
-                .iter()
-                .filter(|(_, entry)| entry.dev == dev)
-                .map(|(key, _)| key.clone())
-                .collect();
-            removed.extend(keys.iter().filter_map(|key| names.take(key)));
+        loop {
+            let removed = self.take_unused(dev);
+            if removed.is_empty() {
+                return;
+            }
+            drop(removed);
         }
-        drop(removed);
+    }
+
+    fn take_unused(&self, dev: u64) -> Vec<Entry> {
+        let mut names = self.names.lock();
+        let keys: Vec<Key> = names
+            .map
+            .iter()
+            .filter(|(_, e)| e.dev == dev && Arc::strong_count(&e.dentry) == 1)
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.iter().filter_map(|key| names.take(key)).collect()
     }
 }

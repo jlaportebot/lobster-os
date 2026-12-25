@@ -29,16 +29,20 @@ pub struct Mount {
 }
 
 impl Mount {
-    fn new(fs: Arc<dyn FileSystem>, flags: MountFlags, on: Option<Location>) -> Result<Arc<Mount>> {
+    fn new(
+        fs: Arc<dyn FileSystem>,
+        root: Arc<Dentry>,
+        flags: MountFlags,
+        on: Option<Location>,
+    ) -> Arc<Mount> {
         static NEXT: AtomicU64 = AtomicU64::new(1);
-        let root = Dentry::root(fs.root()?);
-        Ok(Arc::new(Mount {
+        Arc::new(Mount {
             id: NEXT.fetch_add(1, Ordering::Relaxed),
             fs,
             root,
             flags,
             on,
-        }))
+        })
     }
 
     fn is_on(&self, mnt: u64, dentry: &Dentry) -> bool {
@@ -94,7 +98,8 @@ pub struct MountTable {
 
 impl MountTable {
     pub fn new(root_fs: Arc<dyn FileSystem>, flags: MountFlags) -> Result<Self> {
-        let root = Mount::new(root_fs, flags, None)?;
+        let dentry = Dentry::root(root_fs.root()?);
+        let root = Mount::new(root_fs, dentry, flags, None);
         Ok(MountTable {
             mounts: Spinlock::new(alloc::vec![root]),
         })
@@ -159,9 +164,23 @@ impl MountTable {
         if !target.inode()?.is_dir() {
             return Err(Errno::ENOTDIR);
         }
-        let mnt = Mount::new(fs, flags, Some(target))?;
+        let inode = fs.root()?;
+        // A file system mounted again shares its tree of names: one dentry
+        // per name, however it is reached.
+        let shown = self.all().into_iter().find_map(|m| {
+            let same = m.root.inode().is_some_and(|i| Arc::ptr_eq(i, &inode));
+            same.then(|| m.root.clone())
+        });
+        let root = shown.unwrap_or_else(|| Dentry::root(inode));
+        let mnt = Mount::new(fs, root, flags, Some(target));
         self.mounts.lock().push(mnt);
         Ok(())
+    }
+
+    /// Whether some mount still shows the tree under `root`.
+    pub fn shows(&self, root: &Arc<Dentry>) -> bool {
+        let mounts = self.mounts.lock();
+        mounts.iter().any(|m| Arc::ptr_eq(&m.root, root))
     }
 
     /// Detach the mount whose root `at` is and hand it back.
