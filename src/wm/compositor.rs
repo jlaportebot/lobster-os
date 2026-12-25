@@ -1567,12 +1567,12 @@ fn fill_back_buffer_rect_with_wallpaper(
             if seg_w == 0 {
                 continue;
             }
-            let mut seg: [u32; 1920] = [0; 1920];
-            crate::wm::wallpaper::paint_row(&fb, x, py, &mut seg[..seg_w]);
             let idx = (py * pitch + x) as usize;
             let back_buf_size = *BACK_BUF_SIZE.lock();
             if idx + seg_w <= back_buf_size / 4 {
-                core::ptr::copy_nonoverlapping(seg.as_ptr(), back_buf.add(idx), seg_w);
+                // Painted in place: a row buffer would be 8 KiB of stack.
+                let row = core::slice::from_raw_parts_mut(back_buf.add(idx), seg_w);
+                crate::wm::wallpaper::paint_row(&fb, x, py, row);
             }
         }
     }

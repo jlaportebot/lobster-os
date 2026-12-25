@@ -246,7 +246,8 @@ const BRIGHT_WHITE: u32 = 0xFFFFFF;
 
 /// Screen buffer - 2D grid of cells
 pub struct ScreenBuffer {
-    pub cells: [[Cell; 80]; 25],
+    /// On the heap: 32 KiB held by value would fill a kernel thread's stack.
+    pub cells: alloc::boxed::Box<[[Cell; 80]; 25]>,
     pub cursor_row: usize,
     pub cursor_col: usize,
     pub cursor_row_saved: usize,
@@ -259,12 +260,14 @@ pub struct ScreenBuffer {
 
 impl ScreenBuffer {
     pub fn new() -> Self {
-        let mut cells = [[Cell::new(); 80]; 25];
-        for row in cells.iter_mut() {
-            for cell in row.iter_mut() {
-                *cell = Cell::new();
-            }
+        let mut cells = alloc::boxed::Box::<[[Cell; 80]; 25]>::new_uninit();
+        let first = cells.as_mut_ptr().cast::<Cell>();
+        for index in 0..80 * 25 {
+            // SAFETY: the box holds 80 * 25 contiguous cells and index stays below that.
+            unsafe { first.add(index).write(Cell::new()) };
         }
+        // SAFETY: the loop above wrote every cell.
+        let cells = unsafe { cells.assume_init() };
         Self {
             cells,
             cursor_row: 0,

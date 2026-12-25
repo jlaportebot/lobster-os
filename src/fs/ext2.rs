@@ -67,6 +67,12 @@ pub const EXT2_TIND_BLOCK: usize = 14;
 /// Largest supported block size; every scratch block buffer is this big.
 const MAX_BLOCK_SIZE: usize = 4096;
 
+/// A zeroed buffer of the largest block size. On the heap: a few of these
+/// nested in one call would fill a thread's stack.
+fn block_buf() -> alloc::vec::Vec<u8> {
+    alloc::vec![0u8; MAX_BLOCK_SIZE]
+}
+
 /// `s_log_block_size` of the largest supported block size (1024 << 2).
 const MAX_LOG_BLOCK_SIZE: u32 = 2;
 
@@ -280,9 +286,11 @@ pub struct Ext2FileSystem {
     pub inodes_per_group: u32,
     pub inode_size: u16,
     pub num_groups: u32,
-    pub superblock: Ext2Superblock,
-    pub group_descs: [Ext2GroupDesc; MAX_BLOCK_GROUPS],
-    pub(crate) inode_cache: [InodeCacheEntry; INODE_CACHE_SIZE],
+    pub superblock: alloc::boxed::Box<Ext2Superblock>,
+    /// `MAX_BLOCK_GROUPS` entries. This and the inode cache live on the heap:
+    /// by value the filesystem would not fit a thread's stack.
+    pub group_descs: alloc::vec::Vec<Ext2GroupDesc>,
+    pub(crate) inode_cache: alloc::vec::Vec<InodeCacheEntry>,
     pub inode_cache_idx: usize,
     /// Block bitmap cache, one full bitmap block per group. A group's entry
     /// stays empty until `bitmap_loaded` says it was read from disk.
@@ -292,7 +300,7 @@ pub struct Ext2FileSystem {
     pub bitmap_loaded: [bool; MAX_BLOCK_GROUPS],
     pub inode_bitmap_loaded: [bool; MAX_BLOCK_GROUPS],
     /// In-memory write-ahead ring (see the journal section below)
-    journal_entries: [JournalEntry; JOURNAL_SIZE],
+    journal_entries: alloc::vec::Vec<JournalEntry>,
     journal_data: alloc::vec::Vec<[u8; JOURNAL_BLOCK_SIZE]>,
     journal_head: usize,
     journal_tail: usize,
@@ -780,9 +788,9 @@ impl Ext2FileSystem {
         sb: &Ext2Superblock,
         block_size: u32,
         num_groups: usize,
-    ) -> Result<[Ext2GroupDesc; MAX_BLOCK_GROUPS], VfsError> {
+    ) -> Result<alloc::vec::Vec<Ext2GroupDesc>, VfsError> {
         let gdt_size = num_groups * GROUP_DESC_SIZE;
-        let mut gdt_buf = [0u8; MAX_BLOCK_SIZE];
+        let mut gdt_buf = block_buf();
         if num_groups > MAX_BLOCK_GROUPS || gdt_size > gdt_buf.len() {
             println!("[ext2] Too many block groups ({})", num_groups);
             return Err(VfsError::OutOfMemory);
@@ -794,7 +802,7 @@ impl Ext2FileSystem {
             gdt_block * block_size as u64,
             &mut gdt_buf[..gdt_size],
         )?;
-        let mut group_descs = [Ext2GroupDesc::default(); MAX_BLOCK_GROUPS];
+        let mut group_descs = alloc::vec![Ext2GroupDesc::default(); MAX_BLOCK_GROUPS];
         for (i, desc) in group_descs.iter_mut().enumerate().take(num_groups) {
             // SAFETY: Ext2GroupDesc is repr(C, packed) plain-old-data and the
             // slice holds GROUP_DESC_SIZE bytes for every group below num_groups.
@@ -846,9 +854,9 @@ impl Ext2FileSystem {
             inodes_per_group,
             inode_size,
             num_groups,
-            superblock,
+            superblock: alloc::boxed::Box::new(superblock),
             group_descs,
-            inode_cache: [InodeCacheEntry {
+            inode_cache: alloc::vec![InodeCacheEntry {
                 inode_num: 0,
                 inode: unsafe { core::mem::zeroed() },
                 dirty: false,
@@ -859,7 +867,7 @@ impl Ext2FileSystem {
             inode_bitmaps: (0..num_groups_usize).map(|_| Vec::new()).collect(),
             bitmap_loaded: [false; MAX_BLOCK_GROUPS],
             inode_bitmap_loaded: [false; MAX_BLOCK_GROUPS],
-            journal_entries: [JournalEntry {
+            journal_entries: alloc::vec![JournalEntry {
                 entry_type: JournalEntryType::None,
                 block_num: 0,
                 inode_num: 0,
@@ -1272,7 +1280,7 @@ impl Ext2FileSystem {
             if block_no == 0 {
                 continue;
             }
-            let mut buf = [0u8; MAX_BLOCK_SIZE];
+            let mut buf = block_buf();
             read_block(self, block_no, &mut buf[..bs])?;
             if scan_block(&buf[..bs], block_no, visit)? {
                 break;
@@ -1342,7 +1350,7 @@ impl Ext2FileSystem {
     /// slot or the slack after a live entry. Returns whether it fit.
     fn insert_into_block(&mut self, block_no: u64, entry: &NewDirEntry) -> Result<bool, VfsError> {
         let bs = self.block_size as usize;
-        let mut buf = [0u8; MAX_BLOCK_SIZE];
+        let mut buf = block_buf();
         read_block(self, block_no, &mut buf[..bs])?;
         let need = dirent_size(entry.name.len());
         let mut pos = 0;
@@ -1383,7 +1391,7 @@ impl Ext2FileSystem {
             self.write_inode(dir_ino, dir)?;
         }
         let block_no = allocated?;
-        let mut buf = [0u8; MAX_BLOCK_SIZE];
+        let mut buf = block_buf();
         put_dirent(&mut buf, 0, bs, entry);
         write_block(self, block_no, &buf[..bs])?;
         dir.i_size = (((index + 1) * bs as u64) as u32).to_le();
@@ -1405,7 +1413,7 @@ impl Ext2FileSystem {
     fn unlink_dir_entry(&mut self, dir_ino: u32, name: &str) -> Result<DirEntryLoc, VfsError> {
         let loc = self.find_dir_entry(dir_ino, name)?;
         let bs = self.block_size as usize;
-        let mut buf = [0u8; MAX_BLOCK_SIZE];
+        let mut buf = block_buf();
         read_block(self, loc.block_no, &mut buf[..bs])?;
         let rec_len = parse_dirent(&buf[..bs], loc.pos)?.rec_len;
         match loc.prev_pos {
@@ -1425,7 +1433,7 @@ impl Ext2FileSystem {
     fn retarget_dir_entry(&mut self, dir_ino: u32, name: &str, ino: u32) -> Result<(), VfsError> {
         let loc = self.find_dir_entry(dir_ino, name)?;
         let bs = self.block_size as usize;
-        let mut buf = [0u8; MAX_BLOCK_SIZE];
+        let mut buf = block_buf();
         read_block(self, loc.block_no, &mut buf[..bs])?;
         buf[loc.pos..loc.pos + 4].copy_from_slice(&ino.to_le_bytes());
         write_block(self, loc.block_no, &buf[..bs])
@@ -1490,7 +1498,7 @@ impl Ext2FileSystem {
     ) -> Result<(), VfsError> {
         let bs = self.block_size as usize;
         let block_no = self.alloc_logical_block(dir, 0)?;
-        let mut buf = [0u8; MAX_BLOCK_SIZE];
+        let mut buf = block_buf();
         let dot = NewDirEntry {
             ino,
             name: b".",
@@ -1641,7 +1649,7 @@ impl Ext2FileSystem {
 
     /// Read a 32-bit pointer from an indirect block at the given index.
     fn read_indirect_ptr(&self, block_num: u64, index: u64) -> Result<u32, VfsError> {
-        let mut buf = [0u8; 4096];
+        let mut buf = block_buf();
         read_block(self, block_num, &mut buf[..self.block_size as usize])?;
         let ptrs_per_block = self.block_size as usize / 4;
         let idx = index as usize;
@@ -1659,7 +1667,7 @@ impl Ext2FileSystem {
 
     /// Write a 32-bit pointer into an indirect block at the given index.
     fn write_indirect_ptr(&self, block_num: u64, index: u64, ptr: u32) -> Result<(), VfsError> {
-        let mut buf = [0u8; 4096];
+        let mut buf = block_buf();
         read_block(self, block_num, &mut buf[..self.block_size as usize])?;
         let idx = index as usize;
         let ptrs_per_block = self.block_size as usize / 4;
@@ -1699,7 +1707,7 @@ impl Ext2FileSystem {
     /// (512-byte sectors, indirect blocks included).
     fn alloc_inode_block(&mut self, inode: &mut Ext2Inode) -> Result<u64, VfsError> {
         let block = self.alloc_block()?;
-        let zeroes = [0u8; MAX_BLOCK_SIZE];
+        let zeroes = block_buf();
         write_block(self, block, &zeroes[..self.block_size as usize])?;
         let sectors = u32::from_le(inode.i_blocks) + self.sectors_per_block();
         inode.i_blocks = sectors.to_le();
@@ -1781,7 +1789,7 @@ impl Ext2FileSystem {
         keep_from: u64,
     ) -> Result<bool, VfsError> {
         let bs = self.block_size as usize;
-        let mut buf = [0u8; MAX_BLOCK_SIZE];
+        let mut buf = block_buf();
         read_block(self, table, &mut buf[..bs])?;
         let child_span = self.ptrs_per_block().pow(depth as u32 - 1);
         let mut changed = false;
@@ -1847,7 +1855,7 @@ impl Ext2FileSystem {
                 continue;
             }
 
-            let mut block_buf = [0u8; 4096];
+            let mut block_buf = block_buf();
             read_block(self, block_num, &mut block_buf[..self.block_size as usize])?;
 
             let chunk = (self.block_size as usize - offset_in_block).min(to_read - bytes_read);
@@ -1919,7 +1927,7 @@ impl Ext2FileSystem {
     /// Read-modify-write part of one data block.
     fn store_chunk(&mut self, block: u64, in_block: usize, data: &[u8]) -> Result<(), VfsError> {
         let bs = self.block_size as usize;
-        let mut block_buf = [0u8; MAX_BLOCK_SIZE];
+        let mut block_buf = block_buf();
         read_block(self, block, &mut block_buf[..bs])?;
         block_buf[in_block..in_block + data.len()].copy_from_slice(data);
         if self.journal_enabled {
@@ -2527,7 +2535,7 @@ pub fn mkfs(
         )
     };
     // Zero-fill a full block for the superblock area
-    let mut sb_block = [0u8; 4096];
+    let mut sb_block = block_buf();
     let copy_len = sb_bytes.len().min(sb_block.len());
     sb_block[..copy_len].copy_from_slice(&sb_bytes[..copy_len]);
 
@@ -2555,7 +2563,7 @@ pub fn mkfs(
 
     // Calculate block layout per group
     // Per group: block_bitmap(1) + inode_bitmap(1) + inode_table(inode_table_blocks) + data
-    let mut gdt_buf = [0u8; 4096]; // Support up to 128 groups * 32 bytes = 4096
+    let mut gdt_buf = block_buf(); // Support up to 128 groups * 32 bytes = 4096
     for g in 0..num_groups as usize {
         let group_base = (g as u32 * blocks_per_group) + first_data_block;
 
@@ -2649,7 +2657,7 @@ pub fn mkfs(
         }
 
         // Write the bitmap (pad to block_size)
-        let mut bitmap_block_buf = [0u8; 4096];
+        let mut bitmap_block_buf = block_buf();
         let copy_len = (block_size as usize).min(bitmap_block_buf.len());
         bitmap_block_buf[..bitmap.len().min(copy_len)]
             .copy_from_slice(&bitmap[..bitmap.len().min(copy_len)]);
@@ -2687,7 +2695,7 @@ pub fn mkfs(
             }
         }
 
-        let mut ibm_block_buf = [0u8; 4096];
+        let mut ibm_block_buf = block_buf();
         ibm_block_buf[..inode_bitmap.len().min(copy_len)]
             .copy_from_slice(&inode_bitmap[..inode_bitmap.len().min(copy_len)]);
         dev_write(
@@ -2703,7 +2711,7 @@ pub fn mkfs(
 
         // Zero the entire inode table
         let table_size = inode_table_blocks as usize * block_size as usize;
-        let zero_buf = [0u8; 4096];
+        let zero_buf = block_buf();
         let mut written = 0u64;
         while written < table_size as u64 {
             let chunk = (table_size as u64 - written).min(block_size as u64) as usize;
@@ -2768,7 +2776,7 @@ pub fn mkfs(
             let root_data_block_num = group_base + 1 + 1 + inode_table_blocks;
             let root_data_offset = root_data_block_num as u64 * block_size as u64;
 
-            let mut dir_block = [0u8; 4096];
+            let mut dir_block = block_buf();
             // "." entry
             let dot_entry = Ext2DirEntry {
                 inode: EXT2_ROOT_INO.to_le(),
@@ -2811,7 +2819,7 @@ pub fn mkfs(
                 // Re-read, set bit, re-write bitmap
                 let mut updated_bitmap = bitmap;
                 updated_bitmap[bm_byte] |= 1 << bm_bit;
-                let mut updated_buf = [0u8; 4096];
+                let mut updated_buf = block_buf();
                 updated_buf[..updated_bitmap.len().min(copy_len)]
                     .copy_from_slice(&updated_bitmap[..updated_bitmap.len().min(copy_len)]);
                 dev_write(
