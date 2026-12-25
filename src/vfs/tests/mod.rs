@@ -10,3 +10,4 @@ mod pagecache;
 mod rename;
 mod semantics;
 mod tmpfs;
+mod usermem;

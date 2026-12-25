@@ -53,6 +53,7 @@ pub mod path;
 pub mod rename;
 pub mod tmpfs;
 pub mod types;
+pub mod userbuf;
 pub mod wait;
 
 #[cfg(test)]

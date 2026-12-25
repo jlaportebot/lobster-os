@@ -8,9 +8,11 @@ use crate::vfs::open::flags::*;
 use crate::vfs::pageio::ReadAhead;
 use crate::vfs::path::Ctx;
 use crate::vfs::types::{Errno, FileKind, Result, Stat, MAX_FILE_SIZE};
+use crate::vfs::userbuf::{UserSink, UserSource};
 use crate::vfs::wait::SleepLock;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
+use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Status flags `fcntl(F_SETFL)` may change.
@@ -145,36 +147,57 @@ impl File {
     }
 
     pub fn read(&self, buf: &mut [u8]) -> Result<usize> {
-        self.require_readable()?;
         if let Some(ops) = &self.ops {
+            self.require_readable()?;
             return ops.read(buf, self.nonblock());
+        }
+        self.read_to(buf)
+    }
+
+    pub fn write(&self, buf: &[u8]) -> Result<usize> {
+        if let Some(ops) = &self.ops {
+            self.require_writable()?;
+            return ops.write(buf, self.nonblock());
+        }
+        self.write_from(buf)
+    }
+
+    /// `read` of cached data into memory that may fault.
+    ///
+    /// # Errors
+    /// As [`File::read`]; `EINVAL` for a file with operations of its own.
+    pub fn read_to<B: UserSink + ?Sized>(&self, buf: &mut B) -> Result<usize> {
+        self.require_readable()?;
+        if self.ops.is_some() {
+            return Err(Errno::EINVAL);
         }
         let inode = self.data()?;
         let mut cursor = self.cursor.lock();
         let offset = cursor.offset;
-        check_range(offset, buf.len())?;
-        let done = inode.read_at(offset, buf, &mut cursor.ahead)?;
+        check_range(offset, buf.size())?;
+        let done = inode.read_to(offset, buf, &mut cursor.ahead)?;
         cursor.offset += done as u64;
         Ok(done)
     }
 
-    pub fn write(&self, buf: &[u8]) -> Result<usize> {
+    /// `write` of cached data from memory that may fault.
+    ///
+    /// # Errors
+    /// As [`File::write`]; `EINVAL` for a file with operations of its own.
+    pub fn write_from<B: UserSource + ?Sized>(&self, buf: &B) -> Result<usize> {
         self.require_writable()?;
-        if let Some(ops) = &self.ops {
-            return ops.write(buf, self.nonblock());
+        if self.ops.is_some() {
+            return Err(Errno::EINVAL);
         }
         let inode = self.data()?;
         // As on Linux, an empty write does not even move to the end.
-        if buf.is_empty() {
+        if buf.size() == 0 {
             return Ok(0);
         }
         let mut cursor = self.cursor.lock();
-        check_range(cursor.offset, buf.len())?;
-        let (at, done) = if self.flags() & O_APPEND != 0 {
-            inode.append(buf)?
-        } else {
-            (cursor.offset, inode.write_at(cursor.offset, buf)?)
-        };
+        check_range(cursor.offset, buf.size())?;
+        let at = (self.flags() & O_APPEND == 0).then_some(cursor.offset);
+        let (at, done) = inode.write_from(at, buf)?;
         cursor.offset = at + done as u64;
         self.wrote(inode, done)?;
         Ok(done)
@@ -277,30 +300,84 @@ impl File {
     }
 
     /// Report entries from the current position until `emit` returns false;
-    /// that entry is reported again next time.
+    /// that entry is reported again next time. No lock is held while `emit`
+    /// runs: it may write to the caller's memory, which may fault.
     pub fn readdir(&self, mut emit: impl FnMut(DirEntry<'_>) -> bool) -> Result<()> {
         let location = self.location.as_ref().ok_or(Errno::ENOTDIR)?;
-        let inode = location.inode()?;
-        if !inode.is_dir() {
+        if !location.inode()?.is_dir() {
             return Err(Errno::ENOTDIR);
         }
+        let mut emitted = false;
+        loop {
+            let (mut last, batch) = match self.next_entries(location) {
+                Ok(found) => found,
+                Err(_) if emitted => return Ok(()),
+                Err(e) => return Err(e),
+            };
+            for entry in &batch {
+                if !emit(entry.borrowed()) {
+                    self.cursor.lock().offset = last;
+                    return Ok(());
+                }
+                last = entry.cookie;
+                emitted = true;
+            }
+            if batch.len() < READDIR_BATCH {
+                return Ok(());
+            }
+        }
+    }
+
+    /// The next entries and the cookie they follow; moves past them.
+    fn next_entries(&self, location: &Location) -> Result<(u64, Vec<OwnedEntry>)> {
+        let inode = location.inode()?;
         let mut cursor = self.cursor.lock();
         let _io = inode.io.lock();
         if inode.attr().nlink == 0 {
             return Err(Errno::ENOENT);
         }
-        let mut offset = cursor.offset;
-        let mut take = |entry: DirEntry<'_>| {
-            let cookie = entry.cookie;
-            let taken = emit(entry);
-            if taken {
-                offset = cookie;
+        let from = cursor.offset;
+        let mut batch = Vec::new();
+        list(location, from, &mut |entry: DirEntry<'_>| {
+            let room = batch.len() < READDIR_BATCH;
+            if room {
+                batch.push(OwnedEntry::from(entry));
             }
-            taken
-        };
-        let result = list(location, cursor.offset, &mut take);
-        cursor.offset = offset;
-        result
+            room
+        })?;
+        cursor.offset = batch.last().map_or(from, |e| e.cookie);
+        Ok((from, batch))
+    }
+}
+
+/// Entries `readdir` collects before it lets its locks go.
+const READDIR_BATCH: usize = 32;
+
+/// A [`DirEntry`] that outlives the directory's locks.
+struct OwnedEntry {
+    name: Vec<u8>,
+    ino: u64,
+    kind: FileKind,
+    cookie: u64,
+}
+
+impl OwnedEntry {
+    fn from(entry: DirEntry<'_>) -> Self {
+        OwnedEntry {
+            name: entry.name.to_vec(),
+            ino: entry.ino,
+            kind: entry.kind,
+            cookie: entry.cookie,
+        }
+    }
+
+    fn borrowed(&self) -> DirEntry<'_> {
+        DirEntry {
+            name: &self.name,
+            ino: self.ino,
+            kind: self.kind,
+            cookie: self.cookie,
+        }
     }
 }
 
