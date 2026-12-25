@@ -52,8 +52,7 @@ impl Vfs {
             return Err(Errno::ENOENT);
         }
         let child = make(inode)?;
-        let keep = dir.mnt.fs.cacheable();
-        let dentry = self.dcache.add(&dir.dentry, name, Some(child), keep);
+        let dentry = self.dcache.add(&dir.dentry, name, Some(child));
         let mnt = dir.mnt.clone();
         Ok(Location { mnt, dentry })
     }
@@ -164,9 +163,7 @@ impl Vfs {
             return Err(Errno::ENOENT);
         }
         dir.ops.link(dir, name, &target)?;
-        let keep = parent.dir.mnt.fs.cacheable();
-        self.dcache
-            .add(&parent.dir.dentry, name, Some(target), keep);
+        self.dcache.add(&parent.dir.dentry, name, Some(target));
         Ok(())
     }
 

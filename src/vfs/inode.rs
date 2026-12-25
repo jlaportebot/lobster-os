@@ -9,6 +9,7 @@
 
 use crate::sync::spinlock::Spinlock;
 use crate::vfs::cache::PageCache;
+use crate::vfs::dentry::Dentry;
 use crate::vfs::file::FileOps;
 use crate::vfs::page::PAGE_SIZE;
 use crate::vfs::page::{Page, PageCounts, PageData};
@@ -38,9 +39,10 @@ pub trait FileSystem: Send + Sync {
     /// Write out everything the file system holds back (the page cache has
     /// been written back before this is called).
     fn sync(&self) -> Result<()>;
-    /// Whether names may be cached. False for trees whose entries come and go
-    /// on their own, such as `/proc`.
-    fn cacheable(&self) -> bool {
+    /// Whether a remembered name still holds, asked on every use. A tree
+    /// whose entries come and go on their own, such as `/proc`, answers false
+    /// when the process is gone (and for names it did not find).
+    fn revalidate(&self, _dentry: &Dentry) -> bool {
         true
     }
 }

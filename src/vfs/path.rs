@@ -192,7 +192,9 @@ impl Vfs {
     /// The dentry of `name` in `dir`, negative if there is no such file.
     fn lookup(&self, dir: &Location, name: &[u8]) -> Result<Arc<Dentry>> {
         if let Some(found) = self.dcache.get(&dir.dentry, name) {
-            return Ok(found);
+            if dir.mnt.fs.revalidate(&found) {
+                return Ok(found);
+            }
         }
         let inode = dir.inode()?;
         let _io = inode.io.lock();
@@ -204,8 +206,11 @@ impl Vfs {
         if name.len() > NAME_MAX {
             return Err(Errno::ENAMETOOLONG);
         }
-        if let Some(found) = self.dcache.get(&dir.dentry, name) {
-            return Ok(found);
+        let known = self.dcache.get(&dir.dentry, name);
+        if let Some(found) = &known {
+            if dir.mnt.fs.revalidate(found) {
+                return Ok(found.clone());
+            }
         }
         let inode = dir.inode()?;
         let child = match inode.ops.lookup(inode, name) {
@@ -213,8 +218,16 @@ impl Vfs {
             Err(Errno::ENOENT) => None,
             Err(e) => return Err(e),
         };
-        let keep = dir.mnt.fs.cacheable();
-        Ok(self.dcache.add(&dir.dentry, name, child, keep))
+        // The same file under the same name stays the same dentry, so that
+        // mounts and directory identity hold.
+        let same = |old: &Arc<Dentry>| match (old.inode(), &child) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        match known.filter(same) {
+            Some(old) => Ok(old),
+            None => Ok(self.dcache.add(&dir.dentry, name, child)),
+        }
     }
 
     /// Resolve `at` to an existing file.

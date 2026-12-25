@@ -204,8 +204,5 @@ impl Vfs {
             self.dcache.unlink(&new.dir.dentry, new.name);
             self.dcache.move_to(&old.child, &new.dir.dentry, new.name);
         }
-        if !old.dir.mnt.fs.cacheable() {
-            self.dcache.forget(&new.dir.dentry, new.name);
-        }
     }
 }
