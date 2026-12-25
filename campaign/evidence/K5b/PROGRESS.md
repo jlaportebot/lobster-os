@@ -3,3 +3,4 @@ M1 M2 applied, gate pending: critic::a_tree_that_revalidates.., removed_director
 M3 done (035d831, which also holds the M5 tests and model ops)
 M4 applied
 minor list applied (except prepare_write undo, goes with M6)
+M7 written: critic::links_inside_links.., what_is_left_to_walk.. (gate pending)

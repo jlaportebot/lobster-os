@@ -12,6 +12,8 @@ use crate::vfs::open::flags::*;
 use crate::vfs::page::PAGE_SIZE;
 use crate::vfs::tmpfs::TmpFs;
 use crate::vfs::types::{Errno, StatFs};
+use alloc::format;
+use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
@@ -331,4 +333,41 @@ fn a_sparse_memory_file_reports_its_holes() {
     assert_eq!(seek(2 * PAGE, Whence::Hole), Ok(3 * PAGE));
     assert_eq!(seek(3 * PAGE, Whence::Data), Ok(5 * PAGE));
     assert_eq!(seek(5 * PAGE, Whence::Hole), Ok(5 * PAGE + 1));
+}
+
+#[test]
+fn links_inside_links_are_walked_without_recursion() {
+    let t = Tree::new();
+    t.mkdir("/d");
+    t.put("/d/end", b"x");
+    // Each target has the previous link in its middle: 40 nested levels.
+    let mut below = String::from("/d");
+    for i in 0..40 {
+        let at = format!("/l{i}");
+        let target = format!("{below}/.");
+        t.vfs
+            .symlink(&t.root, target.as_bytes(), t.root.path(&at))
+            .expect("symlink");
+        below = at;
+    }
+    assert!(t.stat("/l39/end").is_ok());
+    assert!(t.open("/l39/end", O_RDONLY).is_ok());
+}
+
+#[test]
+fn what_is_left_to_walk_stays_under_path_max() {
+    let t = Tree::new();
+    t.mkdir("/d");
+    t.put("/d/end", b"x");
+    let long = "./".repeat(1500);
+    t.vfs
+        .symlink(&t.root, format!("{long}d").as_bytes(), t.root.path("/a"))
+        .expect("symlink");
+    t.vfs
+        .symlink(&t.root, format!("{long}a").as_bytes(), t.root.path("/b"))
+        .expect("symlink");
+    assert!(t.stat("/a/end").is_ok());
+    let tail = "./".repeat(700);
+    let path = format!("/b/{tail}end");
+    assert_eq!(t.stat(&path).map(drop), Err(Errno::ENAMETOOLONG));
 }

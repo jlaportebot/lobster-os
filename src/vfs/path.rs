@@ -38,6 +38,14 @@ pub struct PathAt<'a> {
     pub path: &'a [u8],
 }
 
+/// The first component of `path` and what follows it, from its slash on.
+fn split_first(path: &[u8]) -> (&[u8], &[u8]) {
+    let from = path.iter().position(|&b| b != b'/').unwrap_or(path.len());
+    let path = &path[from..];
+    let to = path.iter().position(|&b| b == b'/').unwrap_or(path.len());
+    path.split_at(to)
+}
+
 /// The final component of a path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Last {
@@ -79,6 +87,10 @@ fn check_length(path: &[u8]) -> Result<()> {
 impl Vfs {
     /// Walk to the directory holding the last component of `at`. `links`
     /// counts the symbolic links followed by the whole request.
+    ///
+    /// No recursion, so that a chain of links cannot run the kernel stack
+    /// down: a link met on the way is replaced by its target in front of the
+    /// pieces still to walk, which together stay under `PATH_MAX`.
     pub(crate) fn walk_parent(
         &self,
         ctx: &Ctx,
@@ -86,35 +98,78 @@ impl Vfs {
         links: &mut usize,
     ) -> Result<Parent> {
         check_length(at.path)?;
-        let mut dir = if at.path[0] == b'/' {
-            self.mounts.top(ctx.root.clone())
-        } else {
-            at.dir.clone()
-        };
-        let slash = at.path.ends_with(b"/");
-        let mut parts = at.path.split(|&b| b == b'/').filter(|p| !p.is_empty());
-        let Some(mut current) = parts.next() else {
-            return Ok(Parent {
-                dir,
-                last: Last::Root,
-                slash,
-            });
-        };
-        for next in parts {
+        let mut dir = self.start(ctx, at.dir, at.path);
+        let mut rest = at.path.to_vec();
+        loop {
+            let (first, tail) = split_first(&rest);
+            let last = if first.is_empty() {
+                Last::Root
+            } else {
+                Last::parse(first)
+            };
+            if tail.iter().all(|&b| b == b'/') {
+                if !first.is_empty() {
+                    self.require_search(ctx, &dir)?;
+                }
+                let slash = rest.ends_with(b"/");
+                return Ok(Parent { dir, last, slash });
+            }
             let through = Parent {
                 dir,
-                last: Last::parse(current),
+                last,
                 slash: true,
             };
-            dir = self.finish(ctx, through, true, links)?;
-            current = next;
+            let used = rest.len() - tail.len();
+            dir = self.descend(ctx, through, &mut rest, used, links)?;
         }
-        self.require_search(ctx, &dir)?;
-        Ok(Parent {
-            dir,
-            last: Last::parse(current),
-            slash,
-        })
+    }
+
+    /// Step into a component that is not the last: `rest` loses it, or gains
+    /// the target of the link it names. Returns where to go on from.
+    fn descend(
+        &self,
+        ctx: &Ctx,
+        through: Parent,
+        rest: &mut Vec<u8>,
+        used: usize,
+        links: &mut usize,
+    ) -> Result<Location> {
+        let found = self.step(ctx, &through)?;
+        let inode = found.inode()?;
+        if inode.kind() == FileKind::Symlink {
+            let mut target = self.link_target(&found, links)?;
+            let from = self.start(ctx, &through.dir, &target);
+            target.extend_from_slice(&rest[used..]);
+            check_length(&target)?;
+            *rest = target;
+            Ok(from)
+        } else if inode.is_dir() {
+            rest.drain(..used);
+            Ok(found)
+        } else {
+            Err(Errno::ENOTDIR)
+        }
+    }
+
+    /// Where `path`, met in `dir`, starts.
+    fn start(&self, ctx: &Ctx, dir: &Location, path: &[u8]) -> Location {
+        if path.first() == Some(&b'/') {
+            self.mounts.top(ctx.root.clone())
+        } else {
+            dir.clone()
+        }
+    }
+
+    /// The target of the symbolic link `link`, counted against the limit.
+    fn link_target(&self, link: &Location, links: &mut usize) -> Result<Vec<u8>> {
+        *links += 1;
+        if *links > SYMLOOP_MAX {
+            return Err(Errno::ELOOP);
+        }
+        let inode = link.inode()?;
+        let target = inode.ops.readlink(inode)?;
+        check_length(&target)?;
+        Ok(target)
     }
 
     fn require_search(&self, ctx: &Ctx, dir: &Location) -> Result<()> {
@@ -158,12 +213,7 @@ impl Vfs {
         link: &Location,
         links: &mut usize,
     ) -> Result<Parent> {
-        *links += 1;
-        if *links > SYMLOOP_MAX {
-            return Err(Errno::ELOOP);
-        }
-        let inode = link.inode()?;
-        let target = inode.ops.readlink(inode)?;
+        let target = self.link_target(link, links)?;
         let at = PathAt { dir, path: &target };
         self.walk_parent(ctx, at, links)
     }
