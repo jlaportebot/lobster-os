@@ -3,7 +3,7 @@
 //! Handles IPv4 header parsing and building.
 //! No_std compatible - uses only core.
 
-use crate::net::eth::{EthernetFrame, ETHER_TYPE_IPV4};
+use crate::net::eth::{EthernetFrame, ETHER_TYPE_IPV4, HEADER_LEN as HEADER_LEN_ETH};
 use crate::net::genet;
 
 /// Protocol numbers
@@ -278,28 +278,61 @@ pub fn send_packet(
     identification: u16,
     payload: &[u8],
 ) {
-    let mut buffer = [0u8; 1500];
-    let total_len = build(
-        src,
-        dst,
-        protocol,
-        ttl,
-        identification,
-        payload,
-        &mut buffer,
-    );
-
     let mut eth_buf = [0u8; 1500];
-    let eth_len = EthernetFrame::build(
-        dst_mac,
-        src_mac,
-        ETHER_TYPE_IPV4,
-        &buffer[..total_len],
+    let eth_len = build_frame(
+        &Frame {
+            src_mac,
+            dst_mac,
+            src,
+            dst,
+            protocol,
+            ttl,
+            identification,
+        },
+        payload,
         &mut eth_buf,
     );
 
-    crate::println!("ipv4: sending {} bytes to {:?}", total_len, dst);
+    crate::println!(
+        "ipv4: sending {} bytes to {:?}",
+        eth_len.saturating_sub(HEADER_LEN_ETH),
+        dst
+    );
     let _ = genet::transmit(&eth_buf[..eth_len]);
+}
+
+/// Addresses and IPv4 fields of one outgoing frame.
+pub struct Frame<'a> {
+    pub src_mac: &'a [u8; 6],
+    pub dst_mac: &'a [u8; 6],
+    pub src: [u8; 4],
+    pub dst: [u8; 4],
+    pub protocol: u8,
+    pub ttl: u8,
+    pub identification: u16,
+}
+
+/// Build Ethernet and IPv4 headers around `payload` in the one buffer `out`,
+/// so that senders need no second copy on the stack. Returns the frame length,
+/// 0 if `out` is too small.
+pub fn build_frame(frame: &Frame, payload: &[u8], out: &mut [u8]) -> usize {
+    let Some(packet) = out.get_mut(HEADER_LEN_ETH..) else {
+        return 0;
+    };
+    let total_len = build(
+        frame.src,
+        frame.dst,
+        frame.protocol,
+        frame.ttl,
+        frame.identification,
+        payload,
+        packet,
+    );
+    if total_len == 0 {
+        return 0;
+    }
+    EthernetFrame::write_header(frame.dst_mac, frame.src_mac, ETHER_TYPE_IPV4, out);
+    HEADER_LEN_ETH + total_len
 }
 
 #[cfg(all(test, feature = "std"))]

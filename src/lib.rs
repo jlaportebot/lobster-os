@@ -310,57 +310,11 @@ fn usable_ram_of(dtb: u64) -> crate::memory::ramlist::Ram {
     ram
 }
 
-/// Kernel initialization entry point — called by the binary
-/// This is the real kernel initialization for AArch64
+/// MMU, frame allocator and heap. The RAM lists live in this frame, not in
+/// `kernel_main`'s, because there is no heap for them yet.
 #[cfg(target_arch = "aarch64")]
-pub fn kernel_main(dtb_ptr: *const u8) -> ! {
-    // 1. UART + Console first
-    unsafe {
-        crate::drivers::uart::Uart10::init();
-    }
-    crate::console::init();
-    crate::klog::init();
-
-    crate::println!();
-    crate::println!("╔══════════════════════════════════════╗");
-    crate::println!("║  LobsterOS v0.2.0                   ║");
-    crate::println!("║  Bare-metal Rust on BCM2712         ║");
-    crate::println!("║  Quad-core Cortex-A76 @ 2.4 GHz    ║");
-    crate::println!("║  For Raspberry Pi 5 (1-16GB)        ║");
-    crate::println!("╚══════════════════════════════════════╝");
-    crate::println!();
-
-    let el = crate::arch::cpu::current_el();
-    crate::println!("[boot] Current EL: EL{}", el);
-    crate::println!("[boot] DTB pointer: {:#018x}", dtb_ptr as u64);
-    crate::println!(
-        "[boot] Stack pointer: {:#018x}",
-        crate::arch::cpu::read_sp()
-    );
-
-    // 2b. Parse DTB early for memory detection (16GB Pi 5 variant support)
-    crate::println!("[dtb] Parsing device tree (early)...");
-    // Firmware hands over a physical address.
-    let dtb = crate::memory::phys_to_virt(PhysAddr::new(dtb_ptr as u64));
-    crate::dtb::parse(dtb.0);
-
-    // 3. GIC
-    crate::println!("[gic] Initializing GIC-400...");
-    unsafe {
-        crate::arch::gic::Gic::init();
-    }
-    crate::println!("[gic] GIC-400 distributor + CPU interface enabled");
-
-    // 4. Timer
-    crate::println!("[timer] Initializing system timer...");
-    unsafe {
-        crate::arch::timer::Timer::init();
-    }
-
-    // 5. IRQs stay disabled until MMU + virtual address setup is complete.
-    // Enabling IRQs before MMU would cause a Data Abort if a timer interrupt
-    // fires after the MMU is enabled but before device addresses are remapped.
-
+#[inline(never)]
+fn init_memory(dtb: u64) {
     // 6. Memory Management (Phase 2) — enable MMU
     let kernel_phys_start = 0x80000u64; // kernel8.img load address
     let kernel_end_virt =
@@ -370,7 +324,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         .0;
     let kernel_size = kernel_end - kernel_phys_start;
     // The RAM to map and allocate from, taken from the device tree once.
-    let ram = usable_ram_of(dtb.0);
+    let ram = usable_ram_of(dtb);
     let ram_size = ram.mapped.end();
 
     crate::println!(
@@ -395,7 +349,20 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::println!("[boot] About to init heap...");
         crate::memory::heap::init();
         crate::println!("[boot] Heap init done.");
+    }
 
+    register_memory_regions(kernel_phys_start, kernel_size, ram_size);
+
+    crate::println!("[boot] Memory regions registered, continuing boot...");
+}
+
+/// Record the kernel's fixed regions for the memory map.
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn register_memory_regions(kernel_phys_start: u64, kernel_size: u64, ram_size: u64) {
+    // SAFETY: called once, from `init_memory` on core 0 before anything
+    // else runs, so nothing reads the region table meanwhile.
+    unsafe {
         // Register memory regions for the memory map
         crate::println!("[boot] About to register memory regions...");
         crate::println!(
@@ -444,28 +411,12 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         });
         crate::println!("[boot] Region 4 registered.");
     }
+}
 
-    crate::println!("[boot] Memory regions registered, continuing boot...");
-
-    // The GIC and timer are set up again now that the final tables are live.
-    crate::println!("[gic] Re-initializing GIC-400...");
-    unsafe {
-        crate::arch::gic::Gic::init();
-    }
-    crate::println!("[gic] GIC-400 distributor + CPU interface enabled");
-
-    // 5. Timer
-    crate::println!("[timer] Initializing system timer...");
-    unsafe {
-        crate::arch::timer::Timer::init();
-    }
-
-    // 6. IRQs stay masked during early boot (MMU init, heap init, drivers).
-    // The timer is already armed; enabling IRQs here made the 1ms tick fire
-    // mid-MMU-setup and corrupt bring-up. IRQs are unmasked after the
-    // scheduler is enabled, just before the main loop.
-    crate::println!("[boot] IRQs masked during early boot init");
-
+/// Print the memory map and try one heap and one frame allocation.
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn test_allocators() {
     // Print memory map
     crate::memory::vmem::print_memory_map();
     crate::println!("[boot] Memory map printed, continuing...");
@@ -518,7 +469,12 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         total,
         first_free
     );
+}
 
+/// Framebuffer, text console and boot splash, or UART only without one.
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn init_display() {
     // 7. Initialize framebuffer display
     // On QEMU raspi5b, the property mailbox IS emulated — initialize fb.
     #[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
@@ -574,7 +530,13 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         #[cfg(not(feature = "qemu_raspi5b"))]
         crate::display::logo::draw_ascii_logo();
     }
+}
 
+/// VFS, persistent disk and the programs embedded in the kernel. Returns
+/// whether the persistent disk is mounted.
+#[cfg(target_arch = "aarch64")]
+#[inline(never)]
+fn init_filesystem() -> bool {
     // 8. Initialize filesystem
     crate::println!("[fs] Initializing VFS...");
     crate::fs::vfs::init();
@@ -629,6 +591,125 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // 8b. Initialize user database (create default users if missing)
     crate::println!("[users] Initializing user database...");
+
+    #[cfg(feature = "qemu_raspi5b")]
+    return disk_mounted;
+    #[cfg(not(feature = "qemu_raspi5b"))]
+    false
+}
+
+/// GENET and WiFi interfaces and the protocol stack (not emulated in QEMU).
+#[cfg(all(target_arch = "aarch64", not(feature = "qemu_raspi5b")))]
+#[inline(never)]
+fn init_network() {
+    crate::println!("[iface] Registering network interfaces...");
+    unsafe { crate::net::iface::init() };
+    crate::println!("[net] Initializing network stack...");
+    unsafe { crate::net::init() };
+}
+
+/// SD card, its partitions and the persistent /etc (not emulated in QEMU).
+#[cfg(all(target_arch = "aarch64", not(feature = "qemu_raspi5b")))]
+#[inline(never)]
+fn init_emmc() {
+    crate::println!("[emmc] Initializing eMMC2 controller...");
+    unsafe {
+        if let Err(e) = crate::drivers::emmc::init() {
+            crate::println!("[emmc] eMMC init failed: {:?}", e);
+        } else {
+            crate::println!("[emmc] eMMC2 controller ready");
+            if let Err(e) = crate::fs::block_dev::register_partitions(0) {
+                crate::println!("[emmc] partition scan failed: {:?}", e);
+            }
+        }
+    }
+
+    // 18. Mount persistent /etc from ext2 partition (if available)
+    crate::println!("[ext2] Probing for persistent /etc filesystem...");
+    crate::fs::ext2::probe_and_mount_etc();
+}
+
+/// Kernel initialization entry point — called by the binary
+/// This is the real kernel initialization for AArch64
+#[cfg(target_arch = "aarch64")]
+pub fn kernel_main(dtb_ptr: *const u8) -> ! {
+    // 1. UART + Console first
+    unsafe {
+        crate::drivers::uart::Uart10::init();
+    }
+    crate::console::init();
+    crate::klog::init();
+
+    crate::println!();
+    crate::println!("╔══════════════════════════════════════╗");
+    crate::println!("║  LobsterOS v0.2.0                   ║");
+    crate::println!("║  Bare-metal Rust on BCM2712         ║");
+    crate::println!("║  Quad-core Cortex-A76 @ 2.4 GHz    ║");
+    crate::println!("║  For Raspberry Pi 5 (1-16GB)        ║");
+    crate::println!("╚══════════════════════════════════════╝");
+    crate::println!();
+
+    let el = crate::arch::cpu::current_el();
+    crate::println!("[boot] Current EL: EL{}", el);
+    crate::println!("[boot] DTB pointer: {:#018x}", dtb_ptr as u64);
+    crate::println!(
+        "[boot] Stack pointer: {:#018x}",
+        crate::arch::cpu::read_sp()
+    );
+
+    // 2b. Parse DTB early for memory detection (16GB Pi 5 variant support)
+    crate::println!("[dtb] Parsing device tree (early)...");
+    // Firmware hands over a physical address.
+    let dtb = crate::memory::phys_to_virt(PhysAddr::new(dtb_ptr as u64));
+    crate::dtb::parse(dtb.0);
+
+    // 3. GIC
+    crate::println!("[gic] Initializing GIC-400...");
+    unsafe {
+        crate::arch::gic::Gic::init();
+    }
+    crate::println!("[gic] GIC-400 distributor + CPU interface enabled");
+
+    // 4. Timer
+    crate::println!("[timer] Initializing system timer...");
+    unsafe {
+        crate::arch::timer::Timer::init();
+    }
+
+    // 5. IRQs stay disabled until MMU + virtual address setup is complete.
+    // Enabling IRQs before MMU would cause a Data Abort if a timer interrupt
+    // fires after the MMU is enabled but before device addresses are remapped.
+
+    init_memory(dtb.0);
+
+    // The GIC and timer are set up again now that the final tables are live.
+    crate::println!("[gic] Re-initializing GIC-400...");
+    unsafe {
+        crate::arch::gic::Gic::init();
+    }
+    crate::println!("[gic] GIC-400 distributor + CPU interface enabled");
+
+    // 5. Timer
+    crate::println!("[timer] Initializing system timer...");
+    unsafe {
+        crate::arch::timer::Timer::init();
+    }
+
+    // 6. IRQs stay masked during early boot (MMU init, heap init, drivers).
+    // The timer is already armed; enabling IRQs here made the 1ms tick fire
+    // mid-MMU-setup and corrupt bring-up. IRQs are unmasked after the
+    // scheduler is enabled, just before the main loop.
+    crate::println!("[boot] IRQs masked during early boot init");
+
+    test_allocators();
+
+    init_display();
+
+    #[cfg(feature = "qemu_raspi5b")]
+    let disk_mounted = init_filesystem();
+    #[cfg(not(feature = "qemu_raspi5b"))]
+    init_filesystem();
+
     crate::users::init();
     crate::println!("[users] User database initialized");
     crate::display::splash::update_progress(3, "Users initialized");
@@ -688,38 +769,15 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::println!("[net] QEMU mode: skipping WiFi/SDIO initialization");
     }
 
-    // 16. Network stack — no GENET/WiFi emulated in QEMU, skip entirely
     #[cfg(not(feature = "qemu_raspi5b"))]
-    {
-        crate::println!("[iface] Registering network interfaces...");
-        unsafe { crate::net::iface::init() };
-        crate::println!("[net] Initializing network stack...");
-        unsafe { crate::net::init() };
-    }
+    init_network();
     #[cfg(feature = "qemu_raspi5b")]
     {
         crate::println!("[net] QEMU mode: skipping network stack (no GENET/WiFi)");
     }
 
-    // 17. Initialize eMMC/SD card — no SDHCI emulated in QEMU, skip
     #[cfg(not(feature = "qemu_raspi5b"))]
-    {
-        crate::println!("[emmc] Initializing eMMC2 controller...");
-        unsafe {
-            if let Err(e) = crate::drivers::emmc::init() {
-                crate::println!("[emmc] eMMC init failed: {:?}", e);
-            } else {
-                crate::println!("[emmc] eMMC2 controller ready");
-                if let Err(e) = crate::fs::block_dev::register_partitions(0) {
-                    crate::println!("[emmc] partition scan failed: {:?}", e);
-                }
-            }
-        }
-
-        // 18. Mount persistent /etc from ext2 partition (if available)
-        crate::println!("[ext2] Probing for persistent /etc filesystem...");
-        crate::fs::ext2::probe_and_mount_etc();
-    }
+    init_emmc();
     #[cfg(feature = "qemu_raspi5b")]
     {
         // The disk itself was mounted right after vfs::init() (step 8).

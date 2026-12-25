@@ -409,7 +409,7 @@ pub mod http {
         pub status_code: u16,
         pub status_reason: [u8; 32],
         pub reason_len: usize,
-        pub body: [u8; 65536],
+        pub body: alloc::vec::Vec<u8>,
         pub body_len: usize,
         pub content_length: i64,
         pub chunked: bool,

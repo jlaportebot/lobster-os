@@ -321,6 +321,17 @@ pub struct LineQueue {
 }
 
 impl LineQueue {
+    /// Drop every queued line and zero the bytes (they may hold a password),
+    /// in place: a new queue by value would be 4 KiB of stack.
+    pub fn wipe(&mut self) {
+        for line in &mut self.lines {
+            line.fill(0);
+        }
+        self.lens = [0; LINE_QUEUE_DEPTH];
+        self.head = 0;
+        self.count = 0;
+    }
+
     /// An empty queue.
     pub const fn new() -> Self {
         Self {
