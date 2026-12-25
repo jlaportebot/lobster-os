@@ -6,6 +6,7 @@ use crate::vfs::page::{Page, PAGE_SIZE};
 use crate::vfs::types::{Errno, FileKind, Result, MAX_FILE_SIZE};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
 
 /// First read-ahead window, in pages.
 const READ_AHEAD_START: u64 = 4;
@@ -85,7 +86,7 @@ impl Inode {
         match &self.mapping.backing {
             Backing::Disk => self.cache.alloc_page(self.cache.counts.clone()),
             Backing::Memory { counts, max_pages } => {
-                let resident = counts.resident.load(core::sync::atomic::Ordering::Relaxed);
+                let resident = counts.resident.load(Ordering::Relaxed);
                 if resident >= *max_pages {
                     return Err(Errno::ENOSPC);
                 }
@@ -152,7 +153,7 @@ impl Inode {
         let removable = pages.get(&index).is_some_and(|page| {
             Arc::strong_count(page) == 1
                 && !page.is_dirty()
-                && page.stamp.load(core::sync::atomic::Ordering::Relaxed) == stamp
+                && page.stamp.load(Ordering::Relaxed) == stamp
         });
         let removed = removable.then(|| pages.remove(&index));
         drop(pages);
@@ -366,21 +367,31 @@ impl Inode {
         for (first, pages) in self.dirty_runs(cutoff) {
             self.write_run(first, &pages)?;
         }
-        self.ops.flush_inode(self)?;
-        let clean = !self.mapping.pages.lock().values().any(|p| p.is_dirty());
-        if clean {
+        self.flush_meta()?;
+        if !self.has_dirty_pages() && self.dirt().is_none() {
             self.cache.remove_dirty(self);
         }
         Ok(())
     }
 
+    fn flush_meta(&self) -> Result<()> {
+        let taken = self.meta.swap(0, Ordering::AcqRel);
+        let flushed = self.ops.flush_inode(self);
+        if flushed.is_err() {
+            self.meta.fetch_max(taken, Ordering::AcqRel);
+        }
+        flushed
+    }
+
     /// Write back pages dirtied at `cutoff` or earlier; a failure is kept
     /// for the next `fsync`.
-    pub(crate) fn writeback(&self, cutoff: u64) {
+    pub(crate) fn writeback(&self, cutoff: u64) -> Result<()> {
         let _io = self.io.lock();
-        if let Err(e) = self.writeback_locked(cutoff) {
+        let written = self.writeback_locked(cutoff);
+        if let Err(e) = written {
             *self.mapping.error.lock() = Some(e);
         }
+        written
     }
 
     /// Make the file's data and attributes durable in the file system.

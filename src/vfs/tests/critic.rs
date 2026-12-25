@@ -1,13 +1,20 @@
 //! Regression tests for the findings of the first review of the file layer.
 
+use super::disk::Disk;
 use super::fs::Tree;
+use crate::vfs::cache::DIRTY_EXPIRE_NS;
 use crate::vfs::dentry::Dentry;
-use crate::vfs::inode::{FileSystem, Inode, RenameMode};
+use crate::vfs::inode::{Dirt, FileSystem, Inode, RenameMode};
 use crate::vfs::mount::MountFlags;
 use crate::vfs::open::flags::*;
+use crate::vfs::page::PAGE_SIZE;
 use crate::vfs::tmpfs::TmpFs;
 use crate::vfs::types::{Errno, StatFs};
 use alloc::sync::Arc;
+use alloc::vec::Vec;
+use core::sync::atomic::Ordering;
+
+const PAGE: u64 = PAGE_SIZE as u64;
 
 fn mount(t: &Tree, at: &str) {
     let flags = MountFlags::default();
@@ -129,4 +136,84 @@ fn removed_directories_are_not_kept_alive_by_names_below_them() {
     }
     // The last removed names may linger as negative entries, holding nothing.
     assert_eq!(free(), before);
+}
+
+fn file_of_mode(t: &Tree, mode: u32) {
+    t.put("/f", b"data");
+    t.vfs
+        .chmod(&t.root, t.root.path("/f"), mode)
+        .expect("chmod");
+}
+
+#[test]
+fn only_the_owner_sets_a_given_time() {
+    let t = Tree::new();
+    file_of_mode(&t, 0o666);
+    let other = t.user(1000);
+    let set = |time| t.vfs.utimes(&other, other.path("/f"), (time, time), true);
+    assert_eq!(set(SetTime::To(5)), Err(Errno::EPERM));
+    assert_eq!(set(SetTime::Now), Ok(()));
+}
+
+#[test]
+fn truncate_by_path_needs_write_access() {
+    let t = Tree::new();
+    file_of_mode(&t, 0o644);
+    let other = t.user(1000);
+    let cut = t.vfs.truncate(&other, other.path("/f"), 0);
+    assert_eq!(cut, Err(Errno::EACCES));
+    assert_eq!(t.stat("/f").expect("stat").size, 4);
+}
+
+#[test]
+fn chown_clears_the_set_id_bits() {
+    let t = Tree::new();
+    let chown = |owner| t.vfs.chown(&t.root, t.root.path("/f"), owner, true);
+    for owner in [(Some(1000), None), (None, Some(1000)), (None, None)] {
+        file_of_mode(&t, 0o6755);
+        chown(owner).expect("chown");
+        assert_eq!(t.stat("/f").expect("stat").mode & 0o7777, 0o755);
+    }
+}
+
+#[test]
+fn a_mount_point_is_not_renamed_or_replaced() {
+    let t = Tree::new();
+    t.mkdir("/m");
+    t.mkdir("/d");
+    mount(&t, "/m");
+    for (from, to) in [("/m", "/x"), ("/d", "/m")] {
+        let (from, to) = (t.root.path(from), t.root.path(to));
+        let moved = t.vfs.rename(&t.root, from, to, RenameMode::Replace);
+        assert_eq!(moved, Err(Errno::EBUSY));
+    }
+}
+
+#[test]
+fn metadata_changes_reach_flush_inode() {
+    let disk = Disk::new(64, 64);
+    let (file, device) = disk.file(1, PAGE);
+    let flushed = || device.lock().flushed;
+    file.truncate(0).expect("truncate");
+    disk.cache.sync_dev(99).expect("sync");
+    assert_eq!(flushed(), 1);
+    disk.cache.sync_dev(99).expect("sync");
+    assert_eq!(flushed(), 1);
+    file.update_attr(|attr| attr.mode = 0o600);
+    assert_eq!(file.dirt(), Some(Dirt::Attr));
+    disk.cache.sync_dev(99).expect("sync");
+    file.update_attr(|attr| attr.atime = 7);
+    assert_eq!(file.dirt(), Some(Dirt::Time));
+    disk.clock.0.store(DIRTY_EXPIRE_NS, Ordering::Relaxed);
+    disk.cache.writeback_expired();
+    assert_eq!((flushed(), file.dirt()), (3, None));
+}
+
+#[test]
+fn a_removed_inode_is_not_held_back_for_its_metadata() {
+    let disk = Disk::new(64, 64);
+    let (file, _device) = disk.file(1, 0);
+    file.update_attr(|attr| attr.mode = 0o600);
+    file.update_attr(|attr| attr.nlink = 0);
+    assert_eq!(Arc::strong_count(&file), 1);
 }

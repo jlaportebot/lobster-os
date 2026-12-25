@@ -470,7 +470,9 @@ impl Reference {
                 let names = entries.keys().map(|k| k.clone().into_bytes());
                 Ok(Outcome::Names(names.collect()))
             }
-            Op::Chmod(..) => unreachable!("not generated for the model"),
+            Op::Chmod(..) | Op::Chown(..) | Op::Utimes(..) | Op::Truncate(..) => {
+                unreachable!("not generated for the model")
+            }
             _ => self.file_op(op),
         }
     }

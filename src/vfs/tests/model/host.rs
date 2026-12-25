@@ -57,6 +57,56 @@ fn unlock(dir: &Path) {
     }
 }
 
+/// `struct timespec`.
+#[repr(C)]
+struct Timespec {
+    seconds: i64,
+    nanoseconds: i64,
+}
+
+const AT_FDCWD: i32 = -100;
+const UTIME_NOW: i64 = 0x3fff_ffff;
+
+extern "C" {
+    fn utimensat(dir: i32, path: *const u8, times: *const Timespec, flags: i32) -> i32;
+    fn truncate(path: *const u8, length: i64) -> i32;
+}
+
+fn checked(result: i32) -> io::Result<()> {
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+fn terminated(path: &str) -> Vec<u8> {
+    [path.as_bytes(), b"\0"].concat()
+}
+
+fn utimes(path: &str, at: Option<u64>) -> io::Result<()> {
+    let time = || match at {
+        Some(seconds) => Timespec {
+            seconds: seconds as i64,
+            nanoseconds: 0,
+        },
+        None => Timespec {
+            seconds: 0,
+            nanoseconds: UTIME_NOW,
+        },
+    };
+    let (path, times) = (terminated(path), [time(), time()]);
+    // SAFETY: the path is NUL-terminated and `times` has the two entries the
+    // call reads; both live until it returns.
+    checked(unsafe { utimensat(AT_FDCWD, path.as_ptr(), times.as_ptr(), 0) })
+}
+
+fn truncate_path(path: &str, length: u64) -> io::Result<()> {
+    let path = terminated(path);
+    // SAFETY: the path is NUL-terminated and lives until the call returns.
+    checked(unsafe { truncate(path.as_ptr(), length as i64) })
+}
+
 fn open_flags(path: &str, flags: u32) -> io::Result<File> {
     let access = flags & O_ACCMODE;
     OpenOptions::new()
@@ -121,6 +171,13 @@ impl Host {
             Op::Stat(p, false) => return fs::symlink_metadata(self.full(p)).map(stat_of),
             Op::Readdir(p) => return list(&self.full(p)),
             Op::Chmod(p, mode) => fs::set_permissions(self.full(p), Permissions::from_mode(*mode))?,
+            Op::Chown(p, uid, gid) => {
+                let (own_uid, own_gid, _) = self.identity();
+                let (uid, gid) = (uid.id(own_uid), gid.id(own_gid));
+                std::os::unix::fs::chown(self.full(p), uid, gid)?
+            }
+            Op::Utimes(p, at) => utimes(&self.full(p), *at)?,
+            Op::Truncate(p, size) => truncate_path(&self.full(p), *size)?,
             _ => return self.file_op(op),
         }
         Ok(Outcome::Done)
