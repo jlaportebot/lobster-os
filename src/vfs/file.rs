@@ -2,9 +2,11 @@
 //! descriptors share, with its offset and status flags.
 
 use crate::vfs::attr::without_setid;
-use crate::vfs::inode::{DirEntry, Inode, FIRST_COOKIE};
+use crate::vfs::fileops::{AnonKind, Mapped, PollTable, DEFAULT_POLL};
+use crate::vfs::inode::{next_dev, DirEntry, Inode, FIRST_COOKIE};
 use crate::vfs::mount::Location;
 use crate::vfs::open::flags::*;
+use crate::vfs::page::PAGE_SIZE;
 use crate::vfs::pageio::ReadAhead;
 use crate::vfs::path::Ctx;
 use crate::vfs::types::{Errno, FileKind, Result, Stat, MAX_FILE_SIZE};
@@ -20,21 +22,7 @@ const SETTABLE_FLAGS: u32 = O_APPEND | O_NONBLOCK;
 /// Cookie of the `.` entry.
 const DOT_COOKIE: u64 = 1;
 
-/// Behaviour of an open file that is not cached data: pipes, terminals,
-/// sockets, devices, epoll.
-pub trait FileOps: Send + Sync {
-    /// Read; `nonblock` asks for `EAGAIN` instead of waiting.
-    fn read(&self, _buf: &mut [u8], _nonblock: bool) -> Result<usize> {
-        Err(Errno::EINVAL)
-    }
-    fn write(&self, _buf: &[u8], _nonblock: bool) -> Result<usize> {
-        Err(Errno::EINVAL)
-    }
-    /// Move the position of a device that has one.
-    fn seek(&self, _offset: i64, _whence: Whence) -> Result<u64> {
-        Err(Errno::ESPIPE)
-    }
-}
+pub use crate::vfs::fileops::FileOps;
 
 /// Where `lseek` counts from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +50,10 @@ pub struct File {
     /// The opener may write without clearing the set-id bits.
     keeps_setid: bool,
     cursor: SleepLock<Cursor>,
+    /// Owner and creation time of a file without a name.
+    born: (u32, u32, u64),
+    /// Number of a file without a name.
+    anon_ino: u64,
     /// Failed write-backs of the inode this file has heard of.
     errors_seen: AtomicU64,
 }
@@ -72,11 +64,15 @@ impl File {
         ops: Option<Box<dyn FileOps>>,
         flags: u32,
         keeps_setid: bool,
+        born: (u32, u32, u64),
     ) -> Arc<File> {
+        static NEXT_INO: AtomicU64 = AtomicU64::new(1);
         let inode = location.as_ref().and_then(|l| l.dentry.inode());
         let errors_seen = AtomicU64::new(inode.map_or(0, |i| i.error_count()));
         Arc::new(File {
             errors_seen,
+            born,
+            anon_ino: NEXT_INO.fetch_add(1, Ordering::Relaxed),
             location,
             ops,
             flags: AtomicU32::new(flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC)),
@@ -89,12 +85,28 @@ impl File {
     pub(crate) fn open(ctx: &Ctx, at: Location, flags: u32) -> Result<Arc<File>> {
         let inode = at.inode()?;
         let ops = inode.ops.open(inode)?;
-        Ok(Self::build(Some(at), ops, flags, ctx.cred.fsetid))
+        Ok(Self::build(
+            Some(at),
+            ops,
+            flags,
+            ctx.cred.fsetid,
+            (0, 0, 0),
+        ))
     }
 
-    /// A file with no name in the tree, such as a pipe end.
+    /// A file with no name in the tree, owned by root.
     pub fn anonymous(ops: Box<dyn FileOps>, flags: u32) -> Arc<File> {
-        Self::build(None, Some(ops), flags, true)
+        Self::anonymous_for(ops, flags, (0, 0, 0))
+    }
+
+    /// A file with no name, such as a pipe end, made by user `uid` of group
+    /// `gid` at time `now`.
+    pub fn anonymous_for(
+        ops: Box<dyn FileOps>,
+        flags: u32,
+        (uid, gid, now): (u32, u32, u64),
+    ) -> Arc<File> {
+        Self::build(None, Some(ops), flags, true, (uid, gid, now))
     }
 
     pub fn location(&self) -> Option<&Location> {
@@ -206,8 +218,8 @@ impl File {
     /// Read at `offset` without moving the file offset.
     pub fn pread(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
         self.require_readable()?;
-        if self.ops.is_some() {
-            return Err(Errno::ESPIPE);
+        if let Some(ops) = &self.ops {
+            return ops.read_at(offset, buf);
         }
         check_range(offset, buf.len())?;
         self.data()?.read_at(offset, buf, &mut ReadAhead::default())
@@ -217,8 +229,8 @@ impl File {
     /// data goes to the end, as on Linux.
     pub fn pwrite(&self, offset: u64, buf: &[u8]) -> Result<usize> {
         self.require_writable()?;
-        if self.ops.is_some() {
-            return Err(Errno::ESPIPE);
+        if let Some(ops) = &self.ops {
+            return ops.write_at(offset, buf);
         }
         let inode = self.data()?;
         check_range(offset, buf.len())?;
@@ -272,7 +284,65 @@ impl File {
     }
 
     pub fn stat(&self) -> Result<Stat> {
-        self.inode().map(|i| i.stat()).ok_or(Errno::EINVAL)
+        let named = self.inode().map(|i| i.stat());
+        match &self.ops {
+            Some(ops) => ops.stat(named.unwrap_or_else(|| self.anon_stat(ops.anon_kind()))),
+            None => named.ok_or(Errno::EINVAL),
+        }
+    }
+
+    fn anon_stat(&self, kind: AnonKind) -> Stat {
+        static DEV: AtomicU64 = AtomicU64::new(0);
+        if DEV.load(Ordering::Relaxed) == 0 {
+            // A lost race only skips a device number.
+            let _ = DEV.compare_exchange(0, next_dev(), Ordering::Relaxed, Ordering::Relaxed);
+        }
+        let (uid, gid, time) = self.born;
+        Stat {
+            dev: DEV.load(Ordering::Relaxed),
+            ino: self.anon_ino,
+            mode: kind.mode(),
+            nlink: 1,
+            uid,
+            gid,
+            rdev: 0,
+            size: 0,
+            blksize: PAGE_SIZE as u32,
+            blocks: 0,
+            atime: time,
+            mtime: time,
+            ctime: time,
+        }
+    }
+
+    /// The events ready now; cached files are always ready.
+    pub fn poll(&self, table: &mut PollTable) -> u32 {
+        self.ops
+            .as_ref()
+            .map_or(DEFAULT_POLL, |ops| ops.poll(table))
+    }
+
+    pub fn ioctl(&self, command: u32, argument: u64) -> Result<u64> {
+        match &self.ops {
+            Some(ops) => ops.ioctl(command, argument),
+            None => Err(Errno::ENOTTY),
+        }
+    }
+
+    /// What mapping `len` bytes from `offset` maps.
+    ///
+    /// # Errors
+    /// `EACCES` for a file not open for reading, `ENODEV` where there is
+    /// nothing to map.
+    pub fn mmap(&self, offset: u64, len: u64) -> Result<Mapped> {
+        self.require_readable().map_err(|_| Errno::EACCES)?;
+        match &self.ops {
+            Some(ops) => ops.mmap(offset, len),
+            None => self
+                .data()
+                .map(|_| Mapped::Pages)
+                .map_err(|_| Errno::ENODEV),
+        }
     }
 
     pub fn truncate(&self, size: u64) -> Result<()> {

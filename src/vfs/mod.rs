@@ -43,6 +43,7 @@ pub mod cred;
 pub mod dentry;
 pub mod fdtable;
 pub mod file;
+pub mod fileops;
 pub mod inode;
 pub mod mount;
 pub mod ns;

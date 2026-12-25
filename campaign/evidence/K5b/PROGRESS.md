@@ -5,3 +5,4 @@ M4 applied
 minor list applied (except prepare_write undo, goes with M6)
 M7 written: critic::links_inside_links.., what_is_left_to_walk.. (gate pending)
 M6 written: tests/usermem.rs; prepare_write undo (minor) covered (gate pending)
+M8 written: semantics tests (gate pending)

@@ -4,6 +4,7 @@ use super::fs::Tree;
 use crate::vfs::cache::PageCache;
 use crate::vfs::cred::{MAY_EXEC, MAY_READ};
 use crate::vfs::file::{File, FileOps};
+use crate::vfs::fileops::{AnonKind, Mapped, PollTable, DEFAULT_POLL};
 use crate::vfs::mount::MountFlags;
 use crate::vfs::open::flags::*;
 use crate::vfs::page::{HeapFrames, PAGE_SIZE};
@@ -187,4 +188,42 @@ fn a_file_without_a_name_goes_to_its_own_operations() {
     assert_eq!(file.pread(0, &mut buf), Err(Errno::ESPIPE));
     file.set_status_flags(O_NONBLOCK);
     assert_eq!(file.read(&mut buf), Err(Errno::EAGAIN));
+}
+
+struct Kind(AnonKind);
+
+impl FileOps for Kind {
+    fn anon_kind(&self) -> AnonKind {
+        self.0
+    }
+}
+
+#[test]
+fn a_file_without_an_operation_gives_the_errors_of_linux() {
+    let file = File::anonymous(Box::new(Echo), O_RDWR);
+    assert_eq!(file.pwrite(0, b"x"), Err(Errno::ESPIPE));
+    assert_eq!(file.ioctl(1, 2), Err(Errno::ENOTTY));
+    assert_eq!(file.mmap(0, 4096), Err(Errno::ENODEV));
+    assert_eq!(file.poll(&mut PollTable::default()), DEFAULT_POLL);
+    let t = Tree::new();
+    t.put("/f", b"x");
+    let plain = t.open("/f", O_RDONLY).expect("open");
+    assert_eq!(plain.ioctl(1, 2), Err(Errno::ENOTTY));
+    assert_eq!(plain.mmap(0, 1), Ok(Mapped::Pages));
+}
+
+#[test]
+fn anonymous_files_stat_as_on_linux() {
+    let modes = [
+        (AnonKind::Pipe, 0o010_600),
+        (AnonKind::Socket, 0o140_777),
+        (AnonKind::Other, 0o600),
+    ];
+    for (kind, mode) in modes {
+        let file = File::anonymous_for(Box::new(Kind(kind)), O_RDWR, (7, 8, 9));
+        let stat = file.stat().expect("stat");
+        assert_eq!((stat.mode, stat.nlink, stat.size), (mode, 1, 0));
+        assert_eq!((stat.uid, stat.gid, stat.mtime), (7, 8, 9));
+        assert!(stat.ino != 0 && stat.dev != 0);
+    }
 }
