@@ -1,11 +1,11 @@
 //! Regression tests for the findings of the first review of the file layer.
 
 use super::disk::{Disk, DiskTree};
-use crate::vfs::file::Whence;
 use super::fs::Tree;
 use crate::vfs::attr::SetTime;
 use crate::vfs::cache::{DIRTY_EXPIRE_NS, WRITE_BACKOFF_NS};
 use crate::vfs::dentry::Dentry;
+use crate::vfs::file::Whence;
 use crate::vfs::inode::{Dirt, FileSystem, Inode, RenameMode};
 use crate::vfs::mount::MountFlags;
 use crate::vfs::open::flags::*;
