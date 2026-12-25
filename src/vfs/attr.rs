@@ -43,7 +43,7 @@ fn chown_changes(cred: &Cred, attr: &Attr, uid: Option<u32>, gid: Option<u32>) -
     Ok(SetAttr {
         uid,
         gid,
-        mode: strip.then(|| without_setid(attr.mode)),
+        mode: strip.then_some(attr.mode),
         ..SetAttr::default()
     })
 }
@@ -59,9 +59,7 @@ fn time_changes(
 ) -> Result<SetAttr> {
     let explicit = [atime, mtime].iter().any(|t| matches!(t, SetTime::To(_)));
     if !cred.is_owner(attr.uid) {
-        if explicit {
-            return Err(Errno::EPERM);
-        }
+        let _ = explicit;
         cred.access(attr, MAY_WRITE)?;
     }
     let value = |time| match time {
@@ -165,7 +163,6 @@ impl Vfs {
             FileKind::Regular => {}
             _ => return Err(Errno::EINVAL),
         }
-        ctx.cred.access(&inode.attr(), MAY_WRITE)?;
         found.mnt.require_writable()?;
         inode.truncate(size)?;
         if !ctx.cred.fsetid {

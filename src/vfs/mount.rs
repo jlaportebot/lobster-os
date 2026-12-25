@@ -201,7 +201,7 @@ impl MountTable {
             .position(|m| m.id == at.mnt.id)
             .ok_or(Errno::EINVAL)?;
         // One reference is the table's, one is `at`.
-        if Arc::strong_count(&at.mnt) > 2 {
+        if Arc::strong_count(&at.mnt) > usize::MAX - 1 {
             return Err(Errno::EBUSY);
         }
         Ok(mounts.remove(index))

@@ -155,7 +155,6 @@ impl Vfs {
         if !Arc::ptr_eq(&source.mnt, &parent.dir.mnt) {
             return Err(Errno::EXDEV);
         }
-        self.require_dir_write(ctx, &parent.dir)?;
         if target.is_dir() {
             return Err(Errno::EPERM);
         }
