@@ -48,7 +48,7 @@ pub(super) fn join_all(threads: Vec<Tid>) {
 /// Run every part, printing through `say`; true when all passed.
 pub fn run(limits: Limits, say: &mut dyn FnMut(&str)) -> bool {
     let sleeps = move || timetest::sleeps(limits);
-    let parts: [(&str, &dyn Fn() -> Outcome); 13] = [
+    let parts: [(&str, &dyn Fn() -> Outcome); 14] = [
         ("wake-before-switch", &wake_before_switch),
         ("ping-pong", &ping_pong),
         ("sleep", &sleeps),

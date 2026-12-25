@@ -73,7 +73,9 @@ fn feed_until(mut next: impl FnMut() -> Option<u8>, stop: impl Fn() -> bool) {
         let Some(byte) = next() else {
             break;
         };
-        report_overrun(|| unsafe { input().clear() });
+        report_overrun(|| unsafe {
+            input().clear();
+        });
         // SAFETY: each caller is the only user of the line editor at the time.
         unsafe { feed_byte(byte) };
         if REFUSED.swap(false, Ordering::Relaxed) {
