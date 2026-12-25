@@ -240,3 +240,26 @@ pub fn compare_value() -> Outcome {
     )?;
     Ok(found)
 }
+
+/// What the scheduler's own hardware accesses cost, in nanoseconds per call.
+/// A hypervisor may trap them. Reported, not judged.
+pub fn costs() -> Outcome {
+    const CALLS: u64 = 2000;
+    let per_call = |call: &dyn Fn()| {
+        let started = clock::nanos();
+        (0..CALLS).for_each(|_| call());
+        (clock::nanos() - started) / CALLS
+    };
+    let counter = per_call(&|| {
+        core::hint::black_box(clock::ticks());
+    });
+    let compare = per_call(&|| {
+        core::hint::black_box(clock::armed());
+    });
+    let locked = per_call(&|| {
+        core::hint::black_box(thread::current());
+    });
+    Ok(format!(
+        "counter read {counter} ns, compare read {compare} ns, scheduler lock {locked} ns"
+    ))
+}

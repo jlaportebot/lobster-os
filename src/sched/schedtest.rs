@@ -62,6 +62,7 @@ pub fn run(limits: Limits, say: &mut dyn FnMut(&str)) -> bool {
         ("guard", &guard),
         ("create-exit", &churn),
         ("compare-value", &timetest::compare_value),
+        ("costs", &timetest::costs),
     ];
     let mut passed = true;
     for (name, part) in parts {
