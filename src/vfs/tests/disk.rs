@@ -32,6 +32,8 @@ pub struct Device {
     /// Pages that may be reserved before the volume is full.
     pub space: Option<u64>,
     pub flushed: u64,
+    pub attempts: u64,
+    pub fail_truncates: bool,
 }
 
 struct DiskFile(Arc<Spinlock<Device>>);
@@ -63,6 +65,7 @@ impl InodeOps for DiskFile {
 
     fn write_pages(&self, _inode: &Inode, first: u64, pages: &[Arc<Page>]) -> Result<()> {
         let mut device = self.0.lock();
+        device.attempts += 1;
         if device.fail_writes {
             return Err(Errno::EIO);
         }
@@ -76,6 +79,9 @@ impl InodeOps for DiskFile {
 
     fn truncate(&self, _inode: &Inode, size: u64) -> Result<()> {
         let mut device = self.0.lock();
+        if device.fail_truncates {
+            return Err(Errno::EIO);
+        }
         let page = PAGE_SIZE as u64;
         device.blocks.split_off(&size.div_ceil(page));
         if let Some(block) = device.blocks.get_mut(&(size / page)) {
