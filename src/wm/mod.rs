@@ -14,6 +14,7 @@
 pub mod alt_tab;
 pub mod calendar;
 pub use crate::clipboard;
+pub mod close_guard;
 pub mod compositor;
 pub mod config;
 pub mod context_menu;
@@ -284,7 +285,7 @@ pub fn handle_shortcut(scancode: u8) {
         Shortcut::SnapRight if focused != 0 => window::snap(focused, SnapPosition::Right),
         Shortcut::Maximize if focused != 0 => window::snap(focused, SnapPosition::Full),
         Shortcut::Minimize if focused != 0 => window::minimize(focused),
-        Shortcut::CloseWindow if focused != 0 => window::destroy(focused),
+        Shortcut::CloseWindow if focused != 0 => window::request_close(focused),
         Shortcut::Workspace(index) => workspace::switch_to(index),
         _ => {}
     }

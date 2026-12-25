@@ -462,3 +462,36 @@ mod tests {
         assert_eq!(crate::wm::notifications::total_posted(), before + 2);
     }
 }
+
+fn unsaved() -> alloc::vec::Vec<alloc::string::String> {
+    match instance().filter(|notes| notes.save_failed) {
+        Some(notes) => alloc::vec![notes.titles[notes.selected].clone()],
+        None => alloc::vec::Vec::new(),
+    }
+}
+
+fn save_again() -> Result<(), alloc::string::String> {
+    let Some(notes) = instance() else {
+        return Ok(());
+    };
+    notes.save_selected();
+    match notes.save_failed {
+        true => Err("the note could not be written".into()),
+        false => Ok(()),
+    }
+}
+
+fn discard() {
+    if let Some(notes) = instance() {
+        notes.save_failed = false;
+        notes.refresh();
+    }
+}
+
+/// Notes saves as you type; it has unsaved work only when that failed.
+pub const DOCUMENT: crate::wm::close_guard::Document = crate::wm::close_guard::Document {
+    title: TITLE,
+    unsaved,
+    save: save_again,
+    discard,
+};

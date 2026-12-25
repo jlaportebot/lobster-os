@@ -1194,6 +1194,55 @@ mod tabs {
         a.hl = None;
     }
 
+    fn unsaved() -> Vec<String> {
+        app()
+            .bufs
+            .iter()
+            .filter(|b| b.modified)
+            .map(base_name)
+            .collect()
+    }
+
+    /// A path under Documents that no file has yet.
+    fn new_path() -> String {
+        let dir = alloc::format!("{}/Documents", crate::users::home_path());
+        let _ = crate::fs::vfs::mkdir(&dir);
+        let mut path = alloc::format!("{dir}/untitled.txt");
+        let mut number = 1;
+        while crate::fs::vfs::stat(&path).is_some() {
+            number += 1;
+            path = alloc::format!("{dir}/untitled-{number}.txt");
+        }
+        path
+    }
+
+    /// Write every changed buffer; one without a name goes into Documents,
+    /// and the notification says where.
+    fn save_all() -> Result<(), String> {
+        for buf in app().bufs.iter_mut().filter(|b| b.modified) {
+            let path = buf.filename.clone().unwrap_or_else(new_path);
+            buf.save_as(&path)
+                .map_err(|why| alloc::format!("{path}: {why}"))?;
+        }
+        Ok(())
+    }
+
+    /// Drop the changed buffers.
+    fn discard() {
+        let a = app();
+        a.bufs.retain(|b| !b.modified);
+        a.active = 0;
+        a.prompt = None;
+        a.hl = None;
+    }
+
+    pub const DOCUMENT: crate::wm::close_guard::Document = crate::wm::close_guard::Document {
+        title: APP_NAME,
+        unsaved,
+        save: save_all,
+        discard,
+    };
+
     /// The tab already showing `path`.
     fn tab_for(path: &str) -> Option<usize> {
         app()
@@ -1466,7 +1515,9 @@ mod tabs {
 }
 
 #[cfg(feature = "qemu_raspi5b")]
-pub use tabs::{feed_key, handle_click, handle_key, open_file, render_to_windows, MAX_BUFS};
+pub use tabs::{
+    feed_key, handle_click, handle_key, open_file, render_to_windows, DOCUMENT, MAX_BUFS,
+};
 
 /// Non-QEMU builds have no tab strip; clicks are never consumed.
 #[cfg(not(feature = "qemu_raspi5b"))]

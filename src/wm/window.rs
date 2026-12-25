@@ -985,7 +985,7 @@ fn start_resize(
 /// Close, maximize or minimize; true when the press was on one of them.
 fn press_title_button(win_id: u32, (cx, cy): (u32, u32), (x, y, w): (u32, u32, u32)) -> bool {
     if is_on_close_button(cx, cy, x, y, w) {
-        close_from_title_bar(win_id);
+        request_close(win_id);
     } else if is_on_maximize_button(cx, cy, x, y, w) {
         maximize(win_id);
     } else if is_on_minimize_button(cx, cy, x, y, w) {
@@ -998,9 +998,9 @@ fn press_title_button(win_id: u32, (cx, cy): (u32, u32), (x, y, w): (u32, u32, u
 
 /// Closing an EL0 app window kills its process (reap frees the stacks);
 /// kernel windows are just destroyed.
-fn close_from_title_bar(win_id: u32) {
+pub(crate) fn request_close(win_id: u32) {
     let Some(owner_pid) = crate::wm::user_windows::owner_of_wm(win_id) else {
-        destroy(win_id);
+        crate::wm::close_guard::request(crate::wm::close_guard::Ending::Window(win_id));
         return;
     };
     // Deactivate the app's user windows now (not at reap), or the WM would

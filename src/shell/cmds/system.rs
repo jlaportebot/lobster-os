@@ -392,8 +392,7 @@ pub(in crate::shell) fn cmd_timer(out: &ShellOut) {
 
 pub(in crate::shell) fn cmd_halt(out: &ShellOut) {
     out.puts("System halting...\r\n");
-    #[cfg(target_arch = "aarch64")]
-    crate::drivers::power::shutdown();
+    crate::wm::close_guard::request(crate::wm::close_guard::Ending::ShutDown);
 }
 
 pub(in crate::shell) fn cmd_panic(out: &ShellOut) {
@@ -589,8 +588,7 @@ pub(in crate::shell) fn cmd_history(out: &ShellOut) -> i32 {
 
 pub(in crate::shell) fn cmd_reboot(out: &ShellOut) {
     out.puts("Rebooting...\r\n");
-    #[cfg(target_arch = "aarch64")]
-    crate::drivers::power::reset();
+    crate::wm::close_guard::request(crate::wm::close_guard::Ending::Restart);
 }
 
 /// free - display amount of free and used memory

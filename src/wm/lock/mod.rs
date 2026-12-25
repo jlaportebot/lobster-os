@@ -124,6 +124,11 @@ pub fn lock() {
 /// End the session: close every window, stop the user's processes, clear
 /// per-session state, then show the greeter.
 pub fn log_out() {
+    crate::wm::close_guard::request(crate::wm::close_guard::Ending::LogOut);
+}
+
+/// Log out without asking: [`log_out`] has already done that.
+pub(crate) fn log_out_now() {
     dismiss_desktop_surfaces();
     session::end_current();
     show(Overlay::greeter(accounts()));

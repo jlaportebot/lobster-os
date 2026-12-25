@@ -18,6 +18,7 @@ use crate::display::fb::FramebufferInfo;
 use crate::display::graphics::{blend_rect, draw_rect, draw_rect_outline, fill_rounded_rect};
 use crate::display::text::{self, Face, TextStyle};
 use crate::fs::vfs::list_dir;
+use crate::wm::close_guard::{self, Choice};
 use crate::wm::theme;
 use crate::wm::widget::{Button, TextInput, WidgetState};
 use alloc::string::{String, ToString};
@@ -80,6 +81,8 @@ pub enum DialogKind {
         ok_label: String,
         cancel_label: String,
     },
+    /// Unsaved work: Save / Discard / Cancel.
+    Unsaved { message: String },
     /// Text input prompt
     Prompt {
         title: String,
@@ -368,6 +371,31 @@ pub fn confirm(title: &str, message: &str) {
     crate::wm::compositor::mark_full_redraw();
 }
 
+/// Ask about unsaved work; the answer goes to [`crate::wm::close_guard`].
+pub fn unsaved_changes(message: &str) {
+    let (width, height) =
+        crate::wm::compositor::fb_info().map_or((DIALOG_W, DIALOG_H), |fb| (fb.width, fb.height));
+    let dx = width.saturating_sub(DIALOG_W) / 2;
+    let dy = height.saturating_sub(DIALOG_H) / 2;
+    let (mut buttons, count) = create_buttons(&["Save", "Discard", "Cancel"], dx, dy, DIALOG_W);
+    for btn in buttons.iter_mut().flatten() {
+        btn.y = dy + DIALOG_H - BUTTON_H - CONTENT_PAD;
+    }
+    push_dialog(Dialog {
+        kind: DialogKind::Unsaved {
+            message: String::from(message),
+        },
+        buttons,
+        button_count: count,
+        text_input: None,
+        focused_btn: 0,
+        file_entries: Vec::new(),
+        file_selected: None,
+        file_scroll: 0,
+    });
+    crate::wm::compositor::mark_full_redraw();
+}
+
 /// Show a prompt dialog
 pub fn prompt(title: &str, message: &str, default: &str) {
     prompt_with(title, message, default, false);
@@ -624,6 +652,14 @@ fn handle_button_action(dialog: &mut Dialog, btn_idx: usize) {
             set_result(DialogResult::Confirm(result));
             pop_dialog();
         }
+        DialogKind::Unsaved { .. } => {
+            let choice = [Choice::Save, Choice::Discard]
+                .get(btn_idx)
+                .copied()
+                .unwrap_or(Choice::Cancel);
+            pop_dialog();
+            close_guard::answer(choice);
+        }
         DialogKind::Prompt { .. } => {
             let result = if btn_idx == 0 {
                 // OK - get text input value
@@ -863,6 +899,12 @@ pub fn handle_key(scancode: u8) -> bool {
 
 /// Handle Escape key
 fn handle_escape(dialog: &mut Dialog) {
+    if let DialogKind::Unsaved { .. } = dialog.kind {
+        pop_dialog();
+        close_guard::answer(Choice::Cancel);
+        crate::wm::compositor::mark_full_redraw();
+        return;
+    }
     match &dialog.kind {
         DialogKind::Alert { .. } => {
             set_result(DialogResult::AlertOk);
@@ -876,6 +918,7 @@ fn handle_escape(dialog: &mut Dialog) {
         DialogKind::FilePicker { .. } => {
             set_result(DialogResult::FilePicker(None));
         }
+        DialogKind::Unsaved { .. } => {}
     }
     pop_dialog();
     crate::wm::compositor::mark_full_redraw();
@@ -945,6 +988,7 @@ pub fn draw(fb: &FramebufferInfo) {
     let title = match &dialog.kind {
         DialogKind::Alert { title, .. } => title,
         DialogKind::Confirm { title, .. } => title,
+        DialogKind::Unsaved { .. } => "Unsaved changes",
         DialogKind::Prompt { title, .. } => title,
         DialogKind::FilePicker { title, .. } => title,
     };
@@ -998,7 +1042,7 @@ pub fn draw(fb: &FramebufferInfo) {
                 &style,
             );
         }
-        DialogKind::Confirm { message, .. } => {
+        DialogKind::Confirm { message, .. } | DialogKind::Unsaved { message } => {
             let style = dialog_text(Face::Ui, BODY_PX, theme.label_text, MESSAGE_ROW_H);
             draw_row_text(
                 fb,

@@ -382,17 +382,14 @@ fn activate(pos: usize) {
 }
 
 fn perform_power(action: PowerAction) {
+    use crate::wm::close_guard::{self, Ending};
     close();
     crate::println!("[wm] Start menu power: {}", action.label());
     match action {
         PowerAction::Lock => crate::wm::lock::lock(),
         PowerAction::LogOut => crate::wm::lock::log_out(),
-        #[cfg(target_arch = "aarch64")]
-        PowerAction::Restart => crate::drivers::power::reset(),
-        #[cfg(target_arch = "aarch64")]
-        PowerAction::ShutDown => crate::drivers::power::shutdown(),
-        #[cfg(not(target_arch = "aarch64"))]
-        PowerAction::Restart | PowerAction::ShutDown => {}
+        PowerAction::Restart => close_guard::request(Ending::Restart),
+        PowerAction::ShutDown => close_guard::request(Ending::ShutDown),
     }
 }
 
