@@ -14,10 +14,10 @@ on:
 permissions:
   contents: read
 
-# A newer push of the same work branch replaces the run; master runs all finish.
+# One run per commit: a branch may test a commit and its parent side by side.
 concurrency:
-  group: gate-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  group: gate-${{ github.sha }}
+  cancel-in-progress: false
 
 env:
   # Pinned: a new stable release must not fail CI with lints nobody saw locally.
@@ -85,10 +85,18 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           target: aarch64-unknown-none
+      - name: Tests of the stack frame check
+        run: python3 -m unittest discover -s tools -p 'test_check_stack_frames.py'
       - name: Hardware build
         run: cargo build --release --target aarch64-unknown-none
+      # Kernel threads have small stacks. Each build overwrites the same ELF, so
+      # it is checked (and kept with its symbols) before the next one.
+      - name: Stack frames, hardware build
+        run: tools/check-kernel-stack.sh hardware
       - name: Emulator build
         run: EMULATOR_REPO=/nonexistent tools/install-kernel.sh
+      - name: Stack frames, emulator build
+        run: tools/check-kernel-stack.sh emulator
       - run: git rev-parse HEAD > build/COMMIT
       - uses: actions/upload-artifact@v4
         with:
@@ -96,6 +104,7 @@ jobs:
           path: |
             build/kernel8.img
             build/kernel8.elf
+            build/symbols/
             build/COMMIT
           retention-days: 7
 

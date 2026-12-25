@@ -25,7 +25,7 @@ pub struct HttpResponse {
     pub status_reason: [u8; 32],
     pub reason_len: usize,
     /// Response body
-    pub body: [u8; MAX_BODY_SIZE],
+    pub body: alloc::vec::Vec<u8>,
     pub body_len: usize,
     /// Content-Length header value (-1 if absent)
     pub content_length: i64,
@@ -187,7 +187,7 @@ pub fn http_get(url: &str) -> Option<HttpResponse> {
     }
 
     // Read response
-    let mut resp_buf = [0u8; MAX_HEADER_SIZE + MAX_BODY_SIZE];
+    let mut resp_buf = alloc::vec![0u8; MAX_HEADER_SIZE + MAX_BODY_SIZE];
     let mut resp_len = 0;
 
     // Read in a loop until we get the full response or hit limit
@@ -323,12 +323,12 @@ fn parse_response(data: &[u8]) -> Option<HttpResponse> {
     let chunked = is_chunked(data);
 
     // Copy body
-    let mut body = [0u8; MAX_BODY_SIZE];
+    let mut body = alloc::vec![0u8; body_data.len().min(MAX_BODY_SIZE)];
     let body_len = if chunked {
         decode_chunked(body_data, &mut body)
     } else {
-        let copy_len = body_data.len().min(MAX_BODY_SIZE);
-        body[..copy_len].copy_from_slice(&body_data[..copy_len]);
+        let copy_len = body.len();
+        body.copy_from_slice(&body_data[..copy_len]);
         copy_len
     };
 
@@ -338,6 +338,8 @@ fn parse_response(data: &[u8]) -> Option<HttpResponse> {
         bytes_to_str(&status_reason[..reason_len]),
         body_len
     );
+
+    body.truncate(body_len);
 
     Some(HttpResponse {
         status_code,
@@ -364,7 +366,7 @@ fn is_chunked(data: &[u8]) -> bool {
 }
 
 /// Decode chunked transfer encoding
-fn decode_chunked(data: &[u8], out: &mut [u8; MAX_BODY_SIZE]) -> usize {
+fn decode_chunked(data: &[u8], out: &mut [u8]) -> usize {
     let mut read_pos = 0;
     let mut write_pos = 0;
 

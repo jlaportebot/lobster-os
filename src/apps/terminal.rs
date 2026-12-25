@@ -535,11 +535,22 @@ pub fn get_terminal() -> &'static mut Terminal {
     }
 }
 
+/// The terminal, if something has created it.
+#[cfg(feature = "qemu_raspi5b")]
+fn existing_terminal() -> Option<&'static mut Terminal> {
+    // SAFETY: the same single-core access as `get_terminal`.
+    unsafe { (*core::ptr::addr_of_mut!(TERMINAL)).as_mut() }
+}
+
 /// Mirror a byte from serial output to the terminal screen buffer.
 /// Called from Uart10::putc on QEMU so the graphical terminal shows live shell output.
 #[cfg(feature = "qemu_raspi5b")]
 pub fn mirror_serial_byte(byte: u8) {
-    let term = get_terminal();
+    // Never creates the terminal: this runs under every print, also in
+    // interrupt handlers and the panic path, which must not allocate.
+    let Some(term) = existing_terminal() else {
+        return;
+    };
     if term.widget_id.is_none() {
         return;
     }
