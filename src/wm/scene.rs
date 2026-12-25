@@ -79,13 +79,16 @@ struct Scene {
     scratch: Scratch,
 }
 
+/// `(stacking order, window id, animated pose)` of a window to paint.
+type Order = Vec<(u32, u32, Option<Pose>)>;
+
 /// The lists a frame is built from. They live on the heap, reserved once: on
 /// the stack they would be 10 KiB, and a frame must not allocate.
 struct Scratch {
     /// Windows to paint, bottom-most first; empty between frames.
     views: Vec<WindowView<'static>>,
-    /// `(stacking order, window id, animated pose)` while sorting them.
-    order: Vec<(u32, u32, Option<Pose>)>,
+    /// The same windows while they are being sorted.
+    order: Order,
 }
 
 impl Scratch {
@@ -99,6 +102,9 @@ impl Scratch {
 
 /// Empty the list and give it back for the next frame: collecting an emptied
 /// vector's own iterator into the same element layout keeps its buffer.
+// `filter` would keep the lifetime of the elements; only a new element type
+// (the same one, borrowing for longer) frees the list from this frame.
+#[allow(clippy::unnecessary_filter_map)]
 fn recycle(mut views: Vec<WindowView<'_>>) -> Vec<WindowView<'static>> {
     views.clear();
     views.into_iter().filter_map(|_| None).collect()
@@ -344,11 +350,12 @@ fn follow_focus() {
 
 /// Fill `views` with the windows to paint, bottom-most first: the visible
 /// ones of the stack and those still fading away. Returns how many.
+#[inline(never)]
 fn window_views<'a>(
     scene_parts: (&'a [Surface], &'a Shadows, &Motions),
     focused: u32,
     screen: (u32, u32),
-    (order, views): (&mut Vec<(u32, u32, Option<Pose>)>, &mut Vec<WindowView<'a>>),
+    (order, views): (&mut Order, &mut Vec<WindowView<'a>>),
 ) {
     let (surfaces, shadows, motions) = scene_parts;
     let layers = compositor::visible_layers_bottom_to_top();
@@ -445,6 +452,7 @@ fn present(back: &[u32], screen_w: u32, device: &FramebufferInfo, rect: &Rect) {
 }
 
 /// Rebuild one damaged rectangle of the back buffer.
+#[inline(never)]
 fn draw_frame(target: &FramebufferInfo, windows: &[WindowView]) {
     if crate::wm::lock::is_active() {
         crate::wm::lock::draw(target);
