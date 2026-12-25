@@ -4,7 +4,6 @@
 //! No_std compatible - uses only core.
 
 use crate::net::config;
-use crate::net::eth::{EthernetFrame, ETHER_TYPE_IPV4};
 use crate::net::genet;
 use crate::net::ipv4::{self, IPPROTO_UDP};
 
@@ -142,25 +141,18 @@ pub fn send_packet(src_ip: [u8; 4], dst_ip: [u8; 4], src_port: u16, dst_port: u1
     udp_buf[6] = (checksum >> 8) as u8;
     udp_buf[7] = (checksum & 0xFF) as u8;
 
-    // Build IPv4 packet
-    let mut ipv4_buf = [0u8; 1500];
-    let ipv4_len = ipv4::build(
-        src_ip,
-        dst_ip,
-        IPPROTO_UDP,
-        64,     // TTL
-        0x9ABC, // Identification
-        &udp_buf[..udp_len],
-        &mut ipv4_buf,
-    );
-
-    // Build Ethernet frame
     let mut eth_buf = [0u8; 1500];
-    let eth_len = EthernetFrame::build(
-        &dst_mac,
-        &our_mac,
-        ETHER_TYPE_IPV4,
-        &ipv4_buf[..ipv4_len],
+    let eth_len = ipv4::build_frame(
+        &ipv4::Frame {
+            src_mac: &our_mac,
+            dst_mac: &dst_mac,
+            src: src_ip,
+            dst: dst_ip,
+            protocol: IPPROTO_UDP,
+            ttl: 64,
+            identification: 0x9ABC,
+        },
+        &udp_buf[..udp_len],
         &mut eth_buf,
     );
 

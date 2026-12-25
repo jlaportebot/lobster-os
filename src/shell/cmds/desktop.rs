@@ -4,6 +4,11 @@ use crate::shell::prelude::*;
 
 /// The commands of this group.
 pub(in crate::shell) const BUILTINS: &[Builtin] = &[
+    Builtin {
+        names: &["frametimes"],
+        run: |ctx| cmd_frametimes(ctx.args, ctx.args.len(), ctx.out),
+        io: Io::Writes,
+    },
     #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
     Builtin {
         names: &["wm"],
@@ -535,5 +540,27 @@ fn bi_panel(ctx: &Ctx) -> i32 {
 #[cfg(target_arch = "x86_64")]
 fn bi_panel_2(_ctx: &Ctx) -> i32 {
     Uart10::puts("Panel not available on x86_64.\r\n");
+    0
+}
+
+/// `frametimes [reset]`: percentiles of the desktop's frame timing.
+fn cmd_frametimes(args: &[&str], argc: usize, out: &ShellOut) -> i32 {
+    use crate::wm::frame_probe;
+    if argc >= 2 && args[1] == "reset" {
+        frame_probe::reset();
+        return 0;
+    }
+    let report = frame_probe::report();
+    let (interval, work) = (report.interval, report.work);
+    out.puts(&alloc::format!(
+        "frametimes: n={} interval_us p50={} p95={} max={} work_us p50={} p95={} max={}\r\n",
+        report.frames,
+        interval.p50,
+        interval.p95,
+        interval.max,
+        work.p50,
+        work.p95,
+        work.max
+    ));
     0
 }

@@ -21,3 +21,4 @@ Thumbs.db
 tools/icongen/target/
 # Font generator download cache
 assets/fonts/.cache/
+__pycache__/
