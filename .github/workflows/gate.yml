@@ -14,10 +14,10 @@ on:
 permissions:
   contents: read
 
-# A newer push of the same work branch replaces the run; master runs all finish.
+# One run per commit: a branch may test a commit and its parent side by side.
 concurrency:
-  group: gate-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+  group: gate-${{ github.sha }}
+  cancel-in-progress: false
 
 env:
   # Pinned: a new stable release must not fail CI with lints nobody saw locally.
