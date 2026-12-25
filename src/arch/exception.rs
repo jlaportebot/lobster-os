@@ -335,6 +335,13 @@ fn timer_alarms(taken: u64) -> bool {
     false
 }
 
+/// INTIDs of the shared peripheral interrupts this handler serves.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+const UART_IRQ: u32 = crate::drivers::console_rx::UART_SPI.intid().0;
+const BCM_TIMER_FIRST: u32 = gic::SpiId(64).intid().0;
+const BCM_TIMER_LAST: u32 = gic::SpiId(67).intid().0;
+const SDIO_IRQ: u32 = crate::drivers::sdio::SDIO2_IRQ.intid().0;
+
 /// IRQ handler for IRQs taken at EL1 — hardware interrupts + timer ticks.
 /// Kernel code is never preempted by the timer: this path always resumes
 /// the interrupted EL1 context.
@@ -397,12 +404,10 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             let core_id = crate::smp::current_core_id() as usize;
             crate::smp::runqueue::on_core_timer_tick(core_id);
         }
-        121 => {
-            // UART10 RX interrupt
-            crate::drivers::serial_input::handle_irq();
-        }
-        64..=67 => {
-            crate::arch::timer::Timer::handle_bcm_timer_irq(irq_id);
+        #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+        UART_IRQ => crate::drivers::console_rx::on_irq(),
+        BCM_TIMER_FIRST..=BCM_TIMER_LAST => {
+            crate::arch::timer::Timer::handle_bcm_timer_irq(irq_id - gic::SpiId(0).intid().0);
             // Also drive scheduler from BCM timer
             sched::on_timer_tick();
             // Drive SMP per-core timer accounting + load balancing
@@ -410,7 +415,7 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             crate::smp::runqueue::on_core_timer_tick(core_id);
             crate::smp::balance::on_timer_tick();
         }
-        274 => {
+        SDIO_IRQ => {
             // SDIO2 interrupt (WiFi)
             crate::drivers::sdio::handle_interrupt();
             crate::drivers::wifi::handle_interrupt();

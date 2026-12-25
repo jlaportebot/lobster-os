@@ -2,14 +2,11 @@
 //!
 //! Provides:
 //! - Ring buffer for received characters
-//! - UART10 RX interrupt enable (SPI 121)
 //! - Non-blocking read interface for the shell
 //! - Line editing: backspace, echo, line buffering
 
 use crate::cmdline::{LineError, LineQueue, SerialLine};
 use crate::drivers::uart::Uart10;
-#[cfg(target_arch = "aarch64")]
-use crate::memory::devmap::{mmio, UART_RX_PHYS};
 use crate::shell::history::{self, Recall};
 use crate::sync::spinlock::Spinlock;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -24,9 +21,6 @@ const ESCAPE_CSI: u8 = 2;
 
 /// Where the console keyboard is in the history.
 static RECALL: Spinlock<Recall> = Spinlock::new(Recall::new());
-
-/// UART10 GIC SPI number
-pub const UART10_SPI: u32 = 121;
 
 /// Completed lines waiting for the shell.
 static mut LINES: LineQueue = LineQueue::new();
@@ -49,7 +43,7 @@ static mut INPUT: SerialLine = SerialLine::new();
 /// Echo flag — when true, received chars are echoed back
 static mut ECHO_ENABLED: bool = true;
 
-/// Initialize serial input: enable UART10 RX interrupt
+/// Initialize serial input and the console's receive interrupt.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn init() {
     // Clear ring buffer state
@@ -57,64 +51,14 @@ pub unsafe fn init() {
     input().clear();
     ECHO_ENABLED = true;
 
-    const UART10_BASE: u64 = mmio(UART_RX_PHYS);
+    #[cfg(not(feature = "std"))]
+    crate::drivers::console_rx::init();
 
-    const UART_IMSC: u64 = UART10_BASE + 0x038;
-    const UART_ICR: u64 = UART10_BASE + 0x044;
-    // Enable RX interrupt + RX timeout interrupt
-    core::ptr::write_volatile(UART_IMSC as *mut u32, (1 << 4) | (1 << 6));
-    // Clear any pending UART interrupts
-    core::ptr::write_volatile(UART_ICR as *mut u32, 0x7FF);
-
-    // Enable UART10 SPI in GIC — real hardware only.
-    // QEMU raspi5b: taking the RX IRQ vectors into a PSTATE.IL-class UNDEF
-    // at the IRQ handler entry (all instructions UNDEF, even nops — verified
-    // via direct image patching). Polled input (shell::poll) is used there;
-    // it is faster than IRQ-per-byte for the emulated serial anyway.
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
-        crate::arch::gic::Gic::enable_spi(UART10_SPI);
-        crate::arch::gic::Gic::set_config(UART10_SPI, 0b10); // Edge-triggered
-        crate::arch::gic::Gic::set_priority(UART10_SPI, 0x60); // Higher priority than timer
-    }
-
-    crate::println!("[serial] UART10 RX interrupt enabled (SPI {})", UART10_SPI);
+    crate::println!("[serial] UART10 RX interrupt enabled");
 }
 
 #[cfg(target_arch = "x86_64")]
 pub unsafe fn init() {}
-
-/// Called from IRQ handler when UART10 interrupt fires
-#[cfg(target_arch = "aarch64")]
-pub unsafe fn handle_irq() {
-    const UART10_BASE: u64 = mmio(UART_RX_PHYS);
-    const UART_DR: u64 = UART10_BASE;
-    const UART_FR: u64 = UART10_BASE + 0x018;
-    const UART_RIS: u64 = UART10_BASE + 0x03C;
-    const UART_ICR: u64 = UART10_BASE + 0x044;
-
-    // Read masked interrupt status
-    let ris = core::ptr::read_volatile(UART_RIS as *const u32);
-    let rx_pending = (ris & (1 << 4)) != 0; // RX interrupt
-    let rt_pending = (ris & (1 << 6)) != 0; // RX timeout
-
-    if !rx_pending && !rt_pending {
-        return;
-    }
-
-    // Clear UART interrupts
-    core::ptr::write_volatile(UART_ICR as *mut u32, (1 << 4) | (1 << 6));
-
-    // Take bytes while lines have somewhere to go; the rest stay in the FIFO
-    // for the main loop's poll.
-    take_input_while_room(|| {
-        let empty = (core::ptr::read_volatile(UART_FR as *const u32) & (1 << 4)) != 0;
-        (!empty).then(|| core::ptr::read_volatile(UART_DR as *const u32) as u8)
-    });
-}
-
-#[cfg(target_arch = "x86_64")]
-pub unsafe fn handle_irq() {}
 
 /// Feed console bytes to the line editor until a line is complete. The rest
 /// stay unread until that line has run.
@@ -123,19 +67,13 @@ pub fn take_input(next: impl FnMut() -> Option<u8>) {
     feed_until(next, has_line);
 }
 
-/// Feed console bytes while a completed line still has somewhere to go.
-#[cfg(target_arch = "aarch64")]
-fn take_input_while_room(next: impl FnMut() -> Option<u8>) {
-    // SAFETY: reading the queue's fill level from the only producer.
-    feed_until(next, || unsafe { lines().is_full() });
-}
-
 #[cfg(target_arch = "aarch64")]
 fn feed_until(mut next: impl FnMut() -> Option<u8>, stop: impl Fn() -> bool) {
     while !stop() {
         let Some(byte) = next() else {
             break;
         };
+        report_overrun(|| unsafe { input().clear() });
         // SAFETY: each caller is the only user of the line editor at the time.
         unsafe { feed_byte(byte) };
         if REFUSED.swap(false, Ordering::Relaxed) {
@@ -168,6 +106,14 @@ fn drain(next: &mut impl FnMut() -> Option<u8>) -> bool {
     }
 }
 
+/// Drop what is held of a line when the UART lost bytes of it.
+fn report_overrun(discard: impl FnOnce()) {
+    if crate::drivers::console_rx::take_overrun() {
+        discard();
+        Uart10::puts("console input overrun; the line was discarded\r\n");
+    }
+}
+
 #[cfg(target_arch = "aarch64")]
 fn report_ignored(had_text: bool) {
     if had_text {
@@ -191,7 +137,7 @@ pub fn discard_waiting_input() {
         had_queued
     };
     crate::arch::cpu::irq_restore(daif);
-    let had_unread = drain(&mut Uart10::read_byte_nb);
+    let had_unread = drain(&mut crate::drivers::console_rx::read_byte);
     report_ignored(had_queued || had_unread);
 }
 
@@ -364,15 +310,14 @@ pub fn read_line_blocking(buf: &mut [u8]) -> Option<usize> {
     }
     let mut line = PromptLine { len: 0, excess: 0 };
     loop {
-        // Poll UART directly (same path as shell::poll uses); the line
-        // editor is bypassed because this line answers a prompt.
-        while let Some(byte) = Uart10::read_byte_nb() {
+        // The line editor is bypassed because this line answers a prompt.
+        while let Some(byte) = crate::drivers::console_rx::read_byte() {
+            report_overrun(|| (line.len, line.excess) = (0, 0));
             if !is_crlf_tail(byte) && line.feed(buf, byte) {
                 return Some(line.len);
             }
         }
-        // Wait for more input
-        crate::arch::cpu::wfe();
+        crate::drivers::console_rx::wait();
     }
 }
 

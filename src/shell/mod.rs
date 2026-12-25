@@ -332,7 +332,7 @@ pub fn poll() -> bool {
     // On QEMU, the UART RX interrupt (SPI 121) doesn't fire reliably.
     // Poll the UART directly for input bytes instead.
     // One line at a time: what follows it stays in the FIFO until the next call.
-    serial_input::take_input(crate::drivers::uart::Uart10::read_byte_nb);
+    serial_input::take_input(crate::drivers::console_rx::read_byte);
 
     let mut line_buf = [0u8; MAX_CMD_LEN];
     // has_line() distinguishes "no complete line yet" from "an empty line
@@ -4087,16 +4087,16 @@ fn cmd_preempt(args: [&str; MAX_ARGS], argc: usize) -> i32 {
                     // bcm2712 wiring: CNTP (EL1 physical timer) → PPI 29.
                     // Enable + priority + edge config.
                     crate::arch::gic::Gic::enable_ppi(29);
-                    crate::arch::gic::Gic::set_priority(29, 0x00);
-                    crate::arch::gic::Gic::set_config(29, 0b10);
+                    crate::arch::gic::Gic::set_priority(crate::arch::gic::IntId(29), 0x00);
+                    crate::arch::gic::Gic::set_config(crate::arch::gic::IntId(29), 0b10);
                     // CRITICAL: QEMU's GIC resets PMR=0 which blocks ALL
                     // delivery (prio < PMR required). Allow all.
                     crate::arch::gic::Gic::set_priority_mask(0xFF);
                     if argc >= 3 && args[2] == "virt" {
                         // Virtual timer (CNTV, PPI 30) — Linux's choice.
                         crate::arch::gic::Gic::enable_ppi(30);
-                        crate::arch::gic::Gic::set_priority(30, 0x00);
-                        crate::arch::gic::Gic::set_config(30, 0b10);
+                        crate::arch::gic::Gic::set_priority(crate::arch::gic::IntId(30), 0x00);
+                        crate::arch::gic::Gic::set_config(crate::arch::gic::IntId(30), 0b10);
                         crate::arch::gic::Gic::set_priority_mask(0xFF);
                         crate::arch::timer::Timer::enable_virt_timer(10);
                         crate::sched::set_preempt(true);

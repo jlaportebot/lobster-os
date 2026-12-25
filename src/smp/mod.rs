@@ -307,7 +307,7 @@ pub fn secondary_entry(core_id: u64) -> ! {
     // But make sure our IPI SGIs can be received
     for sgi in 0..=IPI_WAKE {
         unsafe {
-            gic::Gic::set_priority(sgi, 0x00); // Highest priority for IPIs
+            gic::Gic::set_priority(gic::IntId(sgi), 0x00); // Highest priority for IPIs
         }
     }
 

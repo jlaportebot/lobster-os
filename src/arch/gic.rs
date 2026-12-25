@@ -6,6 +6,24 @@
 use crate::memory::devmap::{mmio, GICC_PHYS, GICD_PHYS};
 
 /// GIC Distributor registers.
+/// An interrupt ID as the GIC reports it and indexes its registers: SGIs
+/// 0-15, PPIs 16-31, shared peripherals from 32.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct IntId(pub u32);
+
+/// A shared peripheral interrupt's number as device trees and data sheets
+/// give it, counted from INTID 32.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpiId(pub u32);
+
+impl SpiId {
+    /// The INTID this interrupt arrives as.
+    #[must_use]
+    pub const fn intid(self) -> IntId {
+        IntId(self.0 + 32)
+    }
+}
+
 const GICD_BASE: u64 = mmio(GICD_PHYS);
 /// GIC CPU interface registers.
 const GICC_BASE: u64 = mmio(GICC_PHYS);
@@ -101,12 +119,6 @@ impl Gic {
         Self::write32(GICC_BASE + GICC_CTLR_OFF, 0x3);
     }
 
-    /// GICv2 distributor registers are indexed by the FULL interrupt ID:
-    ///   [0..15] SGIs, [16..31] PPIs, [32..] SPIs.
-    /// SPI N therefore lives at distributor register index N + 32.
-    /// (The BCM2712 GIC-400 numbers its SPIs 0-based from the GIC's IRQ 32.)
-    const SPI_TO_DIST: u32 = 32;
-
     /// Enable a PPI/SGI (GIC ID < 32): ISENABLERn bit (id % 32).
     /// GICv2 PPIs are NOT enabled by default — they live in ISENABLER0.
     pub unsafe fn enable_ppi(gic_id: u32) {
@@ -131,37 +143,22 @@ impl Gic {
         Self::read32(GICD_BASE + offset)
     }
 
-    /// Enable a specific SPI (Shared Peripheral Interrupt)
-    pub unsafe fn enable_spi(irq_num: u32) {
-        if irq_num < 32 {
-            return; // SGIs/PPIs are always enabled on GICv2
-        }
-        let id = irq_num + Self::SPI_TO_DIST;
+    /// Enable a shared peripheral interrupt.
+    pub unsafe fn enable_spi(spi: SpiId) {
+        let id = spi.intid().0;
         let reg = GICD_BASE + GICD_ISENABLER_OFF + ((id as u64 / 32) * 4);
-        let bit = 1u32 << (id % 32);
-        Self::write32(reg, bit);
+        Self::write32(reg, 1u32 << (id % 32));
     }
 
-    /// Disable a specific SPI
-    pub unsafe fn disable_spi(irq_num: u32) {
-        if irq_num < 32 {
-            return;
-        }
-        let id = irq_num + Self::SPI_TO_DIST;
+    /// Disable a shared peripheral interrupt.
+    pub unsafe fn disable_spi(spi: SpiId) {
+        let id = spi.intid().0;
         let reg = GICD_BASE + GICD_ICENABLER_OFF + ((id as u64 / 32) * 4);
-        let bit = 1u32 << (id % 32);
-        Self::write32(reg, bit);
+        Self::write32(reg, 1u32 << (id % 32));
     }
 
     /// Set priority for a specific IRQ (0 = highest, 0xFF = lowest).
-    /// SGIs/PPIs (ids < 32) are indexed directly; SPIs are 0-based and
-    /// offset by 32 to their GIC ID.
-    pub unsafe fn set_priority(irq_num: u32, priority: u8) {
-        let id = if irq_num < 32 {
-            irq_num
-        } else {
-            irq_num + Self::SPI_TO_DIST
-        };
+    pub unsafe fn set_priority(IntId(id): IntId, priority: u8) {
         let shift = (id % 4) * 8;
         let reg_aligned = GICD_BASE + GICD_IPRIORITYR_OFF + ((id as u64 / 4) * 4);
         let mut val = Self::read32(reg_aligned);
@@ -171,8 +168,7 @@ impl Gic {
     }
 
     /// Set target cores for a specific IRQ (bit mask: bit 0 = core 0, etc.)
-    pub unsafe fn set_target(irq_num: u32, target_mask: u8) {
-        let id = irq_num + Self::SPI_TO_DIST;
+    pub unsafe fn set_target(IntId(id): IntId, target_mask: u8) {
         let reg = GICD_BASE + GICD_ITARGETSR_OFF + ((id as u64 / 4) * 4);
         let shift = (id % 4) * 8;
         let mut val = Self::read32(reg);
@@ -183,13 +179,7 @@ impl Gic {
 
     /// Set interrupt configuration (edge vs level triggered)
     /// config: 0b00 = level-sensitive, 0b10 = edge-triggered.
-    /// SGIs/PPIs (ids < 32) are indexed directly.
-    pub unsafe fn set_config(irq_num: u32, config: u32) {
-        let id = if irq_num < 32 {
-            irq_num
-        } else {
-            irq_num + Self::SPI_TO_DIST
-        };
+    pub unsafe fn set_config(IntId(id): IntId, config: u32) {
         let reg = GICD_BASE + GICD_ICFGR_OFF + ((id as u64 / 16) * 4);
         let shift = (id % 16) * 2;
         let mut val = Self::read32(reg);

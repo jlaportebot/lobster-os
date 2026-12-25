@@ -281,15 +281,15 @@ fn take_dead(state: &mut State) -> Option<(Tid, Option<Box<Thread>>)> {
 /// Let the timer's interrupt through the GIC.
 fn enable_timer_interrupt() {
     use crate::arch::exception::TIMER_PPI;
-    use crate::arch::gic::Gic;
+    use crate::arch::gic::{Gic, IntId};
     /// Level triggered, as the generic timer is.
     const LEVEL: u32 = 0b00;
     // SAFETY: configures this core's private timer interrupt. A priority mask
     // of 0xFF lets every priority through (QEMU resets it to 0).
     unsafe {
         Gic::enable_ppi(TIMER_PPI);
-        Gic::set_priority(TIMER_PPI, 0);
-        Gic::set_config(TIMER_PPI, LEVEL);
+        Gic::set_priority(IntId(TIMER_PPI), 0);
+        Gic::set_config(IntId(TIMER_PPI), LEVEL);
         Gic::set_priority_mask(0xFF);
     }
 }

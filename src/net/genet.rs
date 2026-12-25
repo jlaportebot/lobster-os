@@ -449,9 +449,9 @@ impl Genet {
         self.reg32_write(INTRL0_DEV_CLEAR, !0); // Clear pending
 
         // Enable GENET IRQ in GIC
-        Gic::enable_spi(GENET_SPI);
-        Gic::set_config(GENET_SPI, 0b10); // Edge-triggered
-        Gic::set_priority(GENET_SPI, 0x90);
+        Gic::enable_spi(crate::arch::gic::SpiId(GENET_SPI));
+        Gic::set_config(crate::arch::gic::SpiId(GENET_SPI).intid(), 0b10); // Edge-triggered
+        Gic::set_priority(crate::arch::gic::SpiId(GENET_SPI).intid(), 0x90);
 
         // 8. Enable TX and RX
         let mut cmd = self.reg32_read(UMAC_CMD);

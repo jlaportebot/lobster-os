@@ -1245,7 +1245,7 @@ fn end_keyboard_reader(pid: u64) -> u64 {
 fn read_uart_to_user(buf_ptr: u64, len: usize) -> u64 {
     let mut line = alloc::vec::Vec::new();
     while line.len() < len {
-        match crate::drivers::uart::Uart10::read_byte_nb() {
+        match crate::drivers::console_rx::read_byte() {
             Some(byte) if crate::drivers::serial_input::is_crlf_tail(byte) => {}
             Some(byte) => {
                 line.push(byte);
