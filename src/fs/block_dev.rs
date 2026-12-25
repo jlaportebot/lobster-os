@@ -364,7 +364,7 @@ fn detect_gpt_partitions(dev: &dyn BlockDevice) -> [Option<PartitionInfo>; 4] {
 
     // We read up to 4 partition entries (enough for most SD cards)
     let max_entries = 4.min(entry_count_val);
-    let mut entries_buf = [0u8; 2048]; // Up to 4 blocks
+    let mut entries_buf = alloc::vec![0u8; 2048]; // Up to 4 blocks
 
     for b in 0..blocks_needed.min(4) {
         let mut block_buf = [0u8; 512];
