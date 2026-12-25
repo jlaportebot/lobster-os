@@ -3,7 +3,7 @@
 use super::disk::Disk;
 use super::fs::Tree;
 use crate::vfs::attr::SetTime;
-use crate::vfs::cache::DIRTY_EXPIRE_NS;
+use crate::vfs::cache::{DIRTY_EXPIRE_NS, WRITE_BACKOFF_NS};
 use crate::vfs::dentry::Dentry;
 use crate::vfs::inode::{Dirt, FileSystem, Inode, RenameMode};
 use crate::vfs::mount::MountFlags;
@@ -217,4 +217,34 @@ fn a_removed_inode_is_not_held_back_for_its_metadata() {
     file.update_attr(|attr| attr.mode = 0o600);
     file.update_attr(|attr| attr.nlink = 0);
     assert_eq!(Arc::strong_count(&file), 1);
+}
+
+#[test]
+fn pinned_pages_over_the_limit_do_not_flush_every_write() {
+    let disk = Disk::new(16, 64);
+    let (mapped, _) = disk.file(1, 24 * PAGE);
+    let (other, device) = disk.file(2, PAGE);
+    let pins: Vec<_> = (0..24).map(|i| mapped.page(i).expect("pin")).collect();
+    assert_eq!(disk.cache.listed_pages(), 0);
+    for _ in 0..50 {
+        other.write_at(0, b"x").expect("write");
+    }
+    assert_eq!(device.lock().attempts, 0);
+    drop(pins);
+    assert!(disk.cache.listed_pages() >= 24);
+}
+
+#[test]
+fn a_failing_device_is_not_retried_on_every_write() {
+    let disk = Disk::new(16, 64);
+    let (file, device) = disk.file(1, 0);
+    device.lock().fail_writes = true;
+    for i in 0..50 {
+        file.write_at(i % 8 * PAGE, b"x").expect("write");
+    }
+    assert_eq!(device.lock().attempts, 1);
+    device.lock().fail_writes = false;
+    disk.clock.0.store(WRITE_BACKOFF_NS, Ordering::Relaxed);
+    file.write_at(0, b"x").expect("write");
+    assert!(device.lock().attempts > 1);
 }

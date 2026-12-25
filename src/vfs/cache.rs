@@ -12,7 +12,7 @@ use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Default limit: this fraction of the memory free at start-up.
 const FREE_MEMORY_DIVISOR: u64 = 4;
@@ -22,6 +22,8 @@ const DIRTY_PERCENT: u64 = 20;
 const BACKGROUND_PERCENT: u64 = 10;
 /// Dirty pages older than this are written back by [`PageCache::writeback_expired`].
 pub const DIRTY_EXPIRE_NS: u64 = 30_000_000_000;
+/// How long balancing stops writing after the device failed.
+pub const WRITE_BACKOFF_NS: u64 = 5_000_000_000;
 /// Pages given up at once when the frame source runs dry.
 const RECLAIM_BATCH: u64 = 32;
 
@@ -41,6 +43,8 @@ pub struct PageCache {
     limit_pages: u64,
     pub(crate) counts: Arc<PageCounts>,
     state: Spinlock<CacheState>,
+    /// Balancing does not write before this time.
+    retry_after: AtomicU64,
 }
 
 impl PageCache {
@@ -66,6 +70,7 @@ impl PageCache {
                 next_stamp: 1,
                 dirty: BTreeMap::new(),
             }),
+            retry_after: AtomicU64::new(0),
         })
     }
 
@@ -109,11 +114,27 @@ impl PageCache {
     /// Mark `page` of `inode` most recently used.
     pub(crate) fn touch(&self, inode: &Inode, index: u64, page: &Page) {
         let mut state = self.state.lock();
+        if page.pins.load(Ordering::Relaxed) > 0 {
+            return;
+        }
         let stamp = state.next_stamp;
         state.next_stamp += 1;
         let old = page.stamp.swap(stamp, Ordering::Relaxed);
         state.lru.remove(&old);
         state.lru.insert(stamp, (inode.me.clone(), index));
+    }
+
+    /// Take a pinned page off the LRU list: it cannot be evicted.
+    pub(crate) fn pin(&self, page: &Page) {
+        let mut state = self.state.lock();
+        page.pins.fetch_add(1, Ordering::Relaxed);
+        state.lru.remove(&page.stamp.swap(0, Ordering::Relaxed));
+    }
+
+    /// Returns true when the last pin went.
+    pub(crate) fn unpin(&self, page: &Page) -> bool {
+        let _state = self.state.lock();
+        page.pins.fetch_sub(1, Ordering::Relaxed) == 1
     }
 
     /// Take pages that left their mapping off the LRU list.
@@ -191,20 +212,36 @@ impl PageCache {
             self.write_down_to(share(BACKGROUND_PERCENT));
         }
         self.evict_until(self.limit_pages);
-        if self.resident_pages() > self.limit_pages {
+        if self.writing_can_make_room() {
             self.write_down_to(0);
             self.evict_until(self.limit_pages);
         }
     }
 
+    /// Whether the cache is over its limit and could get under it by writing:
+    /// not when the pages that cannot leave at all already fill it.
+    fn writing_can_make_room(&self) -> bool {
+        let resident = self.resident_pages();
+        let pinned = resident.saturating_sub(self.listed_pages() as u64);
+        resident > self.limit_pages && pinned < self.limit_pages && self.dirty_pages() > 0
+    }
+
     /// Write inodes back until at most `target` pages are dirty. Failures are
-    /// recorded on the inode and reported by its `fsync`.
+    /// recorded on the inode and reported by its `fsync`; after one, writing
+    /// pauses so that a failing device is not retried on every user write.
     fn write_down_to(&self, target: u64) {
+        if self.now() < self.retry_after.load(Ordering::Relaxed) {
+            return;
+        }
         for inode in self.dirty_inodes(None) {
             if self.dirty_pages() <= target {
                 return;
             }
-            inode.writeback(u64::MAX);
+            if inode.has_dirty_pages() && inode.writeback(u64::MAX).is_err() {
+                let retry = self.now().saturating_add(WRITE_BACKOFF_NS);
+                self.retry_after.store(retry, Ordering::Relaxed);
+                return;
+            }
         }
     }
 
@@ -214,7 +251,8 @@ impl PageCache {
             return;
         };
         for inode in self.dirty_inodes(None) {
-            inode.writeback(cutoff);
+            // A failure is kept on the inode for `fsync`.
+            let _ = inode.writeback(cutoff);
         }
     }
 

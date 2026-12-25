@@ -4,7 +4,7 @@
 use crate::vfs::wait::SleepLock;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Bytes in one page.
 pub const PAGE_SIZE: usize = 4096;
@@ -149,6 +149,8 @@ pub struct Page {
     dirtied_at: AtomicU64,
     /// Position in the cache's LRU order; 0 while not listed.
     pub(crate) stamp: AtomicU64,
+    /// Long-lived holders, which keep the page off the LRU list.
+    pub(crate) pins: AtomicU32,
 }
 
 impl Page {
@@ -160,6 +162,7 @@ impl Page {
             dirty: AtomicBool::new(false),
             dirtied_at: AtomicU64::new(0),
             stamp: AtomicU64::new(0),
+            pins: AtomicU32::new(0),
         }
     }
 

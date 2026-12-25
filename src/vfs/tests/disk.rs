@@ -32,6 +32,8 @@ pub struct Device {
     /// Pages that may be reserved before the volume is full.
     pub space: Option<u64>,
     pub flushed: u64,
+    /// Calls of `write_pages`, failed ones included.
+    pub attempts: u64,
 }
 
 struct DiskFile(Arc<Spinlock<Device>>);
@@ -63,6 +65,7 @@ impl InodeOps for DiskFile {
 
     fn write_pages(&self, _inode: &Inode, first: u64, pages: &[Arc<Page>]) -> Result<()> {
         let mut device = self.0.lock();
+        device.attempts += 1;
         if device.fail_writes {
             return Err(Errno::EIO);
         }

@@ -67,6 +67,35 @@ fn chunks(offset: u64, len: usize) -> impl Iterator<Item = Chunk> {
     })
 }
 
+/// A page held for a mapping: it is not evicted, and not listed for eviction,
+/// until this is dropped.
+pub struct PinnedPage {
+    page: Arc<Page>,
+    inode: Arc<Inode>,
+    index: u64,
+}
+
+impl core::ops::Deref for PinnedPage {
+    type Target = Arc<Page>;
+
+    fn deref(&self) -> &Arc<Page> {
+        &self.page
+    }
+}
+
+impl Drop for PinnedPage {
+    fn drop(&mut self) {
+        let inode = &self.inode;
+        if inode.is_memory_backed() || !inode.cache.unpin(&self.page) {
+            return;
+        }
+        let held = inode.cached(self.index);
+        if held.is_some_and(|p| Arc::ptr_eq(&p, &self.page)) {
+            inode.cache.touch(inode, self.index, &self.page);
+        }
+    }
+}
+
 impl Inode {
     fn require_data(&self) -> Result<()> {
         match self.kind() {
@@ -118,17 +147,23 @@ impl Inode {
         Ok(page)
     }
 
-    /// The page at `index` for mapping into a process.
+    /// The page at `index` for mapping into a process, pinned while the
+    /// result lives.
     ///
     /// # Errors
     /// `ENXIO` when the page lies wholly past the end of the file.
-    pub fn page(&self, index: u64) -> Result<Arc<Page>> {
+    pub fn page(&self, index: u64) -> Result<PinnedPage> {
         self.require_data()?;
         let _io = self.io.lock();
         if index >= self.size().div_ceil(PAGE_SIZE as u64) {
             return Err(Errno::ENXIO);
         }
-        self.page_locked(index, true)
+        let page = self.page_locked(index, true)?;
+        let inode = self.me.upgrade().ok_or(Errno::ENOENT)?;
+        if !self.is_memory_backed() {
+            self.cache.pin(&page);
+        }
+        Ok(PinnedPage { page, inode, index })
     }
 
     /// Note that the page at `index` was changed through a shared mapping.
