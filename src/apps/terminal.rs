@@ -528,7 +528,6 @@ pub fn get_terminal() -> &'static mut Terminal {
 }
 
 /// The terminal, if something has created it.
-#[cfg(feature = "qemu_raspi5b")]
 fn existing_terminal() -> Option<&'static mut Terminal> {
     // SAFETY: the same single-core access as `get_terminal`.
     unsafe { (*core::ptr::addr_of_mut!(TERMINAL)).as_mut() }
