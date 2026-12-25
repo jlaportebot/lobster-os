@@ -183,9 +183,9 @@ impl Disk {
         let size = self.block_size() as u64;
         let block = (SUPERBLOCK_OFFSET / size) as u32;
         let at = (SUPERBLOCK_OFFSET % size) as usize;
-        let sb = self.sb.0;
+        let sb = &self.sb.0;
         self.store
-            .edit(block, at, SUPERBLOCK_LEN, |out| out.copy_from_slice(&sb))
+            .edit(block, at, SUPERBLOCK_LEN, |out| out.copy_from_slice(sb))
     }
 
     /// Mark the volume as needing a check, before the first change to it.

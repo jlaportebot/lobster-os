@@ -1,5 +1,6 @@
 //! The on-disk records of ext2, as byte offsets into little-endian buffers.
 
+use alloc::vec::Vec;
 use crate::vfs::types::{Attr, Errno, FileKind, Result};
 
 pub const MAGIC: u16 = 0xEF53;
@@ -42,7 +43,7 @@ pub fn put32(data: &mut [u8], at: usize, value: u32) {
 /// The superblock, kept as its raw bytes so that fields this driver does not
 /// know survive a write.
 #[derive(Clone)]
-pub struct SuperBlock(pub [u8; SUPERBLOCK_LEN]);
+pub struct SuperBlock(pub Vec<u8>);
 
 macro_rules! field32 {
     ($get:ident, $at:expr) => {

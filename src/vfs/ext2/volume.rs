@@ -206,7 +206,8 @@ fn read_groups(store: &mut Store, sb: &SuperBlock) -> Result<Vec<GroupDesc>> {
 
 fn open_disk(device: Device, start: u64) -> Result<Disk> {
     let sectors = device.total_blocks().saturating_sub(start);
-    let mut sb = SuperBlock([0; SUPERBLOCK_LEN]);
+    // On the heap: kernel stacks are small.
+    let mut sb = SuperBlock(alloc::vec![0; SUPERBLOCK_LEN]);
     let first = start + SUPERBLOCK_OFFSET / SECTOR as u64;
     device
         .read_blocks(first, &mut sb.0, SUPERBLOCK_LEN / SECTOR)
