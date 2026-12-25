@@ -1,6 +1,5 @@
 //! What the command groups and the shell's other parts share.
 
-pub(super) use super::cmds::*;
 pub(super) use super::redirect::ShellOut;
 pub(super) use super::table::{Builtin, Ctx, Io};
 pub(super) use super::*;

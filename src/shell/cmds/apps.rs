@@ -207,6 +207,7 @@ pub(in crate::shell) fn cmd_edit(args: &[&str], argc: usize) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_clip(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -223,6 +224,7 @@ fn bi_clip(ctx: &Ctx) -> i32 {
     }
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_term(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -275,6 +277,7 @@ fn bi_helpapp(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_browser(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -296,6 +299,7 @@ fn bi_browser(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_browsecmd(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -323,6 +327,7 @@ fn bi_browsecmd(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_image(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -341,6 +346,7 @@ fn bi_image(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_bookmark(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -359,6 +365,7 @@ fn bi_bookmark(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_fm(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -376,6 +383,7 @@ fn bi_deskicons(_ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_iconsel(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -398,6 +406,7 @@ fn bi_iconsel(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_store(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -418,6 +427,7 @@ fn bi_store(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_settings(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -442,6 +452,7 @@ fn bi_settings(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_clock(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -451,6 +462,7 @@ fn bi_clock(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_notes(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();

@@ -229,6 +229,7 @@ fn bi_wm_2(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_wmconfig(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -238,6 +239,7 @@ fn bi_wmconfig(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_theme(ctx: &Ctx) -> i32 {
     let argc = ctx.args.len();
     let out = ctx.out;
@@ -256,6 +258,7 @@ fn bi_theme(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_wallpaper(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -271,6 +274,7 @@ fn bi_wallpaper(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_resolution(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -314,6 +318,7 @@ fn bi_resolution(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_wins(ctx: &Ctx) -> i32 {
     let out = ctx.out;
 
@@ -350,6 +355,7 @@ fn bi_wins(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_accent(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -375,6 +381,7 @@ fn bi_accent(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_rclick(ctx: &Ctx) -> i32 {
     let args = ctx.args;
 
@@ -396,6 +403,7 @@ fn bi_rclick(ctx: &Ctx) -> i32 {
     }
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_gkey(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -433,6 +441,7 @@ fn bi_alttab(_ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_tray(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -462,6 +471,7 @@ fn bi_tray(ctx: &Ctx) -> i32 {
     0
 }
 
+#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_notify(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -502,7 +512,7 @@ fn bi_dialog(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    cmd_dialog(&args, argc);
+    cmd_dialog(args, argc);
     0
 }
 
