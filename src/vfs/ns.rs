@@ -165,7 +165,7 @@ impl Vfs {
             return Err(Errno::ENOENT);
         }
         dir.ops.link(dir, name, &target)?;
-        self.dcache.add(&parent.dir.dentry, name, Some(target));
+        self.dcache.add(&parent.dir.dentry, name, Some(target.clone()));
         Ok(())
     }
 
