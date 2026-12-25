@@ -76,6 +76,32 @@ struct Scene {
     /// The window painted with the focused look in the last frame.
     focused: u32,
     motions: Motions,
+    scratch: Scratch,
+}
+
+/// The lists a frame is built from. They live on the heap, reserved once: on
+/// the stack they would be 10 KiB, and a frame must not allocate.
+struct Scratch {
+    /// Windows to paint, bottom-most first; empty between frames.
+    views: Vec<WindowView<'static>>,
+    /// `(stacking order, window id, animated pose)` while sorting them.
+    order: Vec<(u32, u32, Option<Pose>)>,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            views: Vec::with_capacity(MAX_VIEWS),
+            order: Vec::with_capacity(MAX_VIEWS),
+        }
+    }
+}
+
+/// Empty the list and give it back for the next frame: collecting an emptied
+/// vector's own iterator into the same element layout keeps its buffer.
+fn recycle(mut views: Vec<WindowView<'_>>) -> Vec<WindowView<'static>> {
+    views.clear();
+    views.into_iter().filter_map(|_| None).collect()
 }
 
 static mut SCENE: Option<Scene> = None;
@@ -115,6 +141,7 @@ pub fn init() {
         },
         focused: 0,
         motions,
+        scratch: Scratch::new(),
     };
     // SAFETY: single render thread; see `scene`.
     unsafe {
@@ -321,12 +348,10 @@ fn window_views<'a>(
     scene_parts: (&'a [Surface], &'a Shadows, &Motions),
     focused: u32,
     screen: (u32, u32),
-    views: &mut [WindowView<'a>],
-) -> usize {
+    (order, views): (&mut Vec<(u32, u32, Option<Pose>)>, &mut Vec<WindowView<'a>>),
+) {
     let (surfaces, shadows, motions) = scene_parts;
     let layers = compositor::visible_layers_bottom_to_top();
-    let mut order = [(0u32, 0u32, None); MAX_VIEWS];
-    let mut count = 0;
     let resting = layers.iter().map(|layer| {
         let bounds = Rect::from_xywh(layer.x, layer.y, layer.w, layer.h);
         // A window moved since its animation began is shown where it is.
@@ -341,13 +366,10 @@ fn window_views<'a>(
         .iter()
         .filter(|track| track.motion.is_leaving())
         .map(|track| (track.z_order, track.id, Some(track.pose)));
-    for entry in resting.chain(leaving).take(MAX_VIEWS) {
-        order[count] = entry;
-        count += 1;
-    }
-    order[..count].sort_unstable_by_key(|entry| entry.0);
-    let mut filled = 0;
-    for &(_, id, pose) in &order[..count] {
+    order.clear();
+    order.extend(resting.chain(leaving).take(MAX_VIEWS));
+    order.sort_unstable_by_key(|entry| entry.0);
+    for &(_, id, pose) in order.iter() {
         let Some(surface) = surfaces.iter().find(|s| s.window_id == id) else {
             continue;
         };
@@ -356,10 +378,8 @@ fn window_views<'a>(
             let (x, y) = layer.map_or((0, 0), |layer| (layer.x, layer.y));
             Pose::solid(Rect::from_xywh(x, y, surface.width, surface.height))
         });
-        views[filled] = view_of(surface, shadows, pose, id == focused, screen);
-        filled += 1;
+        views.push(view_of(surface, shadows, pose, id == focused, screen));
     }
-    filled
 }
 
 fn view_of<'a>(
@@ -456,38 +476,35 @@ pub fn compose() -> u64 {
     // this function; the target is dropped before `scene.back` is touched
     // through any other path.
     let back = unsafe { device.surface(scene.back.as_mut_ptr(), 0, 0, size.0, size.1) };
-    let empty = WindowView {
-        x: 0,
-        y: 0,
-        w: 0,
-        h: 0,
-        source: (0, 0),
-        alpha: 0,
-        pixels: &[],
-        is_opaque: false,
-        is_rounded: false,
-        edge: Edge { color: 0, alpha: 0 },
-        shadow: &scene.shadows.unfocused,
-    };
-    let mut views = [empty; MAX_VIEWS];
+    let mut views: Vec<WindowView> = core::mem::take(&mut scene.scratch.views);
     let parts = (&scene.surfaces[..], &scene.shadows, &scene.motions);
-    let count = window_views(parts, scene.focused, size, &mut views);
+    let lists = (&mut scene.scratch.order, &mut views);
+    window_views(parts, scene.focused, size, lists);
     let (rects, rect_count) = scene.damage.take();
     let mut painted = 0;
     for rect in &rects[..rect_count] {
         painted += rect.area();
         let target = back.clipped(rect.x0, rect.y0, rect.x1, rect.y1);
         fb::set_render_target(Some(target));
-        draw_frame(&target, &views[..count]);
+        draw_frame(&target, &views);
         fb::set_render_target(None);
         present(&scene.back, size.0, &device, rect);
     }
+    scene.scratch.views = recycle(views);
     painted
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_list_keeps_its_buffer_from_frame_to_frame() {
+        let views = Scratch::new().views;
+        let buffer = views.as_ptr();
+        let again = recycle(views);
+        assert_eq!((again.as_ptr(), again.capacity()), (buffer, MAX_VIEWS));
+    }
 
     #[test]
     fn maximised_and_snapped_windows_are_docked() {
