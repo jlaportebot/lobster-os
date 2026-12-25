@@ -21,6 +21,7 @@ pub mod config;
 pub mod console;
 pub mod ipc;
 pub mod klog;
+pub mod kthreads;
 pub mod memory;
 pub mod net;
 pub mod panic_handler;
@@ -986,98 +987,16 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // 17. Run kernel main loop — drive WM and scheduler
     crate::println!("[boot] LobsterOS v0.2.0 initialization complete!");
-    crate::println!("[boot] Entering main loop (WM tick + WFE)...");
+    crate::println!("[boot] Starting the desktop and console threads...");
 
     // Final splash progress — boot is done
     crate::display::splash::update_progress(10, "Boot complete");
 
-    let mut watchdog_counter: u64 = 0;
-    #[cfg(feature = "qemu_raspi5b")]
-    let mut last_timer_tick: u64 = crate::arch::timer::Timer::system_time_us();
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    let _unused_tick_guard: () = ();
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    crate::kthreads::start();
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
     loop {
-        // Drive window manager (runs every iteration on QEMU)
-        let loop_start_us = crate::arch::timer::Timer::system_time_us();
-        crate::wm::tick();
-        crate::sched::preempt::note_main_loop_iteration(crate::arch::ArchTimer::uptime_ms());
-
-        // Drive splash screen (handles transition to desktop)
-        crate::display::splash::tick();
-
-        // S2: run one slice of a ready background EL0 task (if any). The
-        // slice ends at the task's next SYS_SLEEP — control returns here
-        // so the shell and desktop stay fully responsive.
-        crate::sched::run_bg_slices();
-        // S6: periodically reap zombie tasks (frees stacks + windows).
-        static REAP_TICK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-        if REAP_TICK
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
-            .is_multiple_of(64)
-        {
-            crate::sched::reap_zombies();
-        }
-        // S3: slice returns leave IRQs hard-masked (the cooperative-exit
-        // eret window must be atomic vs the arch timer). Re-enable here
-        // each main-loop iteration if preemption is on.
-        #[cfg(feature = "qemu_raspi5b")]
-        crate::sched::reenable_preempt_irqs();
-
-        // Poll shell for input (cooperative scheduling on QEMU)
-        crate::shell::poll();
-
-        // Cooperative timer tick for QEMU (timer interrupts may not fire)
-        #[cfg(feature = "qemu_raspi5b")]
-        {
-            let now = crate::arch::timer::Timer::system_time_us();
-            if now.saturating_sub(last_timer_tick) >= 1000 {
-                // 1ms tick
-                last_timer_tick = now;
-                crate::sched::on_timer_tick();
-                // Also drive SMP per-core timer accounting
-                let core_id = crate::smp::current_core_id() as usize;
-                crate::smp::runqueue::on_core_timer_tick(core_id);
-                // In cooperative mode, just request a schedule.
-                // The actual context switch happens in the timer IRQ handler
-                // or after a syscall returns. Do NOT call schedule() here
-                // — it does eret (noreturn) and never returns to this loop.
-                crate::sched::request_schedule();
-            }
-        }
-
-        // Pet the watchdog every ~100 iterations (prevents hangs)
-        watchdog_counter += 1;
-        if watchdog_counter >= 100 {
-            #[cfg(not(feature = "qemu_raspi5b"))]
-            crate::drivers::power_mgmt::PowerManager::pet_watchdog();
-            watchdog_counter = 0;
-        }
-
-        // This loop is the first thread: let the others have their turn.
-        #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
-        crate::sched::thread::yield_now();
-
-        let work_end_us = crate::arch::timer::Timer::system_time_us();
-        crate::wm::frame_probe::record(loop_start_us, work_end_us);
-
-        // Wait for interrupt
-        #[cfg(not(feature = "qemu_raspi5b"))]
-        crate::arch::cpu::wfe();
-        #[cfg(feature = "qemu_raspi5b")]
-        {
-            // Frame limiter: hold ~33ms between WM ticks (~30fps) — but WAIT for
-            // the arch-timer tick (WFE) instead of busy-spinning. The 10ms PPI 29
-            // ticks wake the core, so the host CPU no longer burns a full core
-            // in the idle loop (audit Q1f/Q2).
-            const FRAME_INTERVAL_US: u64 = 33_000;
-            let frame_start_us = crate::arch::timer::Timer::system_time_us();
-            let mut now_us = frame_start_us;
-            while now_us.saturating_sub(frame_start_us) < FRAME_INTERVAL_US {
-                // WFI (not WFE): IRQ wake is what we need, and TCG yields the vCPU
-                crate::arch::cpu::wfi();
-                now_us = crate::arch::timer::Timer::system_time_us();
-            }
-        }
+        core::hint::spin_loop();
     }
 }
 

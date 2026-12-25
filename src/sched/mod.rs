@@ -1370,9 +1370,20 @@ pub unsafe fn run_and_wait(pid: u64) -> i64 {
     // with everything masked.
     let daif = crate::arch::cpu::read_daif();
     // SAFETY: forwarded caller contract.
+    EL0_SESSIONS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
     let code = unsafe { run_and_wait_trampoline(pid) };
+    EL0_SESSIONS.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
     crate::arch::cpu::irq_restore(daif);
     code
+}
+
+/// How many threads are inside [`run_and_wait`]. Its saved state is one set of
+/// statics, so a second thread must not enter meanwhile.
+static EL0_SESSIONS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// True while a program is running or blocked in a system call.
+pub fn el0_session_live() -> bool {
+    EL0_SESSIONS.load(core::sync::atomic::Ordering::SeqCst) != 0
 }
 
 /// Registers the trampoline saves: x19-x30, then SP.
@@ -1648,6 +1659,15 @@ pub fn run_bg_slices() -> bool {
         preempt::foreground_note_exit(pid, code);
     }
     true
+}
+
+/// True while a background program exists for the console thread to run.
+pub fn has_bg_tasks() -> bool {
+    // SAFETY: single core; only the console thread changes the table meanwhile.
+    unsafe {
+        let table = &*core::ptr::addr_of!(TASK_TABLE);
+        table.iter().flatten().any(|t| t.bg && t.is_user)
+    }
 }
 
 /// A slice ended without the task exiting: make it runnable again and park

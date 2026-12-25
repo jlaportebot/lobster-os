@@ -1324,13 +1324,10 @@ fn sys_sleep(ms: u64) {
     if sched::coop_active() {
         let start = crate::arch::ArchTimer::uptime_ms();
         let mut now = start;
-        let mut last_tick_ms = start;
         while now.saturating_sub(start) < ms {
-            if now.saturating_sub(last_tick_ms) >= 16 {
-                #[cfg(feature = "qemu_raspi5b")]
-                crate::wm::tick();
-                last_tick_ms = now;
-            }
+            // The desktop is a thread of its own: give it the CPU.
+            #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+            crate::sched::thread::yield_now();
             crate::arch::cpu::relax();
             now = crate::arch::ArchTimer::uptime_ms();
         }

@@ -207,6 +207,14 @@ fn tick_scene(user_only: bool) {
     }
 }
 
+/// A frame that only draws and follows the pointer: no key starts anything.
+pub fn tick_drawing_only() {
+    #[cfg(feature = "qemu_raspi5b")]
+    tick_scene(true);
+    #[cfg(not(feature = "qemu_raspi5b"))]
+    tick_hardware();
+}
+
 /// Run one frame of the window manager: poll input, update, composite
 pub fn tick() {
     // Reentrancy guard: sys_sleep pumps ticks from inside a syscall that

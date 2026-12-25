@@ -15,6 +15,7 @@ static FRAME: AtomicU32 = AtomicU32::new(0);
 /// Mark the UI dirty — the next tick re-renders static content.
 pub fn mark() {
     DIRTY.store(true, Ordering::Release);
+    crate::kthreads::wake_desktop();
 }
 
 /// Whether static apps should render this tick (dirty or heartbeat).

@@ -179,6 +179,12 @@ mod device {
         RING.lock().take_overrun()
     }
 
+    /// Sleep until a byte has arrived or `timeout` has passed.
+    pub fn wait_for(timeout: core::time::Duration) {
+        // Nothing kills the console thread.
+        let _ = ARRIVED.wait_until_timeout(|| !RING.lock().is_empty(), timeout, false);
+    }
+
     /// Sleep until a byte has arrived.
     pub fn wait() {
         ARRIVED.wait_until(|| !RING.lock().is_empty());
@@ -186,7 +192,7 @@ mod device {
 }
 
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
-pub use device::{init, on_irq, read_byte, take_overrun, wait, UART_SPI};
+pub use device::{init, on_irq, read_byte, take_overrun, wait, wait_for, UART_SPI};
 
 /// Host tests read the fake console.
 #[cfg(any(not(target_arch = "aarch64"), feature = "std"))]
