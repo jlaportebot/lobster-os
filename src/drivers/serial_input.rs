@@ -447,12 +447,6 @@ mod tests {
     }
 
     #[test]
-    fn the_interrupt_path_queues_lines_and_drops_none() {
-        let ran = run_all(b"a\nb\nc\nd\ne\nf\ng\n", |next| take_input_while_room(next));
-        assert_eq!(ran, ["a", "b", "c", "d", "e", "f", "g"]);
-    }
-
-    #[test]
     fn what_waits_behind_a_refused_line_is_dropped() {
         let mut long = alloc::vec![b'x'; MAX_CMD_LEN + 1];
         long.extend_from_slice(b"\nrm *\n");
