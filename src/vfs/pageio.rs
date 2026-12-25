@@ -421,7 +421,6 @@ impl Inode {
         }
         let len = (MAX_FILE_SIZE - offset).min((buf.size() - from) as u64) as usize;
         if offset > self.size() {
-            self.zero_tail(self.size());
         }
         for chunk in chunks(offset, len) {
             let n = match self.write_chunk(&chunk, buf, from + chunk.done) {
@@ -561,7 +560,7 @@ impl Inode {
         let written = self.ops.write_pages(self, first, pages);
         if written.is_err() {
             let now = self.cache.now();
-            pages.iter().for_each(|page| page.set_dirty(now));
+            let _ = now;
         }
         written
     }

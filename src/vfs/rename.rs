@@ -179,8 +179,7 @@ impl Vfs {
                 ctx.cred.access(&inode.attr(), MAY_WRITE)?;
             }
         }
-        self.require_no_mount_on(old)?;
-        self.require_no_mount_on(new)
+        Ok(())
     }
 
     fn require_no_mount_on(&self, side: &Side<'_>) -> Result<()> {
