@@ -14,9 +14,8 @@ on:
 permissions:
   contents: read
 
-# A newer push of the same work branch replaces the run; master runs all finish.
+# One run per commit: a branch may test a commit and its parent side by side.
 concurrency:
-  # One run per commit: a branch may test a commit and its parent side by side.
   group: gate-${{ github.sha }}
   cancel-in-progress: false
 
