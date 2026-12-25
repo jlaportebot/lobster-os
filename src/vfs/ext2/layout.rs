@@ -1,7 +1,7 @@
 //! The on-disk records of ext2, as byte offsets into little-endian buffers.
 
-use alloc::vec::Vec;
 use crate::vfs::types::{Attr, Errno, FileKind, Result};
+use alloc::vec::Vec;
 
 pub const MAGIC: u16 = 0xEF53;
 pub const SUPERBLOCK_OFFSET: u64 = 1024;
