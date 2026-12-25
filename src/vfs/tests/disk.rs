@@ -147,7 +147,20 @@ pub struct DiskTree {
     ctx: Ctx,
 }
 
+/// The root directory, holding the file under every name.
 struct OneFile(Arc<Inode>);
+
+struct Holder(Arc<Inode>);
+
+impl InodeOps for Holder {
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+
+    fn lookup(&self, _dir: &Inode, _name: &[u8]) -> Result<Arc<Inode>> {
+        Ok(self.0.clone())
+    }
+}
 
 impl FileSystem for OneFile {
     fn root(&self) -> Result<Arc<Inode>> {
@@ -166,7 +179,10 @@ impl DiskTree {
         let disk = Disk::new(64, 64);
         let (inode, device) = disk.file(1, 0);
         let cache = disk.cache.clone();
-        let fs = Arc::new(OneFile(inode));
+        let attr = Attr::new(FileKind::Directory, 0o755, 0, 0, 0);
+        let holder = alloc::boxed::Box::new(Holder(inode));
+        let root = Inode::new((99, 2), attr, holder, cache.clone(), Backing::Disk);
+        let fs = Arc::new(OneFile(root));
         let vfs = Vfs::new(cache.clone(), fs, MountFlags::default(), 8).expect("vfs");
         let ctx = vfs.context(Cred::root());
         DiskTree {
@@ -178,7 +194,7 @@ impl DiskTree {
     }
 
     pub fn open(&self, flags: u32) -> Arc<File> {
-        let at = self.ctx.path("/");
+        let at = self.ctx.path("/file");
         self.vfs.open(&self.ctx, at, flags, 0).expect("open")
     }
 
