@@ -8,9 +8,9 @@
 #       [--qemu <path to qemu-system-aarch64>]
 #
 # Steps:
-#   1. print the kernel, emulator and qemu-nightly release commits
+#   1. print the kernel, emulator and pinned QEMU release (tools/qemu.pin) commits
 #   2. build the QEMU-feature kernel (build/kernel8.img)
-#   3. unless --qemu: download the qemu-nightly archive for --platform plus
+#   3. unless --qemu: download the pinned QEMU archive for --platform plus
 #      SHA256SUMS from jlaportebot/lobster-qemu, verify the checksum and
 #      extract into <out>/qemu
 #   4. build the ext2 base disk with the emulator's mkbase.py into <out>/base.img
@@ -20,7 +20,7 @@
 #      exit with the harness exit code
 #
 # Environment:
-#   GH_TOKEN        GitHub token for the qemu-nightly release download
+#   GH_TOKEN        GitHub token for the QEMU release download
 #                   (GitHub Actions: ${{ github.token }})
 #   LOBSTER_* / TMPDIR  derived from --out unless already set
 
@@ -101,14 +101,16 @@ EMULATOR="$(cd "$EMULATOR" && pwd)"
 # --- commits, printed at the start ---
 KERNEL_COMMIT="$(git -C "$REPO" rev-parse --short HEAD)"
 EMULATOR_COMMIT="$(git -C "$EMULATOR" rev-parse --short HEAD)"
+# One exact release, so that a new QEMU never changes a gate result unseen.
+QEMU_RELEASE="$(cat "$REPO/tools/qemu.pin")"
 if [[ -z "$QEMU_BIN" ]]; then
-    QEMU_COMMIT="$(gh release view qemu-nightly -R jlaportebot/lobster-qemu \
+    QEMU_COMMIT="$(gh release view "$QEMU_RELEASE" -R jlaportebot/lobster-qemu \
         --json targetCommitish -q '.targetCommitish')"
 else
     QEMU_COMMIT="user-provided (--qemu)"
 fi
 echo "kernel commit:    $KERNEL_COMMIT"
-echo "qemu commit:      $QEMU_COMMIT  (qemu-nightly, jlaportebot/lobster-qemu)"
+echo "qemu commit:      $QEMU_COMMIT  ($QEMU_RELEASE, jlaportebot/lobster-qemu)"
 echo "emulator commit:  $EMULATOR_COMMIT"
 
 # --- 1. build the kernel ---
@@ -126,9 +128,9 @@ if [[ -z "$QEMU_BIN" ]]; then
     QEMU_DIR="$OUT/qemu"
     rm -rf "$QEMU_DIR"
     mkdir -p "$QEMU_DIR"
-    gh release download qemu-nightly -R jlaportebot/lobster-qemu \
+    gh release download "$QEMU_RELEASE" -R jlaportebot/lobster-qemu \
         -p "$ARCHIVE" -D "$QEMU_DIR"
-    gh release download qemu-nightly -R jlaportebot/lobster-qemu \
+    gh release download "$QEMU_RELEASE" -R jlaportebot/lobster-qemu \
         -p SHA256SUMS -D "$QEMU_DIR"
     (cd "$QEMU_DIR" && sha256sum -c --ignore-missing SHA256SUMS)
     tar -xzf "$QEMU_DIR/$ARCHIVE" -C "$QEMU_DIR" --strip-components=1
