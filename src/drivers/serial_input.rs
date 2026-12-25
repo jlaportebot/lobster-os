@@ -47,7 +47,7 @@ static mut ECHO_ENABLED: bool = true;
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn init() {
     // Clear ring buffer state
-    *lines() = LineQueue::new();
+    lines().wipe();
     input().clear();
     ECHO_ENABLED = true;
 
@@ -132,7 +132,7 @@ pub fn discard_waiting_input() {
     // SAFETY: IRQs are masked, so the UART handler cannot run meanwhile.
     let had_queued = unsafe {
         let had_queued = !lines().is_empty();
-        *lines() = LineQueue::new();
+        lines().wipe();
         input().clear();
         had_queued
     };
