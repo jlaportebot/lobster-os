@@ -20,6 +20,8 @@ pub mod flags {
     pub const O_TRUNC: u32 = 0o1000;
     pub const O_APPEND: u32 = 0o2000;
     pub const O_NONBLOCK: u32 = 0o4000;
+    pub const O_DSYNC: u32 = 0o10_000;
+    pub const O_SYNC: u32 = 0o4_010_000;
     pub const O_DIRECTORY: u32 = 0o40000;
     pub const O_NOFOLLOW: u32 = 0o100_000;
     pub const O_CLOEXEC: u32 = 0o2_000_000;

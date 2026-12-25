@@ -3,6 +3,13 @@
 
 use crate::sync::spinlock::Spinlock;
 use crate::vfs::cache::PageCache;
+use crate::vfs::cred::Cred;
+use crate::vfs::file::File;
+use crate::vfs::inode::FileSystem;
+use crate::vfs::mount::MountFlags;
+use crate::vfs::path::Ctx;
+use crate::vfs::types::StatFs;
+use crate::vfs::Vfs;
 use crate::vfs::inode::{Backing, Inode, InodeOps};
 use crate::vfs::page::{HeapFrames, Page, PageData, PAGE_SIZE};
 use crate::vfs::types::{Attr, Clock, Errno, FileKind, Result};
@@ -34,6 +41,7 @@ pub struct Device {
     pub flushed: u64,
     /// Calls of `write_pages`, failed ones included.
     pub attempts: u64,
+    pub fail_truncates: bool,
 }
 
 struct DiskFile(Arc<Spinlock<Device>>);
@@ -79,6 +87,9 @@ impl InodeOps for DiskFile {
 
     fn truncate(&self, _inode: &Inode, size: u64) -> Result<()> {
         let mut device = self.0.lock();
+        if device.fail_truncates {
+            return Err(Errno::EIO);
+        }
         let page = PAGE_SIZE as u64;
         device.blocks.split_off(&size.div_ceil(page));
         if let Some(block) = device.blocks.get_mut(&(size / page)) {
@@ -125,5 +136,53 @@ impl Disk {
         let ops = alloc::boxed::Box::new(DiskFile(device.clone()));
         let inode = Inode::new((99, ino), attr, ops, self.cache.clone(), Backing::Disk);
         (inode, device)
+    }
+}
+
+/// A volume whose root is the one disk file, for tests that need [`File`]s.
+pub struct DiskTree {
+    pub cache: Arc<PageCache>,
+    pub device: Arc<Spinlock<Device>>,
+    vfs: Vfs,
+    ctx: Ctx,
+}
+
+struct OneFile(Arc<Inode>);
+
+impl FileSystem for OneFile {
+    fn root(&self) -> Result<Arc<Inode>> {
+        Ok(self.0.clone())
+    }
+    fn statfs(&self) -> Result<StatFs> {
+        Ok(StatFs::default())
+    }
+    fn sync(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl DiskTree {
+    pub fn new() -> Self {
+        let disk = Disk::new(64, 64);
+        let (inode, device) = disk.file(1, 0);
+        let cache = disk.cache.clone();
+        let fs = Arc::new(OneFile(inode));
+        let vfs = Vfs::new(cache.clone(), fs, MountFlags::default(), 8).expect("vfs");
+        let ctx = vfs.context(Cred::root());
+        DiskTree {
+            cache,
+            device,
+            vfs,
+            ctx,
+        }
+    }
+
+    pub fn open(&self, flags: u32) -> Arc<File> {
+        let at = self.ctx.path("/");
+        self.vfs.open(&self.ctx, at, flags, 0).expect("open")
+    }
+
+    pub fn vfs_sync(&self) -> Result<()> {
+        self.vfs.sync()
     }
 }

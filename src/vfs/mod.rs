@@ -23,6 +23,19 @@
 //! run with no inode I/O lock held; and no spinlock is held where an
 //! `Arc<Inode>` can lose its last reference, because that runs the file
 //! system's `evict`.
+//!
+//! # Before four cores
+//! - [`wait::SleepLock`] must sleep, and every spinlock here (name cache,
+//!   cache state, mount table, attributes) needs preemption off.
+//! - Mounting takes no directory lock: a mount can race onto a directory that
+//!   is being removed or renamed, and `umount` can race a new walk into it.
+//! - Exchange moves its two names in two steps; lockless lookups can see both
+//!   on one inode. A rename sequence count is needed.
+//! - The name cache and the page lists are walked in places under one
+//!   spinlock.
+//! - Eviction inside one inode's I/O lock may drop the last reference of
+//!   another and run its `evict`.
+//! - `alloc_page` cannot write dirty pages back before `ENOMEM`.
 
 pub mod attr;
 pub mod cache;

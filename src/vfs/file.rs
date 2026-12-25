@@ -7,11 +7,11 @@ use crate::vfs::mount::Location;
 use crate::vfs::open::flags::*;
 use crate::vfs::pageio::ReadAhead;
 use crate::vfs::path::Ctx;
-use crate::vfs::types::{Errno, FileKind, Result, Stat};
+use crate::vfs::types::{Errno, FileKind, Result, Stat, MAX_FILE_SIZE};
 use crate::vfs::wait::SleepLock;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// Status flags `fcntl(F_SETFL)` may change.
 const SETTABLE_FLAGS: u32 = O_APPEND | O_NONBLOCK;
@@ -60,6 +60,8 @@ pub struct File {
     /// The opener may write without clearing the set-id bits.
     keeps_setid: bool,
     cursor: SleepLock<Cursor>,
+    /// Failed write-backs of the inode this file has heard of.
+    errors_seen: AtomicU64,
 }
 
 impl File {
@@ -69,7 +71,10 @@ impl File {
         flags: u32,
         keeps_setid: bool,
     ) -> Arc<File> {
+        let inode = location.as_ref().and_then(|l| l.dentry.inode());
+        let errors_seen = AtomicU64::new(inode.map_or(0, |i| i.error_count()));
         Arc::new(File {
+            errors_seen,
             location,
             ops,
             flags: AtomicU32::new(flags & !(O_CREAT | O_EXCL | O_NOCTTY | O_TRUNC | O_CLOEXEC)),
@@ -147,6 +152,7 @@ impl File {
         let inode = self.data()?;
         let mut cursor = self.cursor.lock();
         let offset = cursor.offset;
+        check_range(offset, buf.len())?;
         let done = inode.read_at(offset, buf, &mut cursor.ahead)?;
         cursor.offset += done as u64;
         Ok(done)
@@ -163,13 +169,14 @@ impl File {
             return Ok(0);
         }
         let mut cursor = self.cursor.lock();
+        check_range(cursor.offset, buf.len())?;
         let (at, done) = if self.flags() & O_APPEND != 0 {
             inode.append(buf)?
         } else {
             (cursor.offset, inode.write_at(cursor.offset, buf)?)
         };
         cursor.offset = at + done as u64;
-        self.wrote(inode, done);
+        self.wrote(inode, done)?;
         Ok(done)
     }
 
@@ -179,6 +186,7 @@ impl File {
         if self.ops.is_some() {
             return Err(Errno::ESPIPE);
         }
+        check_range(offset, buf.len())?;
         self.data()?.read_at(offset, buf, &mut ReadAhead::default())
     }
 
@@ -190,19 +198,25 @@ impl File {
             return Err(Errno::ESPIPE);
         }
         let inode = self.data()?;
+        check_range(offset, buf.len())?;
         let done = if self.flags() & O_APPEND != 0 {
             inode.append(buf)?.1
         } else {
             inode.write_at(offset, buf)?
         };
-        self.wrote(inode, done);
+        self.wrote(inode, done)?;
         Ok(done)
     }
 
-    fn wrote(&self, inode: &Inode, done: usize) {
+    fn wrote(&self, inode: &Inode, done: usize) -> Result<()> {
         if done > 0 && !self.keeps_setid {
             inode.update_attr(|attr| attr.mode = without_setid(attr.mode));
         }
+        // `O_SYNC` contains the `O_DSYNC` bit: both write through.
+        if done > 0 && self.flags() & O_DSYNC != 0 {
+            self.fsync()?;
+        }
+        Ok(())
     }
 
     pub fn seek(&self, offset: i64, whence: Whence) -> Result<u64> {
@@ -244,21 +258,22 @@ impl File {
         }
         let inode = self.data().map_err(|_| Errno::EINVAL)?;
         inode.truncate(size)?;
-        self.wrote(inode, 1);
-        Ok(())
+        self.wrote(inode, 1)
     }
 
     /// The truncation of `O_TRUNC`, which a read-only open also performs.
     pub(crate) fn truncate_on_open(&self) -> Result<()> {
         let inode = self.data()?;
         inode.truncate(0)?;
-        self.wrote(inode, 1);
-        Ok(())
+        self.wrote(inode, 1)
     }
 
     pub fn fsync(&self) -> Result<()> {
         let inode = self.inode().ok_or(Errno::EINVAL)?;
-        inode.fsync()
+        let mut seen = self.errors_seen.load(Ordering::Relaxed);
+        let result = inode.fsync_since(&mut seen);
+        self.errors_seen.store(seen, Ordering::Relaxed);
+        result
     }
 
     /// Report entries from the current position until `emit` returns false;
@@ -289,15 +304,32 @@ impl File {
     }
 }
 
-/// `SEEK_DATA` and `SEEK_HOLE` with the whole file counted as data, which
-/// Linux allows.
+/// An access may not end past the largest offset, as Linux checks.
+fn check_range(offset: u64, len: usize) -> Result<()> {
+    match offset.checked_add(len as u64) {
+        Some(end) if end <= MAX_FILE_SIZE => Ok(()),
+        _ => Err(Errno::EINVAL),
+    }
+}
+
+/// `SEEK_DATA` and `SEEK_HOLE`: a memory file has data where it has pages;
+/// elsewhere the whole file counts as data, which Linux allows.
 fn data_or_hole(inode: &Inode, offset: i64, whence: Whence) -> Result<u64> {
     let size = inode.size();
     let offset = u64::try_from(offset).map_err(|_| Errno::ENXIO)?;
     if offset >= size {
         return Err(Errno::ENXIO);
     }
-    Ok(if whence == Whence::Data { offset } else { size })
+    let data = whence == Whence::Data;
+    if !inode.is_memory_backed() {
+        return Ok(if data { offset } else { size });
+    }
+    let found = inode.next_page_boundary(offset, data);
+    match found {
+        Some(at) if at < size => Ok(at),
+        _ if data => Err(Errno::ENXIO),
+        _ => Ok(size),
+    }
 }
 
 /// `.`, `..` and then the file system's entries after `from`.

@@ -1,6 +1,7 @@
 //! Regression tests for the findings of the first review of the file layer.
 
-use super::disk::Disk;
+use super::disk::{Disk, DiskTree};
+use crate::vfs::file::Whence;
 use super::fs::Tree;
 use crate::vfs::attr::SetTime;
 use crate::vfs::cache::{DIRTY_EXPIRE_NS, WRITE_BACKOFF_NS};
@@ -247,4 +248,87 @@ fn a_failing_device_is_not_retried_on_every_write() {
     disk.clock.0.store(WRITE_BACKOFF_NS, Ordering::Relaxed);
     file.write_at(0, b"x").expect("write");
     assert!(device.lock().attempts > 1);
+}
+
+#[test]
+fn every_opener_hears_of_a_failed_write_back() {
+    let t = DiskTree::new();
+    let (a, b) = (t.open(O_RDWR), t.open(O_RDWR));
+    t.device.lock().fail_writes = true;
+    a.write(b"x").expect("write");
+    assert_eq!(a.fsync(), Err(Errno::EIO));
+    t.device.lock().fail_writes = false;
+    assert_eq!(t.vfs_sync(), Ok(()));
+    assert_eq!(b.fsync(), Err(Errno::EIO));
+    assert_eq!((a.fsync(), b.fsync()), (Ok(()), Ok(())));
+}
+
+#[test]
+fn o_sync_writes_through() {
+    let t = DiskTree::new();
+    for flags in [O_DSYNC, O_SYNC] {
+        t.open(O_WRONLY | flags).write(b"now").expect("write");
+        assert_eq!(t.cache.dirty_pages(), 0);
+    }
+    t.device.lock().fail_writes = true;
+    let failed = t.open(O_WRONLY | O_SYNC).write(b"no");
+    assert_eq!(failed, Err(Errno::EIO));
+}
+
+#[test]
+fn an_access_past_the_largest_offset_is_invalid() {
+    let t = Tree::new();
+    t.put("/f", b"");
+    let file = t.open("/f", O_RDWR).expect("open");
+    let last = i64::MAX as u64;
+    assert_eq!(file.pwrite(last - 1, b"ab"), Err(Errno::EINVAL));
+    assert_eq!(file.pread(last, &mut [0; 1]), Err(Errno::EINVAL));
+    file.seek(i64::MAX, Whence::Set).expect("seek");
+    assert_eq!(file.write(b"a"), Err(Errno::EINVAL));
+    assert_eq!(file.read(&mut [0; 1]), Err(Errno::EINVAL));
+}
+
+#[test]
+fn a_refused_truncate_changes_nothing() {
+    let disk = Disk::new(64, 64);
+    let (file, device) = disk.file(1, 2 * PAGE);
+    file.write_at(PAGE, b"kept").expect("write");
+    device.lock().fail_truncates = true;
+    assert_eq!(file.truncate(1), Err(Errno::EIO));
+    assert_eq!((file.size(), disk.cache.dirty_pages()), (2 * PAGE, 1));
+}
+
+#[test]
+fn link_waits_for_the_source_files_lock() {
+    let t = Tree::new();
+    t.put("/f", b"x");
+    let found = t
+        .vfs
+        .resolve(&t.root, t.root.path("/f"), false)
+        .expect("resolve");
+    let held = found.inode().expect("inode").io.lock();
+    std::thread::scope(|scope| {
+        let link = scope.spawn(|| {
+            t.vfs
+                .link(&t.root, t.root.path("/f"), t.root.path("/g"), false)
+        });
+        std::thread::sleep(core::time::Duration::from_millis(100));
+        assert!(!link.is_finished());
+        drop(held);
+        assert_eq!(link.join().expect("thread"), Ok(()));
+    });
+}
+
+#[test]
+fn a_sparse_memory_file_reports_its_holes() {
+    let t = Tree::new();
+    let file = t.open("/s", O_RDWR | O_CREAT).expect("open");
+    file.pwrite(2 * PAGE, b"x").expect("write");
+    file.pwrite(5 * PAGE, b"y").expect("write");
+    let seek = |at: u64, whence| file.seek(at as i64, whence);
+    assert_eq!(seek(0, Whence::Data), Ok(2 * PAGE));
+    assert_eq!(seek(0, Whence::Hole), Ok(0));
+    assert_eq!(seek(2 * PAGE, Whence::Hole), Ok(3 * PAGE));
+    assert_eq!(seek(3 * PAGE, Whence::Data), Ok(5 * PAGE));
+    assert_eq!(seek(5 * PAGE, Whence::Hole), Ok(5 * PAGE + 1));
 }

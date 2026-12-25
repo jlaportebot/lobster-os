@@ -136,10 +136,9 @@ impl Vfs {
         self.check_rename_access(ctx, old, new, mode)?;
         let (from, to) = (old.dir.inode()?, new.dir.inode()?);
         {
-            // A directory that is replaced must stay empty meanwhile.
-            let replaced = new
-                .inode()
-                .filter(|i| i.is_dir() && mode != RenameMode::Exchange);
+            // A directory that is replaced must stay empty meanwhile, and a
+            // file loses a name under its lock.
+            let replaced = new.inode().filter(|_| mode != RenameMode::Exchange);
             let _replaced_io = replaced.map(|i| i.io.lock());
             from.ops.rename(from, old.name, to, new.name, mode)?;
         }

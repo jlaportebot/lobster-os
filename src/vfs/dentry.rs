@@ -90,6 +90,10 @@ impl Drop for Dentry {
     }
 }
 
+/// Names one insertion looks at while shrinking, so that many names in use do
+/// not make every insertion walk the whole cache under the lock.
+const SHRINK_SCAN: usize = 16;
+
 type Key = (u64, Vec<u8>);
 
 struct Entry {
@@ -132,7 +136,7 @@ impl Names {
 
     /// Remove the oldest unreferenced names until at most `limit` are left.
     fn shrink(&mut self, limit: usize, removed: &mut Vec<Entry>) {
-        let mut budget = self.map.len();
+        let mut budget = self.map.len().min(SHRINK_SCAN);
         while self.map.len() > limit && budget > 0 {
             budget -= 1;
             let Some((_, key)) = self.lru.pop_first() else {
@@ -268,5 +272,27 @@ impl DentryCache {
             .map(|(key, _)| key.clone())
             .collect();
         keys.iter().filter_map(|key| names.take(key)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_in_use_do_not_make_an_insertion_walk_the_cache() {
+        let mut names = Names::default();
+        let root = Dentry::build(None, b"", None);
+        let held: Vec<_> = (0..100u8)
+            .map(|i| {
+                let dentry = Dentry::build(Some(root.clone()), &[i], None);
+                names.put((root.id, alloc::vec![i]), 0, dentry.clone());
+                dentry
+            })
+            .collect();
+        let before = names.next_stamp;
+        names.shrink(4, &mut Vec::new());
+        assert!(names.next_stamp - before <= SHRINK_SCAN as u64);
+        assert_eq!(names.map.len(), held.len());
     }
 }

@@ -6,7 +6,7 @@
 
 use crate::sync::spinlock::Spinlock;
 use crate::vfs::inode::Inode;
-use crate::vfs::page::{FrameSource, Page, PageCounts, PAGE_SIZE};
+use crate::vfs::page::{FrameSource, Page, PageCounts, PageFrame, PAGE_SIZE};
 use crate::vfs::types::{Clock, Errno, Result};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -99,7 +99,28 @@ impl PageCache {
 
     /// A zeroed page counted against `counts`, evicting clean pages if the
     /// frame source is empty.
+    ///
+    /// Only clean pages are evicted: callers hold an inode's I/O lock, under
+    /// which nothing can be written back.
     pub(crate) fn alloc_page(&self, counts: Arc<PageCounts>) -> Result<Page> {
+        let frame = self.alloc_frame()?;
+        counts.resident.fetch_add(1, Ordering::Relaxed);
+        Ok(Page::new(frame, counts))
+    }
+
+    /// As `alloc_page`, for a page already counted in `counts`; the count is
+    /// given back on failure.
+    pub(crate) fn alloc_reserved(&self, counts: Arc<PageCounts>) -> Result<Page> {
+        match self.alloc_frame() {
+            Ok(frame) => Ok(Page::new(frame, counts)),
+            Err(e) => {
+                counts.resident.fetch_sub(1, Ordering::Relaxed);
+                Err(e)
+            }
+        }
+    }
+
+    fn alloc_frame(&self) -> Result<Box<dyn PageFrame>> {
         let frame = match self.frames.alloc() {
             Some(frame) => frame,
             None => {
@@ -107,8 +128,7 @@ impl PageCache {
                 self.frames.alloc().ok_or(Errno::ENOMEM)?
             }
         };
-        counts.resident.fetch_add(1, Ordering::Relaxed);
-        Ok(Page::new(frame, counts))
+        Ok(frame)
     }
 
     /// Mark `page` of `inode` most recently used.
@@ -263,7 +283,8 @@ impl PageCache {
     pub fn sync_dev(&self, dev: u64) -> Result<()> {
         let mut first = Ok(());
         for inode in self.dirty_inodes(Some(dev)) {
-            first = first.and(inode.fsync());
+            // Reports this pass only: the files that have it open still hear.
+            first = first.and(inode.writeback(u64::MAX));
         }
         first
     }

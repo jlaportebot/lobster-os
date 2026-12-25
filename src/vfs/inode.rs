@@ -266,8 +266,17 @@ pub enum Backing {
 pub(crate) struct Mapping {
     pub(crate) backing: Backing,
     pub(crate) pages: Spinlock<BTreeMap<u64, Arc<Page>>>,
-    /// A failed write-back that `fsync` has not reported yet.
-    pub(crate) error: Spinlock<Option<Errno>>,
+    pub(crate) error: Spinlock<WriteError>,
+}
+
+/// Failed write-backs. They are counted so that every open file hears of one,
+/// not only the first to ask.
+#[derive(Default)]
+pub(crate) struct WriteError {
+    pub(crate) count: u64,
+    pub(crate) last: Option<Errno>,
+    /// The count [`Inode::fsync`] has reported.
+    pub(crate) reported: u64,
 }
 
 /// An inode in memory. There is one per `(dev, ino)`; file systems guarantee
@@ -304,7 +313,7 @@ impl Inode {
             mapping: Mapping {
                 backing,
                 pages: Spinlock::new(BTreeMap::new()),
-                error: Spinlock::new(None),
+                error: Spinlock::new(WriteError::default()),
             },
             cache,
             me: me.clone(),

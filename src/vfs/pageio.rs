@@ -115,15 +115,32 @@ impl Inode {
         match &self.mapping.backing {
             Backing::Disk => self.cache.alloc_page(self.cache.counts.clone()),
             Backing::Memory { counts, max_pages } => {
-                let resident = counts.resident.load(Ordering::Relaxed);
-                if resident >= *max_pages {
+                if !counts.reserve(*max_pages) {
                     return Err(Errno::ENOSPC);
                 }
                 self.cache
-                    .alloc_page(counts.clone())
+                    .alloc_reserved(counts.clone())
                     .map_err(|_| Errno::ENOSPC)
             }
         }
+    }
+
+    /// The first offset from `offset` on that has a page (`data`) or lacks
+    /// one.
+    pub(crate) fn next_page_boundary(&self, offset: u64, data: bool) -> Option<u64> {
+        let size = PAGE_SIZE as u64;
+        let pages = self.mapping.pages.lock();
+        let mut held = pages.range(offset / size..).map(|(&index, _)| index);
+        let index = if data {
+            held.next()?
+        } else {
+            let mut hole = offset / size;
+            while held.next() == Some(hole) {
+                hole += 1;
+            }
+            hole
+        };
+        Some(offset.max(index.saturating_mul(size)))
     }
 
     /// The page at `index`, reading it in if `fill` is set. The caller holds
@@ -353,13 +370,19 @@ impl Inode {
         }
         let _io = self.io.lock();
         let old = self.size();
+        self.update_attr(|attr| attr.size = size);
+        // The cache is cut only once the file system has agreed: until then
+        // its pages may be the only copy of the data.
+        if let Err(e) = self.ops.truncate(self, size) {
+            self.update_attr(|attr| attr.size = old);
+            return Err(e);
+        }
         self.zero_tail(old.min(size));
         if size < old {
             self.drop_pages_from(size.div_ceil(PAGE_SIZE as u64));
         }
-        self.update_attr(|attr| attr.size = size);
         self.touch_modified();
-        self.ops.truncate(self, size)
+        Ok(())
     }
 
     fn drop_pages_from(&self, first: u64) {
@@ -418,28 +441,47 @@ impl Inode {
         flushed
     }
 
-    /// Write back pages dirtied at `cutoff` or earlier; a failure is kept
-    /// for the next `fsync`.
+    /// Write back pages dirtied at `cutoff` or earlier; a failure is also
+    /// counted for `fsync`.
     pub(crate) fn writeback(&self, cutoff: u64) -> Result<()> {
         let _io = self.io.lock();
         let written = self.writeback_locked(cutoff);
         if let Err(e) = written {
-            *self.mapping.error.lock() = Some(e);
+            let mut error = self.mapping.error.lock();
+            error.count += 1;
+            error.last = Some(e);
         }
         written
+    }
+
+    /// How many write-backs have failed: what an opener samples.
+    pub(crate) fn error_count(&self) -> u64 {
+        self.mapping.error.lock().count
+    }
+
+    /// Make the data and attributes durable, and report a failure since the
+    /// count `seen`, which moves up to date.
+    pub(crate) fn fsync_since(&self, seen: &mut u64) -> Result<()> {
+        // A failure is counted, so the count below tells of it.
+        let _ = self.writeback(u64::MAX);
+        let error = self.mapping.error.lock();
+        let before = core::mem::replace(seen, error.count);
+        match error.last {
+            Some(e) if before != error.count => Err(e),
+            _ => Ok(()),
+        }
     }
 
     /// Make the file's data and attributes durable in the file system.
     ///
     /// # Errors
-    /// A failure of this write-back or of an earlier one not yet reported.
+    /// A failure of this write-back or of an earlier one not yet reported
+    /// through this method; open files keep their own count.
     pub fn fsync(&self) -> Result<()> {
-        let _io = self.io.lock();
-        let result = self.writeback_locked(u64::MAX);
-        match self.mapping.error.lock().take() {
-            Some(earlier) => Err(earlier),
-            None => result,
-        }
+        let mut seen = self.mapping.error.lock().reported;
+        let result = self.fsync_since(&mut seen);
+        self.mapping.error.lock().reported = seen;
+        result
     }
 }
 

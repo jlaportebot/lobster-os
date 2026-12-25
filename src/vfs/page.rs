@@ -139,6 +139,17 @@ pub struct PageCounts {
     pub dirty: AtomicU64,
 }
 
+impl PageCounts {
+    /// Count one more resident page, unless `max` are there already. One step,
+    /// so that writers of different files cannot overshoot together.
+    pub(crate) fn reserve(&self, max: u64) -> bool {
+        let more = |n| (n < max).then_some(n + 1);
+        self.resident
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, more)
+            .is_ok()
+    }
+}
+
 /// A cached page. Whoever holds an `Arc<Page>` pins it: the cache does not
 /// evict a page that is referenced outside its mapping.
 pub struct Page {

@@ -159,6 +159,9 @@ impl Vfs {
         if target.is_dir() {
             return Err(Errno::EPERM);
         }
+        // Held so that an unlink in another directory cannot drop the last
+        // name between the check and the new one.
+        let _source = target.io.lock();
         if target.attr().nlink == 0 || dir.attr().nlink == 0 {
             return Err(Errno::ENOENT);
         }
@@ -208,7 +211,11 @@ impl Vfs {
             return Err(Errno::EISDIR);
         }
         self.require_not_mount_point(&parent.dir, &child)?;
-        dir.ops.unlink(dir, name)?;
+        {
+            // The link count changes under the file's lock, as in `link`.
+            let _victim_io = victim.io.lock();
+            dir.ops.unlink(dir, name)?;
+        }
         self.dcache.unlink(&parent.dir.dentry, name);
         Ok(())
     }
