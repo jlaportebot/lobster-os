@@ -18,9 +18,13 @@ use crate::display::fb::FramebufferInfo;
 use crate::display::graphics::{blend_rect, draw_rect, draw_rect_outline, fill_rounded_rect};
 use crate::display::text::{self, Face, TextStyle};
 use crate::fs::vfs::list_dir;
+use crate::sync::spinlock::Spinlock;
 use crate::wm::close_guard::{self, Choice};
+use crate::wm::controls::text_field::TextField;
+use crate::wm::controls::text_field_draw::{self as field_draw, FieldLook};
+use crate::wm::controls::Rect;
 use crate::wm::theme;
-use crate::wm::widget::{Button, TextInput, WidgetState};
+use crate::wm::widget::Button;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
@@ -132,6 +136,72 @@ impl fmt::Display for DialogResult {
     }
 }
 
+/// The dialog's text field.
+struct InputBox {
+    field: TextField,
+    /// Shown as asterisks.
+    is_masked: bool,
+    is_focused: bool,
+}
+
+/// Longest text a dialog takes, in bytes.
+const MAX_INPUT: usize = 127;
+/// Two presses this close together select a word.
+const DOUBLE_CLICK_MS: u64 = 400;
+
+impl InputBox {
+    fn new(text: &str, is_masked: bool) -> Self {
+        let mut field = TextField::new().with_limit(MAX_INPUT);
+        field.set(text);
+        // A suggested name is replaced by typing; its extension stays.
+        field.select_stem();
+        Self {
+            field,
+            is_masked,
+            is_focused: true,
+        }
+    }
+
+    fn look(&self, height: u32) -> FieldLook {
+        let theme = theme::current();
+        FieldLook {
+            style: dialog_text(Face::Ui, BODY_PX, theme.input_text, height),
+            is_masked: self.is_masked,
+            is_focused: self.is_focused,
+        }
+    }
+}
+
+/// Where the text field of a dialog at (`dx`, `dy`) is.
+fn input_area(kind: &DialogKind, dx: u32, dy: u32) -> Rect {
+    let y = match kind {
+        DialogKind::FilePicker { .. } => dy + FILE_PICKER_H - BUTTON_H - CONTENT_PAD - INPUT_H - 10,
+        _ => dy + DIALOG_TITLE_H + 50,
+    };
+    Rect::new(
+        (dx + CONTENT_PAD) as i32,
+        y as i32,
+        DIALOG_W - 2 * CONTENT_PAD,
+        INPUT_H,
+    )
+}
+
+/// A press on the field: place the caret, extend with Shift, or take a word
+/// on the second click.
+fn press_input(input: &mut InputBox, area: Rect, px: u32) {
+    static LAST: Spinlock<(u32, u64)> = Spinlock::new((0, 0));
+    let at = field_draw::index_at(&input.field, area, &input.look(area.h), px);
+    let now = crate::arch::ArchTimer::uptime_ms();
+    let mut last = LAST.lock();
+    if last.0 == px && now.saturating_sub(last.1) < DOUBLE_CLICK_MS {
+        input.field.select_word(at);
+    } else {
+        input.field.place(at, crate::usb::hid::shift_held());
+    }
+    *last = (px, now);
+    input.is_focused = true;
+}
+
 /// A dialog instance on the stack
 struct Dialog {
     kind: DialogKind,
@@ -139,7 +209,7 @@ struct Dialog {
     buttons: [Option<Button>; 3],
     button_count: usize,
     /// Text input for Prompt/FilePicker
-    text_input: Option<TextInput>,
+    text_input: Option<InputBox>,
     /// Focused button index (0..button_count-1)
     focused_btn: usize,
     /// File picker state
@@ -418,15 +488,7 @@ fn prompt_with(title: &str, message: &str, default: &str, masked: bool) {
         btn.y = dy + DIALOG_H - BUTTON_H - CONTENT_PAD;
     }
 
-    // Create text input
-    let mut input = TextInput::ZERO;
-    input.x = dx + CONTENT_PAD;
-    input.y = dy + DIALOG_TITLE_H + 60;
-    input.w = DIALOG_W - 2 * CONTENT_PAD;
-    input.h = INPUT_H;
-    input.set_text(default);
-    input.state = WidgetState::Focused;
-    input.masked = masked;
+    let input = InputBox::new(default, masked);
 
     let dialog = Dialog {
         kind: DialogKind::Prompt {
@@ -466,17 +528,7 @@ pub fn file_picker(title: &str, mode: FilePickerMode, path: &str) {
     }
 
     // Create filename input for save mode
-    let text_input = if mode == FilePickerMode::Save {
-        let mut input = TextInput::ZERO;
-        input.x = dx + CONTENT_PAD;
-        input.y = dy + FILE_PICKER_H - BUTTON_H - CONTENT_PAD - INPUT_H - 10;
-        input.w = DIALOG_W - 2 * CONTENT_PAD;
-        input.h = INPUT_H;
-        input.state = WidgetState::Focused;
-        Some(input)
-    } else {
-        None
-    };
+    let text_input = (mode == FilePickerMode::Save).then(|| InputBox::new("", false));
 
     let mut dialog = Dialog {
         kind: DialogKind::FilePicker {
@@ -589,21 +641,13 @@ pub fn handle_click(px: u32, py: u32) -> bool {
     }
 
     // Check text input click (for Prompt and FilePicker Save)
+    let area = input_area(&dialog.kind, dx, dy);
     if let Some(input) = &mut dialog.text_input {
-        let input_x = dx + CONTENT_PAD;
-        let input_y = match &dialog.kind {
-            DialogKind::Prompt { .. } => dy + DIALOG_TITLE_H + 60,
-            DialogKind::FilePicker { .. } => {
-                dy + FILE_PICKER_H - BUTTON_H - CONTENT_PAD - INPUT_H - 10
-            }
-            _ => 0,
-        };
-        let input_w = DIALOG_W - 2 * CONTENT_PAD;
-        if px >= input_x && px < input_x + input_w && py >= input_y && py < input_y + INPUT_H {
-            input.state = WidgetState::Focused;
+        input.is_focused = area.contains(px as i32, py as i32);
+        if input.is_focused {
+            press_input(input, area, px);
+            crate::wm::compositor::mark_full_redraw();
             return true;
-        } else {
-            input.state = WidgetState::Normal;
         }
     }
 
@@ -663,7 +707,10 @@ fn handle_button_action(dialog: &mut Dialog, btn_idx: usize) {
         DialogKind::Prompt { .. } => {
             let result = if btn_idx == 0 {
                 // OK - get text input value
-                dialog.text_input.as_ref().map(|i| i.text_str().to_string())
+                dialog
+                    .text_input
+                    .as_ref()
+                    .map(|i| i.field.text().to_string())
             } else {
                 // Cancel
                 None
@@ -676,7 +723,7 @@ fn handle_button_action(dialog: &mut Dialog, btn_idx: usize) {
                 // OK - get selected file or typed filename
                 if *mode == FilePickerMode::Save {
                     dialog.text_input.as_ref().and_then(|i| {
-                        let filename = i.text_str().trim();
+                        let filename = i.field.text().trim();
                         if filename.is_empty() {
                             return None;
                         }
@@ -786,45 +833,14 @@ pub fn handle_key(scancode: u8) -> bool {
         _ => {}
     }
 
-    // Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A in the focused text input,
-    // shared with every other single-line field through wm::clipboard.
-    if let Some(input) = &mut dialog.text_input {
-        if input.state == WidgetState::Focused {
-            let ctrl = crate::usb::hid::ctrl_held();
-            let shift = crate::usb::hid::shift_held();
-            if let Some(action) = crate::wm::clipboard::edit_shortcut(scancode, ctrl, shift) {
-                let mut text = input.text_str().to_string();
-                let mut cursor = input.cursor_pos;
-                crate::wm::clipboard::apply(&mut text, &mut cursor, action);
-                let bytes = text.as_bytes();
-                let len = bytes.len().min(input.text.len());
-                input.text[..len].copy_from_slice(&bytes[..len]);
-                input.text_len = len;
-                input.cursor_pos = cursor.min(len);
-                crate::wm::compositor::mark_full_redraw();
-                return true;
-            }
-        }
-    }
-
-    // Handle text input keys
-    if let Some(input) = &mut dialog.text_input {
-        if input.state == WidgetState::Focused {
-            // Route printable keys to text input
-            let shift = crate::usb::hid::shift_held();
-            if let Some(ch) = crate::usb::hid::scancode_to_ascii(scancode, shift) {
-                if (ch.is_ascii_graphic() || ch == ' ') && input.text_len < 127 {
-                    input.insert_char(ch as u8);
-                    crate::wm::compositor::mark_full_redraw();
-                    return true;
-                }
-            }
-            // Backspace
-            if scancode == 0x0E {
-                input.backspace();
-                crate::wm::compositor::mark_full_redraw();
-                return true;
-            }
+    // Editing keys belong to the focused field.
+    if let Some(input) = dialog.text_input.as_mut().filter(|i| i.is_focused) {
+        let shift = crate::usb::hid::shift_held();
+        let ctrl = crate::usb::hid::ctrl_held();
+        let ch = crate::usb::hid::scancode_to_ascii(scancode, shift);
+        if input.field.key(scancode, ch, shift, ctrl) {
+            crate::wm::compositor::mark_full_redraw();
+            return true;
         }
     }
 
@@ -1169,52 +1185,8 @@ pub fn draw(fb: &FramebufferInfo) {
 
     // Draw text input (for Prompt and FilePicker Save)
     if let Some(input) = &dialog.text_input {
-        let input_x = dx + CONTENT_PAD;
-        let input_y = match &dialog.kind {
-            DialogKind::Prompt { .. } => content_y + 50,
-            DialogKind::FilePicker { .. } => {
-                dy + FILE_PICKER_H - BUTTON_H - CONTENT_PAD - INPUT_H - 10
-            }
-            _ => 0,
-        };
-        // We need to draw at absolute coordinates, so adjust input's internal coords temporarily
-        // Since TextInput::draw uses offset_x/offset_y, we pass (0,0) and input has absolute coords
-        // Actually TextInput stores window-local coords. Let's draw manually.
-        let theme = theme::current();
-        let border = match input.state {
-            WidgetState::Focused => theme.input_border_focused,
-            _ => theme.input_border,
-        };
-
-        draw_rect(fb, input_x, input_y, input.w, input.h, theme.input_bg);
-        draw_rect_outline(fb, input_x, input_y, input.w, input.h, border);
-
-        let input_style = dialog_text(Face::Ui, BODY_PX, theme.input_text, input.h);
-        if input.text_len > 0 {
-            let inner = fb.clipped(
-                input_x + 2,
-                input_y,
-                input_x + input.w - 2,
-                input_y + input.h,
-            );
-            let text_y = theme::centered_line_y(input_y, input.h, &input_style);
-            text::draw(
-                &inner,
-                input_x + INPUT_PAD_X,
-                text_y,
-                &input.shown_text(),
-                &input_style,
-            );
-        }
-
-        if input.state == WidgetState::Focused {
-            let before = input.shown_before_cursor();
-            let cursor_px = input_x + INPUT_PAD_X + text::width(&before, &input_style);
-            for dy in 2..(input.h - 2) {
-                graphics::draw_pixel(fb, cursor_px, input_y + dy, theme.input_cursor);
-                graphics::draw_pixel(fb, cursor_px + 1, input_y + dy, theme.input_cursor);
-            }
-        }
+        let area = input_area(&dialog.kind, dx, dy);
+        field_draw::draw(fb, &input.field, area, &input.look(area.h));
     }
 
     // Draw buttons
@@ -1334,8 +1306,7 @@ mod tests {
                 *slot = None;
             }
         }
-        let mut input = TextInput::ZERO;
-        input.state = WidgetState::Focused;
+        let input = InputBox::new("", false);
         let opened = push_dialog(Dialog {
             kind: DialogKind::Prompt {
                 title: "New Folder".into(),
@@ -1354,8 +1325,8 @@ mod tests {
         });
         assert!(opened);
         assert!(handle_button_edge(5, 5, false));
-        let state = top_dialog_mut().and_then(|d| d.text_input.as_ref().map(|i| i.state));
-        assert_eq!(state, Some(WidgetState::Focused));
+        let state = top_dialog_mut().and_then(|d| d.text_input.as_ref().map(|i| i.is_focused));
+        assert_eq!(state, Some(true));
     }
 
     #[test]
@@ -1482,8 +1453,7 @@ mod tests {
             PENDING_RESULT = None;
         }
 
-        let mut input = TextInput::ZERO;
-        input.set_text("default");
+        let input = InputBox::new("default", false);
 
         let dialog = Dialog {
             kind: DialogKind::Prompt {
@@ -1506,7 +1476,7 @@ mod tests {
         // Simulate OK with modified input
         if let Some(d) = top_dialog_mut() {
             if let Some(inp) = &mut d.text_input {
-                inp.set_text("user input");
+                inp.field.set("user input");
             }
             handle_button_action(d, 0);
         }
@@ -1518,8 +1488,7 @@ mod tests {
         assert!(!is_open());
 
         // Test Cancel
-        let mut input2 = TextInput::ZERO;
-        input2.set_text("default");
+        let input2 = InputBox::new("default", false);
         let dialog2 = Dialog {
             kind: DialogKind::Prompt {
                 title: "Test".into(),

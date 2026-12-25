@@ -2,9 +2,9 @@
 //! logging out, restarting and shutting down all ask Save / Discard / Cancel
 //! here first. Task Manager's "End" is the deliberate way around it.
 
+use crate::sync::spinlock::Spinlock;
 use alloc::string::String;
 use alloc::vec::Vec;
-use spin::Mutex;
 
 /// What the user asked to end.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +56,7 @@ fn documents() -> &'static [Document] {
 use tests::documents;
 
 /// What is waiting for an answer.
-static PENDING: Mutex<Option<Ending>> = Mutex::new(None);
+static PENDING: Spinlock<Option<Ending>> = Spinlock::new(None);
 
 /// The documents `ending` would take away that have unsaved work.
 fn at_risk(ending: Ending) -> impl Iterator<Item = &'static Document> {
