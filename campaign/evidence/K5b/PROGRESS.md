@@ -1,2 +1,3 @@
 B1 done: critic::a_refused_umount.., a_file_system_mounted_twice.. (failed before)
 M1 M2 applied, gate pending: critic::a_tree_that_revalidates.., removed_directories..
+M3 done (035d831, which also holds the M5 tests and model ops)

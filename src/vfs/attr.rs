@@ -38,7 +38,8 @@ fn chown_changes(cred: &Cred, attr: &Attr, uid: Option<u32>, gid: Option<u32>) -
             return Err(Errno::EPERM);
         }
     }
-    let strip = attr.kind != FileKind::Directory && (uid.is_some() || gid.is_some());
+    // Linux strips on every `chown` of a non-directory, `(-1, -1)` included.
+    let strip = attr.kind != FileKind::Directory;
     Ok(SetAttr {
         uid,
         gid,
