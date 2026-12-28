@@ -249,7 +249,7 @@ static GETTING_STARTED_BLOCKS: &[Block] = &[
     Block::Paragraph(
         "LobsterOS is a bare-metal desktop operating system for the Raspberry \
          Pi 5, written in Rust. It boots straight to a graphical desktop \
-         with a wallpaper, a top panel and overlapping windows.",
+         with a wallpaper, a bottom panel and overlapping windows.",
     ),
     Block::Paragraph(
         "The start menu (Super or the start button) lists every installed \
@@ -270,7 +270,7 @@ static WINDOWS_BLOCKS: &[Block] = &[
          focused window.",
     ),
     Block::Paragraph(
-        "The top panel shows the clock and a task list; click a task to \
+        "The bottom panel shows the clock and a task list; click a task to \
          switch to that window.",
     ),
     Block::Paragraph(
