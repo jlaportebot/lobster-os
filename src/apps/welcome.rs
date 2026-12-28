@@ -161,7 +161,12 @@ mod view {
             BUTTON_RADIUS,
             theme.win_border,
         );
-        let style = theme::chrome_text(Face::UiBold, BUTTON_PX, 0xFFFF_FFFF, bh);
+        let style = theme::chrome_text(
+            Face::UiBold,
+            BUTTON_PX,
+            crate::wm::controls::on_color(theme.win_border),
+            bh,
+        );
         let label_y = theme::centered_line_y(by, bh, &style);
         text::draw_centered(fb, bx + bw / 2, label_y, "Get started", &style);
         hit_region::set_handler(win_id, on_hit);
