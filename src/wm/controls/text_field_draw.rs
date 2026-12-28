@@ -85,7 +85,15 @@ pub fn draw(fb: &FramebufferInfo, field: &TextField, area: Rect, look: &FieldLoo
     if let Some((from, to)) = field.selection() {
         let x = screen_x(from).max(ax + PAD_X);
         let w = screen_x(to).saturating_sub(x);
-        blend_rect(&inner, x, bar_y, w, bar_h, theme.accent, SELECTION_ALPHA);
+        blend_rect(
+            &inner,
+            x,
+            bar_y,
+            w,
+            bar_h,
+            theme::accent_color(),
+            SELECTION_ALPHA,
+        );
     }
     draw_text(&inner, field, area, look, left);
     if look.is_focused {

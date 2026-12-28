@@ -24,7 +24,7 @@ use crate::wm::controls::text_field::TextField;
 use crate::wm::controls::text_field_draw::{self as field_draw, FieldLook};
 use crate::wm::controls::Rect;
 use crate::wm::theme;
-use crate::wm::widget::Button;
+use crate::wm::widget::{Button, WidgetState};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use core::fmt;
@@ -963,11 +963,7 @@ fn cycle_focus(dialog: &mut Dialog) {
     // Update text input state
     if let Some(input) = &mut dialog.text_input {
         let input_focus_idx = dialog.button_count;
-        input.state = if dialog.focused_btn == input_focus_idx {
-            WidgetState::Focused
-        } else {
-            WidgetState::Normal
-        };
+        input.is_focused = dialog.focused_btn == input_focus_idx;
     }
 }
 
@@ -1223,9 +1219,6 @@ fn format_size(bytes: u64) -> String {
         alloc::format!("{:.1} GB", bytes as f64 / (1024.0 * 1024.0 * 1024.0))
     }
 }
-
-// Re-export graphics for the manual text input drawing
-use crate::display::graphics;
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
