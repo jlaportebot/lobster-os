@@ -30,6 +30,8 @@ pub struct WindowView<'a> {
     pub h: u32,
     /// Width and height of the surface; scaled to `w` by `h` when different.
     pub source: (u32, u32),
+    /// Row stride in pixels (at least `source.0`).
+    pub stride: u32,
     /// Opacity of the whole window with its shadow.
     pub alpha: u8,
     /// `source.0 * source.1` premultiplied pixels in the framebuffer's channel order.
@@ -164,7 +166,7 @@ fn draw_surface(target: &FramebufferInfo, window: &WindowView) {
     let first = target.clip_y0.saturating_sub(window.y);
     let last = target.clip_y1.saturating_sub(window.y).min(window.h);
     for row in first..last {
-        let start = row as usize * window.w as usize;
+        let start = row as usize * window.stride as usize;
         let line = &window.pixels[start..start + window.w as usize];
         let from_edge = row.min(window.h - 1 - row);
         let y = window.y + row;
@@ -191,7 +193,7 @@ fn draw_scaled(target: &FramebufferInfo, window: &WindowView) {
     let mut chunk = [0u32; CHUNK];
     for row in first_row..last_row {
         let line = (u64::from(row) * u64::from(source_h) / u64::from(window.h)) as usize;
-        let line = &window.pixels[line * source_w as usize..][..source_w as usize];
+        let line = &window.pixels[line * window.stride as usize..][..source_w as usize];
         for start in (first_col..last_col).step_by(CHUNK) {
             let len = CHUNK.min((last_col - start) as usize);
             for (col, out) in (start..).zip(&mut chunk[..len]) {

@@ -45,11 +45,20 @@ struct Surface {
     window_id: u32,
     width: u32,
     height: u32,
+    stride: u32,
     pixels: Vec<u32>,
     /// Every pixel has full alpha, so the window hides what is under it.
     is_opaque: bool,
     /// Drawn to since `is_opaque` was last measured.
     is_stale: bool,
+}
+
+/// Fallible zeroed pixel buffer allocation (returns `None` on OOM).
+fn alloc_pixels(count: usize) -> Option<Vec<u32>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(count).ok()?;
+    buf.resize(count, 0);
+    Some(buf)
 }
 
 impl Surface {
@@ -135,10 +144,13 @@ pub fn init() {
         .unwrap_or_default();
     let mut damage = DamageList::new();
     damage.add(Rect::from_xywh(0, 0, screen.width, screen.height));
+    let Some(back) = alloc_pixels(pixel_count) else {
+        return;
+    };
     let new_scene = Scene {
         screen_w: screen.width,
         screen_h: screen.height,
-        back: alloc::vec![0u32; pixel_count],
+        back,
         surfaces,
         damage,
         shadows: Shadows {
@@ -196,15 +208,17 @@ fn surface_for(
     surfaces: &mut Vec<Surface>,
     window_id: u32,
     size: (u32, u32),
-) -> (usize, (u32, u32)) {
+) -> Option<(usize, (u32, u32))> {
     let index = match surfaces.iter().position(|s| s.window_id == window_id) {
         Some(index) => index,
         None => {
+            let pixels = alloc_pixels(size.0 as usize * size.1 as usize)?;
             surfaces.push(Surface {
                 window_id,
                 width: size.0,
                 height: size.1,
-                pixels: alloc::vec![0u32; size.0 as usize * size.1 as usize],
+                stride: size.0,
+                pixels,
                 is_opaque: false,
                 is_stale: true,
             });
@@ -214,10 +228,11 @@ fn surface_for(
     let surface = &mut surfaces[index];
     let old = (surface.width, surface.height);
     if old != size {
-        surface.pixels = alloc::vec![0u32; size.0 as usize * size.1 as usize];
+        surface.pixels = alloc_pixels(size.0 as usize * size.1 as usize)?;
         (surface.width, surface.height) = size;
+        surface.stride = size.0;
     }
-    (index, old)
+    Some((index, old))
 }
 
 /// The render target for a window's content. Drawing uses screen
@@ -236,7 +251,9 @@ pub fn window_target(window_id: u32, fallback: &FramebufferInfo) -> FramebufferI
     if w == 0 || h == 0 {
         return fallback.clipped(0, 0, 0, 0);
     }
-    let (surface_index, old) = surface_for(&mut scene.surfaces, window_id, (w, h));
+    let Some((surface_index, old)) = surface_for(&mut scene.surfaces, window_id, (w, h)) else {
+        return fallback.clipped(0, 0, 0, 0);
+    };
     // A resized surface may have been larger than the window is now.
     for (width, height) in [old, (w, h)] {
         let extent = shadow::damage_extent(x, y, width, height);
@@ -411,6 +428,7 @@ fn view_of<'a>(
         w,
         h,
         source,
+        stride: surface.stride,
         alpha: pose.alpha,
         pixels: &surface.pixels,
         is_opaque: surface.is_opaque,

@@ -101,6 +101,7 @@ fn view<'a>(window: &'a Window, is_top: bool, shadows: &'a (Shadow, Shadow)) -> 
         w: window.shown.0,
         h: window.shown.1,
         source: (window.w, window.h),
+        stride: window.w,
         alpha: window.alpha,
         pixels: &window.pixels,
         is_opaque: window.is_opaque,

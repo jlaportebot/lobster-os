@@ -68,6 +68,15 @@ pub fn fx(argb: u32) -> u32 {
     OPAQUE | (b << 16) | (g << 8) | r
 }
 
+/// Swap red and blue channels while preserving alpha and green.
+/// Self-inverse conversion between Wayland `WL_SHM_FORMAT_ARGB8888`
+/// (`0xAARRGGBB`) and `0xAABBGGRR`.
+#[inline]
+#[must_use]
+pub fn swap_rb(pixel: u32) -> u32 {
+    (pixel & 0xFF00_FF00) | ((pixel & 0x00FF_0000) >> 16) | ((pixel & 0x0000_00FF) << 16)
+}
+
 /// Blend stored-format `src` over stored-format `dst` with coverage 0..=255.
 #[inline]
 fn blend(dst: u32, src: u32, alpha: u32) -> u32 {
@@ -290,7 +299,7 @@ pub fn blit_stored(fb: &FramebufferInfo, x: u32, y: u32, src: &[u32], src_w: u32
         let Some(line) = src.get(start..start + run.len) else {
             return;
         };
-        run.pixels().copy_from_slice(line);
+        super::simd::copy_opaque(run.pixels(), line);
     }
 }
 
@@ -365,9 +374,7 @@ pub fn composite_row(fb: &FramebufferInfo, x: u32, y: u32, src: &[u32]) {
     let Some(line) = src.get(run.skipped..run.skipped + run.len) else {
         return;
     };
-    for (dst, &pixel) in run.pixels().iter_mut().zip(line) {
-        *dst = over_premul(*dst, pixel);
-    }
+    super::simd::blend_premul_row(run.pixels(), line);
 }
 
 /// [`composite_row`] with each source pixel scaled by its coverage first
