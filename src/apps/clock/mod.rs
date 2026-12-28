@@ -72,13 +72,8 @@ const ADJ_H: u32 = 30;
 const BTN_GAP: u32 = 14;
 
 /// Colours (ARGB; graphics helpers convert to the stored framebuffer format).
-const FACE_FG: u32 = 0xFFE0E0E0;
-const FACE_DIM: u32 = 0xFF6B7280;
-const HOUR_COL: u32 = 0xFFE0E0E0;
-const MINUTE_COL: u32 = 0xFFE0E0E0;
+/// Only semantic accent hues stay fixed; neutrals come from `theme::current()`.
 const SECOND_COL: u32 = 0xFFEF4444;
-const DIGITAL_COL: u32 = 0xFFE0E0E0;
-const DIGITAL_DIM: u32 = 0xFF808080;
 const DONE_COL: u32 = 0xFFEF4444;
 
 /// `SINE[i] = round(1000 * sin(2*pi*i/60))`.
@@ -397,7 +392,7 @@ fn render_face_tab(target: &FramebufferInfo, _win_id: u32, cx: u32, cy: u32, cw:
 
 /// Draw the face ring and 60 tick marks.
 fn draw_clock_face(target: &FramebufferInfo, fx: u32, fy: u32, th: &Theme) {
-    fill_circle(target, fx, fy, FACE_R, FACE_FG);
+    fill_circle(target, fx, fy, FACE_R, th.label_text);
     fill_circle(target, fx, fy, FACE_R - 4, th.win_bg);
     let mut i = 0;
     while i < 60 {
@@ -405,7 +400,11 @@ fn draw_clock_face(target: &FramebufferInfo, fx: u32, fy: u32, th: &Theme) {
         let r_inner = if i % 5 == 0 { 85 } else { 93 };
         let (x0, y0) = hand_endpoint(fx as i32, fy as i32, r_inner as i32, angle);
         let (x1, y1) = hand_endpoint(fx as i32, fy as i32, FACE_R as i32, angle);
-        let col = if i % 5 == 0 { FACE_FG } else { FACE_DIM };
+        let col = if i % 5 == 0 {
+            th.label_text
+        } else {
+            th.label_text_dim
+        };
         draw_line(target, x0 as u32, y0 as u32, x1 as u32, y1 as u32, col);
         i += 1;
     }
@@ -413,32 +412,34 @@ fn draw_clock_face(target: &FramebufferInfo, fx: u32, fy: u32, th: &Theme) {
 
 /// Draw hour/minute/second hands and the centre dot.
 fn draw_clock_hands(target: &FramebufferInfo, fx: i32, fy: i32) {
+    let th = theme::current();
     let now = ArchTimer::uptime_ms();
     let (hh, mm, ss) = clock_hms(now);
     let h_angle = ((hh % 12) * 30 + mm / 2) % 360;
     let (hx, hy) = hand_endpoint(fx, fy, HOUR_R as i32, h_angle as i32);
-    draw_hand(target, fx, fy, hx, hy, HOUR_COL);
+    draw_hand(target, fx, fy, hx, hy, th.label_text);
     let m_angle = mm * 6 + ss / 10;
     let (mx, my) = hand_endpoint(fx, fy, MINUTE_R as i32, m_angle as i32);
-    draw_hand(target, fx, fy, mx, my, MINUTE_COL);
+    draw_hand(target, fx, fy, mx, my, th.label_text);
     let s_angle = ss * 6;
     let (sx, sy) = hand_endpoint(fx, fy, SECOND_R as i32, s_angle as i32);
     draw_hand(target, fx, fy, sx, sy, SECOND_COL);
-    fill_circle(target, fx as u32, fy as u32, DOT_R, FACE_FG);
+    fill_circle(target, fx as u32, fy as u32, DOT_R, th.label_text);
 }
 
 /// Digital time + date on the right side of the face.
 fn draw_clock_digital(target: &FramebufferInfo, cx: u32, cy: u32) {
+    let th = theme::current();
     let now = ArchTimer::uptime_ms();
     let tx = cx + 280;
     let time_str = time_string(now);
-    let time_style = text_style(Face::UiBold, DIGITAL_PX, DIGITAL_COL);
+    let time_style = text_style(Face::UiBold, DIGITAL_PX, th.label_text);
     text::draw(target, tx, cy + 90, &time_str, &time_style);
     let date_str = date_string(now);
     let date_col = if local_at(now).is_some() {
-        FACE_FG
+        th.label_text
     } else {
-        DIGITAL_DIM
+        th.label_text_dim
     };
     let date_style = text_style(Face::Ui, DATE_PX, date_col);
     text::draw(target, tx, cy + 145, &date_str, &date_style);
@@ -535,8 +536,9 @@ fn render_stopwatch_tab(
 
 /// Large `mm:ss.cc` readout.
 fn render_stopwatch_readout(target: &FramebufferInfo, cx: u32, cy: u32, cw: u32, ms: u64) {
+    let th = theme::current();
     let time = format_mm_ss_cs(ms);
-    let style = text_style(Face::UiBold, 48, DIGITAL_COL);
+    let style = text_style(Face::UiBold, 48, th.label_text);
     text::draw_centered(target, cx + cw / 2, cy + 90, &time, &style);
 }
 
@@ -628,7 +630,7 @@ fn render_stopwatch_laps(target: &FramebufferInfo, cx: u32, cy: u32, c: &Clock) 
             cx + 44,
             yy,
             &lap,
-            &text_style(Face::Ui, DATE_PX, DIGITAL_COL),
+            &text_style(Face::Ui, DATE_PX, theme::current().label_text),
         );
         yy += 20;
         i += 1;
@@ -683,8 +685,9 @@ fn timer_readout_text(rem_ms: u64, done: bool) -> alloc::string::String {
 
 /// Draw the large timer readout.
 fn render_timer_readout(target: &FramebufferInfo, cx: u32, cy: u32, cw: u32, rem: u64, done: bool) {
+    let th = theme::current();
     let time = timer_readout_text(rem, done);
-    let col = if done { DONE_COL } else { DIGITAL_COL };
+    let col = if done { DONE_COL } else { th.label_text };
     let style = text_style(Face::UiBold, 48, col);
     text::draw_centered(target, cx + cw / 2, cy + 90, &time, &style);
 }
@@ -704,7 +707,7 @@ fn render_timer_adjust_row(
     let th = theme::current();
     tlabel(target, cx, row_y, label, th.label_text_dim);
     adj_btn(target, win_id, cx, row_y, 130, minus_tag, "\u{2212}");
-    tvalue(target, cx, row_y, value, DIGITAL_COL);
+    tvalue(target, cx, row_y, value, th.label_text);
     adj_btn(target, win_id, cx, row_y, 250, plus_tag, "+");
 }
 
@@ -818,15 +821,20 @@ fn render_tab_bar(
         let x = cx + i as u32 * cell_w;
         let active = tab == t;
         let bg = if active { th.win_border } else { th.win_bg };
+        let fg = if active {
+            crate::wm::controls::on_color(bg)
+        } else {
+            th.label_text
+        };
         fill_rect(target, x, by, cell_w, TAB_BAR_H, bg);
         let label = t.label();
-        let tw = text::width(label, &text_style(Face::UiBold, DATE_PX, FACE_FG));
+        let tw = text::width(label, &text_style(Face::UiBold, DATE_PX, fg));
         text::draw(
             target,
             x + (cell_w - tw) / 2,
             by + (TAB_BAR_H - DATE_PX) / 2,
             label,
-            &text_style(Face::UiBold, DATE_PX, FACE_FG),
+            &text_style(Face::UiBold, DATE_PX, fg),
         );
         hit_region::register(win_id, x, by, cell_w, TAB_BAR_H, key, HitKind::Button);
         i += 1;
@@ -850,10 +858,14 @@ fn draw_button(
     let th = theme::current();
     let bg = match kind {
         ButtonKind::Primary => th.win_border,
-        ButtonKind::Secondary => 0xFF2D3A4A,
+        ButtonKind::Secondary => th.btn_bg,
         ButtonKind::Danger => DONE_COL,
     };
-    let fg = if enabled { FACE_FG } else { FACE_DIM };
+    let fg = if enabled {
+        crate::wm::controls::on_color(bg)
+    } else {
+        th.label_text_dim
+    };
     fill_rect(target, x, y, w, h, bg);
     let tw = text::width(label, &text_style(Face::UiBold, DATE_PX, fg));
     text::draw(
