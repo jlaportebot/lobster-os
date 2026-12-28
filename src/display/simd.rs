@@ -90,18 +90,16 @@ pub fn blend_premul_row_scalar(dst: &mut [u32], src: &[u32]) {
 #[cfg(target_arch = "aarch64")]
 #[inline]
 fn blend_premul_row_neon(dst: &mut [u32], src: &[u32]) {
-    use core::arch::aarch64::{vaddq_u32, vdupq_n_u32, vld1q_u32, vmulq_u32, vshrq_n_u32, vst1q_u32, vsubq_u32};
+    use core::arch::aarch64::{vld1q_u32, vst1q_u32};
     let n = dst.len().min(src.len());
     let mut i = 0;
-    let full = unsafe { vdupq_n_u32(FULL_ALPHA) };
-    let half = unsafe { vdupq_n_u32(127) };
     while i + 4 <= n {
         let s_all_zero = src[i] | src[i + 1] | src[i + 2] | src[i + 3];
         if s_all_zero == 0 {
             i += 4;
             continue;
         }
-        // Check if all 4 pixels are fully opaque or fully transparent
+        // Check if all 4 pixels are fully opaque
         let a0 = src[i] >> 24;
         let a1 = src[i + 1] >> 24;
         let a2 = src[i + 2] >> 24;
@@ -116,7 +114,6 @@ fn blend_premul_row_neon(dst: &mut [u32], src: &[u32]) {
             continue;
         }
         // Mixed alpha: use scalar exact division per pixel for bit-exact parity.
-        let _ = (full, half, vaddq_u32, vmulq_u32, vshrq_n_u32, vsubq_u32);
         for j in i..i + 4 {
             dst[j] = over_premul_scalar(dst[j], src[j]);
         }
