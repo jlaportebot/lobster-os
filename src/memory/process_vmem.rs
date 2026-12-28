@@ -99,92 +99,22 @@ pub struct AddressSpace {
     /// Current program break (top of heap)
     pub brk: u64,
 }
-// Page refcounts for COW tracking: we use a compact reference count table
-// (defined below) rather than a full per-frame array, since 8GB RAM would
-// need 2M entries × 1 byte = 2MB which we can't afford statically.
-
-/// Maximum tracked COW frames (compact table)
-const MAX_COW_FRAMES: usize = 256;
-
-/// COW frame reference count entry
-#[derive(Clone, Copy)]
-struct CowEntry {
-    paddr: u64,
-    refcount: u16,
-    in_use: bool,
-}
-
-/// Global COW reference count table
-static mut COW_TABLE: [CowEntry; MAX_COW_FRAMES] = [CowEntry {
-    paddr: 0,
-    refcount: 0,
-    in_use: false,
-}; MAX_COW_FRAMES];
-static mut COW_COUNT: usize = 0;
-
-/// Look up or create a COW entry for a physical frame
-fn cow_get(paddr: u64) -> usize {
-    unsafe {
-        // Search existing
-        for i in 0..COW_COUNT {
-            if COW_TABLE[i].in_use && COW_TABLE[i].paddr == paddr {
-                return i;
-            }
-        }
-        // Create new entry
-        if COW_COUNT < MAX_COW_FRAMES {
-            let idx = COW_COUNT;
-            COW_TABLE[idx] = CowEntry {
-                paddr,
-                refcount: 1,
-                in_use: true,
-            };
-            COW_COUNT += 1;
-            return idx;
-        }
-        // Table full — can't track, treat as unshared
-        usize::MAX
-    }
-}
+// COW reference counting is backed directly by per-frame `PageDesc` refcounts
+// in `crate::memory::page` (no fixed table limit, no UAF on >256 shared frames).
 
 /// Increment refcount for a COW frame
 pub fn cow_ref(paddr: u64) {
-    let idx = cow_get(paddr);
-    if idx != usize::MAX {
-        unsafe {
-            COW_TABLE[idx].refcount += 1;
-        }
-    }
+    crate::memory::page::cow_ref(paddr);
 }
 
 /// Decrement refcount for a COW frame, return true if last reference
 pub fn cow_deref(paddr: u64) -> bool {
-    unsafe {
-        for i in 0..COW_COUNT {
-            if COW_TABLE[i].in_use && COW_TABLE[i].paddr == paddr {
-                if COW_TABLE[i].refcount > 1 {
-                    COW_TABLE[i].refcount -= 1;
-                    return false; // Still shared
-                } else {
-                    COW_TABLE[i].in_use = false;
-                    return true; // Last reference — free the frame
-                }
-            }
-        }
-        true // Not tracked — assume last reference
-    }
+    crate::memory::page::cow_deref(paddr)
 }
 
 /// Check if a physical frame has multiple references (is COW-shared)
 pub fn cow_is_shared(paddr: u64) -> bool {
-    unsafe {
-        for i in 0..COW_COUNT {
-            if COW_TABLE[i].in_use && COW_TABLE[i].paddr == paddr {
-                return COW_TABLE[i].refcount > 1;
-            }
-        }
-        false
-    }
+    crate::memory::page::cow_is_shared(paddr)
 }
 
 /// Allocate a new (empty) address space: a process root that already holds

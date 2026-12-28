@@ -2,6 +2,7 @@
 
 pub mod asid;
 pub mod aspace;
+pub mod buddy;
 pub mod cache;
 pub mod devmap;
 pub mod frame_alloc;
@@ -9,9 +10,11 @@ pub mod heap;
 pub mod kmap;
 pub mod mmu;
 pub mod oom;
+pub mod page;
 pub mod paging;
 pub mod process_vmem;
 pub mod ramlist;
+pub mod slab;
 pub mod vmem;
 pub mod vmmap;
 

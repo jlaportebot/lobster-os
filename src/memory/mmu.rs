@@ -102,17 +102,25 @@ impl TableMem for KernelPool {
 
     fn alloc_table(&mut self) -> Option<u64> {
         let idx = TABLES_USED.fetch_add(1, Ordering::Relaxed);
-        if idx >= MAX_KERNEL_TABLES {
-            println!("[mmu] out of kernel page tables ({MAX_KERNEL_TABLES})");
-            return None;
+        if idx < MAX_KERNEL_TABLES {
+            // SAFETY: each index is handed out once; the storage starts zeroed.
+            let table = unsafe { core::ptr::addr_of!(PAGE_TABLE_STORAGE.0[idx]) };
+            return Some(phys_of(table));
         }
-        // SAFETY: each index is handed out once; the storage starts zeroed.
-        let table = unsafe { core::ptr::addr_of!(PAGE_TABLE_STORAGE.0[idx]) };
-        Some(phys_of(table))
+        // Static boot pool exhausted — allocate dynamically from buddy.
+        let pa = super::buddy::alloc_zeroed(0, super::buddy::Zone::Normal)?;
+        Some(pa.0)
     }
 
-    /// Kernel tables are never torn down.
-    fn free_table(&mut self, _table: u64) {}
+    /// Free dynamically allocated kernel page tables (static boot tables stay live).
+    fn free_table(&mut self, table: u64) {
+        // SAFETY: only taking the address bounds of static storage.
+        let start = phys_of(unsafe { core::ptr::addr_of!(PAGE_TABLE_STORAGE.0[0]) });
+        let end = start + (MAX_KERNEL_TABLES as u64) * PAGE_SIZE;
+        if table < start || table >= end {
+            super::buddy::free_frames(PhysAddr::new(table), 0);
+        }
+    }
 
     /// Break before make, in one instruction sequence with no other memory
     /// access, so it is safe even when the block holds the running stack.
