@@ -195,6 +195,20 @@ pub fn damage_window_area(bounds: Rect) {
     damage(shadow::damage_extent(bounds.x0, bounds.y0, w, h));
 }
 
+/// Damage a local sub-rectangle inside a window (e.g. a blinking caret)
+/// without repainting the entire window and its shadow.
+pub fn damage_window_rect(window_id: u32, local: Rect) {
+    if let Some((x, y, w, h)) = window::get_info(window_id) {
+        let screen_rect = Rect {
+            x0: x.saturating_add(local.x0.min(w)),
+            y0: y.saturating_add(local.y0.min(h)),
+            x1: x.saturating_add(local.x1.min(w)),
+            y1: y.saturating_add(local.y1.min(h)),
+        };
+        damage(screen_rect);
+    }
+}
+
 /// Damage the area a window occupies (call before and after moving it).
 pub fn damage_window(window_id: u32) {
     if let Some((x, y, w, h)) = window::get_info(window_id) {
@@ -249,6 +263,10 @@ pub fn window_target(window_id: u32, fallback: &FramebufferInfo) -> FramebufferI
         return *fallback;
     };
     if w == 0 || h == 0 {
+        return fallback.clipped(0, 0, 0, 0);
+    }
+    // Skip hidden/minimised windows so the 1 s heartbeat does not damage them.
+    if compositor::layer(window_id).is_some_and(|l| !l.visible) {
         return fallback.clipped(0, 0, 0, 0);
     }
     let Some((surface_index, old)) = surface_for(&mut scene.surfaces, window_id, (w, h)) else {
