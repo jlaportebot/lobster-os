@@ -1032,88 +1032,9 @@ pub(in crate::shell) fn cmd_ping(args: &[&str], argc: usize) -> i32 {
     }
     #[cfg(feature = "qemu_raspi5b")]
     {
-        // In QEMU mode, use lobster-net HTTP fetch as a connectivity check
-        if argc < 2 {
-            Uart10::puts("Usage: ping [-c count] <host>\r\n");
-            return 1;
-        }
-
-        let mut host: Option<&str> = None;
-        let mut count: u32 = 4;
-        let mut i = 1;
-        while i < argc {
-            match args[i] {
-                "-c" => {
-                    if i + 1 < argc {
-                        if let Some(n) = parse_usize(args[i + 1]) {
-                            count = n as u32;
-                        }
-                        i += 1;
-                    }
-                }
-                _ => {
-                    if host.is_none() && !args[i].starts_with('-') {
-                        host = Some(args[i]);
-                    }
-                }
-            }
-            i += 1;
-        }
-
-        let host = match host {
-            Some(h) => h,
-            None => {
-                crate::println!("ping: no host specified");
-                return 1;
-            }
-        };
-
-        let url = if host.starts_with("http://") || host.starts_with("https://") {
-            alloc::string::String::from(host)
-        } else {
-            alloc::format!("http://{}/", host)
-        };
-
-        crate::println!("PING {} (via lobster-net HTTP fetch)", host);
-
-        let mut transmitted = 0u32;
-        let mut received = 0u32;
-
-        for seq in 0..count {
-            transmitted += 1;
-            match crate::net::fetch_url(&url) {
-                Some((status, body)) => {
-                    received += 1;
-                    crate::println!(
-                        "64 bytes from {}: icmp_seq={} HTTP {} ({} bytes)",
-                        host,
-                        seq,
-                        status,
-                        body.len()
-                    );
-                }
-                None => {
-                    crate::println!("no response from {}: icmp_seq={}", host, seq);
-                }
-            }
-            for _ in 0..5_000_000 {
-                crate::arch::cpu::wfe();
-            }
-        }
-
-        crate::println!("--- {} ping statistics ---", host);
-        let loss_pct = if transmitted > 0 {
-            ((transmitted - received) as f64 / transmitted as f64) * 100.0
-        } else {
-            100.0
-        };
-        crate::println!(
-            "{} packets transmitted, {} received, {:.0}% packet loss",
-            transmitted,
-            received,
-            loss_pct
-        );
-        0
+        let _ = (args, argc);
+        crate::println_terminal!("ping: ICMP echo is not available on this target");
+        1
     }
 }
 
