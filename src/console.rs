@@ -14,7 +14,10 @@ struct LogWriter;
 impl fmt::Write for LogWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         crate::klog::capture(s);
-        ConsoleWriter.write_str(s)
+        let prev = MIRROR_TO_TERMINAL.swap(false, Ordering::Relaxed);
+        let res = ConsoleWriter.write_str(s);
+        MIRROR_TO_TERMINAL.store(prev, Ordering::Relaxed);
+        res
     }
 }
 
@@ -219,5 +222,17 @@ mod tests {
         println!("test");
         print_terminal!("test");
         println_terminal!("test");
+    }
+
+    #[test]
+    fn test_log_writer_suppresses_and_restores_terminal_mirror() {
+        let _guard = crate::test_support::serial_guard();
+        set_mirror_to_terminal(true);
+        crate::console::_print(format_args!("[elf] kernel trace test"));
+        assert!(
+            mirror_to_terminal_enabled(),
+            "LogWriter must restore mirror gate after suppressing it"
+        );
+        set_mirror_to_terminal(false);
     }
 }
