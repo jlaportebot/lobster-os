@@ -27,6 +27,8 @@ pub const FLAG_SLAB: u16 = 1 << 2;
 pub const FLAG_VMALLOC: u16 = 1 << 3;
 /// Page flag: frame is part of a compound multi-frame allocation.
 pub const FLAG_COMPOUND: u16 = 1 << 4;
+/// Page flag: frame is cached in a per-core `CoreCache`.
+pub const FLAG_CACHED: u16 = 1 << 5;
 
 /// Zone identifier stored in [`PageDesc::zone`].
 pub const ZONE_LOW: u8 = 0;
@@ -60,17 +62,6 @@ pub struct PageDesc {
 const _: () = assert!(core::mem::size_of::<PageDesc>() <= 16);
 
 impl PageDesc {
-    /// Initialize a descriptor as reserved with zero references.
-    pub fn init_reserved(&self, zone: u8) {
-        self.refcount.store(0, Ordering::Relaxed);
-        self.mapcount.store(0, Ordering::Relaxed);
-        self.flags.store(FLAG_RESERVED, Ordering::Relaxed);
-        self.order.store(0, Ordering::Relaxed);
-        // SAFETY: called only during single-threaded boot initialization.
-        let _ = zone;
-        self.next_free.store(DESC_NONE, Ordering::Relaxed);
-    }
-
     /// Read flags atomically.
     #[inline]
     pub fn load_flags(&self) -> u16 {
@@ -251,9 +242,11 @@ pub fn desc_for_phys(paddr: PhysAddr) -> Option<&'static PageDesc> {
 pub fn required_bytes(ram: &[PhysRange]) -> (usize, usize) {
     let mut frames = 0usize;
     for r in ram {
-        let start_pfn = r.start >> PAGE_SHIFT;
+        let start_pfn = r.start.div_ceil(PAGE_SIZE);
         let end_pfn = r.end >> PAGE_SHIFT;
-        frames += (end_pfn - start_pfn) as usize;
+        if end_pfn > start_pfn {
+            frames += (end_pfn - start_pfn) as usize;
+        }
     }
     let bytes = frames * core::mem::size_of::<PageDesc>();
     (frames, bytes.next_multiple_of(PAGE_SIZE as usize))
@@ -293,8 +286,14 @@ pub unsafe fn init(ram: &[PhysRange], min_phys: u64) -> Option<PhysRange> {
     let mut base_idx = 0u32;
     let mut sec_idx = 0usize;
     for r in ram {
-        let start_pfn = r.start >> PAGE_SHIFT;
-        let len = ((r.end >> PAGE_SHIFT) - start_pfn) as u32;
+        let start_pfn = r.start.div_ceil(PAGE_SIZE);
+        let end_pfn = r.end >> PAGE_SHIFT;
+        if end_pfn <= start_pfn {
+            continue;
+        }
+        let Ok(len) = u32::try_from(end_pfn - start_pfn) else {
+            return None;
+        };
         if len == 0 {
             continue;
         }
@@ -306,7 +305,8 @@ pub unsafe fn init(ram: &[PhysRange], min_phys: u64) -> Option<PhysRange> {
                 base_idx,
             },
         );
-        init_section_descs(array_virt, start_pfn, base_idx, len);
+        // SAFETY: `array_virt` covers `total_frames` descriptors inside `array_range`.
+        unsafe { init_section_descs(array_virt, start_pfn, base_idx, len) };
         base_idx += len;
         sec_idx += 1;
     }
@@ -323,19 +323,22 @@ pub unsafe fn init(ram: &[PhysRange], min_phys: u64) -> Option<PhysRange> {
 unsafe fn init_section_descs(base: *mut PageDesc, start_pfn: u64, base_idx: u32, len: u32) {
     for i in 0..len {
         let paddr = (start_pfn + i as u64) << PAGE_SHIFT;
-        let ptr = base.add((base_idx + i) as usize);
-        // SAFETY: `base` covers `total_frames` descriptors inside `array_range`.
-        core::ptr::write(
-            ptr,
-            PageDesc {
-                refcount: AtomicU32::new(0),
-                mapcount: AtomicI32::new(0),
-                flags: AtomicU16::new(FLAG_RESERVED),
-                order: AtomicU8::new(0),
-                zone: zone_for_phys(paddr),
-                next_free: AtomicU32::new(DESC_NONE),
-            },
-        );
+        // SAFETY: caller guarantees `base` has room for `base_idx + len` entries.
+        let ptr = unsafe { base.add((base_idx + i) as usize) };
+        // SAFETY: `ptr` is valid, properly aligned, and exclusively owned during boot init.
+        unsafe {
+            core::ptr::write(
+                ptr,
+                PageDesc {
+                    refcount: AtomicU32::new(0),
+                    mapcount: AtomicI32::new(0),
+                    flags: AtomicU16::new(FLAG_RESERVED),
+                    order: AtomicU8::new(0),
+                    zone: zone_for_phys(paddr),
+                    next_free: AtomicU32::new(DESC_NONE),
+                },
+            );
+        }
     }
 }
 
@@ -379,7 +382,8 @@ impl FrameRef {
 impl Clone for FrameRef {
     fn clone(&self) -> Self {
         if let Some(desc) = desc_for_phys(self.paddr) {
-            desc.refcount.fetch_add(1, Ordering::Relaxed);
+            let prev = desc.refcount.fetch_add(1, Ordering::Relaxed);
+            debug_assert!(prev < u32::MAX, "[page] FrameRef refcount overflow");
         }
         Self {
             paddr: self.paddr,
@@ -390,33 +394,46 @@ impl Clone for FrameRef {
 
 impl Drop for FrameRef {
     fn drop(&mut self) {
-        let should_free = match desc_for_phys(self.paddr) {
-            Some(desc) => desc.refcount.fetch_sub(1, Ordering::AcqRel) == 1,
-            None => false,
-        };
-        if should_free {
+        if cow_deref(self.paddr.0) {
             crate::memory::buddy::free_frames(self.paddr, self.order as usize);
         }
+    }
+}
+
+/// Decrement the refcount for `paddr` and free the order-0 frame if it drops to 0.
+pub fn put_frame(paddr: PhysAddr) -> bool {
+    if cow_deref(paddr.0) {
+        crate::memory::buddy::free_frames(paddr, 0);
+        true
+    } else {
+        false
     }
 }
 
 /// Increment the copy-on-write refcount for the frame at `paddr`.
 pub fn cow_ref(paddr: u64) {
     if let Some(desc) = desc_for_phys(PhysAddr::new(paddr)) {
-        desc.refcount.fetch_add(1, Ordering::Relaxed);
+        let prev = desc.refcount.fetch_add(1, Ordering::Relaxed);
+        debug_assert!(prev < u32::MAX, "[page] cow_ref refcount overflow");
     }
 }
 
-/// Decrement the COW refcount for `paddr`; returns `true` if this was the last ref.
+/// Atomically decrement the refcount for `paddr` without underflowing `0`.
+/// Returns `true` if this call dropped the count from `1 -> 0` (caller owns free).
 pub fn cow_deref(paddr: u64) -> bool {
     let Some(desc) = desc_for_phys(PhysAddr::new(paddr)) else {
-        return true;
+        return false;
     };
-    let prev = desc.refcount.load(Ordering::Acquire);
-    if prev == 0 {
-        return true;
-    }
-    desc.refcount.fetch_sub(1, Ordering::AcqRel) <= 1
+    let res = desc
+        .refcount
+        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+            if cur == 0 {
+                None
+            } else {
+                Some(cur - 1)
+            }
+        });
+    matches!(res, Ok(1))
 }
 
 /// Return `true` when more than one owner references `paddr`.
@@ -473,5 +490,50 @@ mod tests {
         let region = find_array_region(&ram, 0x8_8000, 0x1_0000).unwrap();
         assert_eq!(region.start, 0x20_0000);
         assert_eq!(region.end, 0x21_0000);
+    }
+
+    #[test]
+    fn required_bytes_aligns_unaligned_start_up() {
+        let ram = [PhysRange {
+            start: 0x8_0100,
+            end: 0x9_0000,
+        }];
+        let (frames, bytes) = required_bytes(&ram);
+        assert_eq!(frames, 15);
+        assert_eq!(bytes, PAGE_SIZE as usize);
+    }
+
+    #[test]
+    fn cow_deref_cas_does_not_underflow_zero() {
+        let desc = PageDesc {
+            refcount: AtomicU32::new(1),
+            mapcount: AtomicI32::new(0),
+            flags: AtomicU16::new(0),
+            order: AtomicU8::new(0),
+            zone: ZONE_LOW,
+            next_free: AtomicU32::new(DESC_NONE),
+        };
+        let res = desc
+            .refcount
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                if cur == 0 {
+                    None
+                } else {
+                    Some(cur - 1)
+                }
+            });
+        assert_eq!(res, Ok(1));
+        assert_eq!(desc.refs(), 0);
+        let res2 = desc
+            .refcount
+            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |cur| {
+                if cur == 0 {
+                    None
+                } else {
+                    Some(cur - 1)
+                }
+            });
+        assert_eq!(res2, Err(0));
+        assert_eq!(desc.refs(), 0);
     }
 }

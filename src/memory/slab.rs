@@ -8,7 +8,8 @@
 //! - Sizes `> 32768`: `vmalloc` mapped page-by-page with an unmapped guard page.
 
 use crate::memory::buddy::{self, IrqSpinLock, Zone};
-use crate::memory::{phys_to_virt, virt_to_phys, PhysAddr, VirtAddr, PAGE_SHIFT, PAGE_SIZE};
+use crate::memory::page::{self, FLAG_SLAB, FLAG_VMALLOC};
+use crate::memory::{phys_to_virt, virt_to_phys, PhysAddr, VirtAddr, PAGE_SIZE};
 use crate::println;
 use core::alloc::Layout;
 use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -61,10 +62,22 @@ impl SlabClass {
     }
 }
 
+/// Maximum recycled `vmalloc` VA spans tracked without heap allocation.
+const MAX_VMALLOC_FREE: usize = 64;
+
+/// A freed `vmalloc` virtual address span (including its trailing guard page).
+#[derive(Clone, Copy)]
+struct VmallocSpan {
+    base_va: u64,
+    total_pages: usize,
+}
+
 /// Global slab allocator state protected by an IRQ-safe spinlock.
 struct SlabState {
     classes: [SlabClass; NUM_CLASSES],
     vmalloc_next: u64,
+    vmalloc_free: [VmallocSpan; MAX_VMALLOC_FREE],
+    vmalloc_free_len: usize,
 }
 
 impl SlabState {
@@ -72,6 +85,37 @@ impl SlabState {
         Self {
             classes: [const { SlabClass::new() }; NUM_CLASSES],
             vmalloc_next: VMALLOC_START,
+            vmalloc_free: [VmallocSpan {
+                base_va: 0,
+                total_pages: 0,
+            }; MAX_VMALLOC_FREE],
+            vmalloc_free_len: 0,
+        }
+    }
+
+    fn take_vmalloc_span(&mut self, pages: usize, align: u64) -> Option<u64> {
+        let total_pages = pages + 1;
+        for i in 0..self.vmalloc_free_len {
+            let span = self.vmalloc_free[i];
+            if span.total_pages >= total_pages && span.base_va.is_multiple_of(align) {
+                self.vmalloc_free_len -= 1;
+                self.vmalloc_free[i] = self.vmalloc_free[self.vmalloc_free_len];
+                return Some(span.base_va);
+            }
+        }
+        let base_va = self.vmalloc_next.next_multiple_of(align);
+        let bytes = (total_pages as u64).checked_mul(PAGE_SIZE)?;
+        self.vmalloc_next = base_va.checked_add(bytes)?;
+        Some(base_va)
+    }
+
+    fn recycle_vmalloc_span(&mut self, base_va: u64, pages: usize) {
+        if self.vmalloc_free_len < MAX_VMALLOC_FREE {
+            self.vmalloc_free[self.vmalloc_free_len] = VmallocSpan {
+                base_va,
+                total_pages: pages + 1,
+            };
+            self.vmalloc_free_len += 1;
         }
     }
 }
@@ -197,64 +241,124 @@ unsafe fn alloc_from_slab(state: &mut SlabState, class_idx: usize) -> *mut u8 {
         let Some(frame) = buddy::alloc_frames(0, Zone::Normal) else {
             return core::ptr::null_mut();
         };
+        if let Some(desc) = page::desc_for_phys(frame) {
+            desc.set_flag(FLAG_SLAB);
+        }
         let va = phys_to_virt(frame).0 as *mut u8;
-        let hdr = init_slab_page(va, class_idx);
-        push_partial(class, hdr);
+        // SAFETY: `frame` is a fresh linear-mapped 4 KiB page.
+        let hdr = unsafe { init_slab_page(va, class_idx) };
+        // SAFETY: `hdr` is exclusively owned under `SLAB.lock`.
+        unsafe { push_partial(class, hdr) };
         class.active_pages += 1;
     }
     let hdr = class.partial;
-    let slot_idx = (*hdr).freelist;
+    // SAFETY: `hdr` is a valid live slab page on `class.partial`.
+    let slot_idx = unsafe { (*hdr).freelist };
     let obj_size = SIZE_CLASSES[class_idx];
-    let slot_ptr = (hdr as *mut u8).add(SLAB_DATA_OFFSET + slot_idx as usize * obj_size);
-    let next_free = core::ptr::read(slot_ptr as *const u16);
-    (*hdr).freelist = next_free;
-    (*hdr).in_use += 1;
+    // SAFETY: `slot_idx < capacity` stays within the 4 KiB slab page.
+    let slot_ptr = unsafe { (hdr as *mut u8).add(SLAB_DATA_OFFSET + slot_idx as usize * obj_size) };
+    // SAFETY: free slot holds the `u16` index of the next free slot.
+    let next_free = unsafe { core::ptr::read(slot_ptr as *const u16) };
+    // SAFETY: exclusive access under `SLAB.lock`.
+    unsafe {
+        (*hdr).freelist = next_free;
+        (*hdr).in_use += 1;
+    }
     class.in_use_objs += 1;
     if next_free == SLOT_NONE {
-        unlink_partial(class, hdr);
+        // SAFETY: `hdr` is on `class.partial` and is now full.
+        unsafe { unlink_partial(class, hdr) };
     }
     SLAB_BYTES_IN_USE.fetch_add(obj_size, Ordering::Relaxed);
     slot_ptr
 }
 
-unsafe fn free_to_slab(state: &mut SlabState, hdr: *mut SlabHeader, ptr: *mut u8) {
-    let class_idx = (*hdr).class_idx as usize;
-    let obj_size = SIZE_CLASSES[class_idx];
-    let offset = ptr as usize - hdr as usize - SLAB_DATA_OFFSET;
-    let slot_idx = (offset / obj_size) as u16;
-    let was_full = (*hdr).freelist == SLOT_NONE;
+unsafe fn is_slot_on_freelist(hdr: *const SlabHeader, obj_size: usize, target: u16) -> bool {
+    let base = hdr as *const u8;
+    // SAFETY: caller holds `SLAB.lock` and verified `hdr` is a valid slab page.
+    let mut cur = unsafe { (*hdr).freelist };
+    let mut steps = 0u16;
+    let cap = unsafe { (*hdr).capacity };
+    while cur != SLOT_NONE && steps <= cap {
+        if cur == target {
+            return true;
+        }
+        // SAFETY: `cur < cap` stays inside the 4 KiB slab page.
+        let p = unsafe { base.add(SLAB_DATA_OFFSET + cur as usize * obj_size) as *const u16 };
+        cur = unsafe { core::ptr::read(p) };
+        steps += 1;
+    }
+    false
+}
 
-    core::ptr::write(ptr as *mut u16, (*hdr).freelist);
-    (*hdr).freelist = slot_idx;
-    (*hdr).in_use -= 1;
+unsafe fn free_to_slab(state: &mut SlabState, hdr: *mut SlabHeader, ptr: *mut u8) {
+    // SAFETY: caller holds `SLAB.lock` and validated `FLAG_SLAB` + `SLAB_MAGIC`.
+    let class_idx = unsafe { (*hdr).class_idx as usize };
+    if class_idx >= NUM_CLASSES {
+        debug_assert!(false, "[slab] invalid class_idx {class_idx}");
+        return;
+    }
+    let obj_size = SIZE_CLASSES[class_idx];
+    let offset = (ptr as usize).wrapping_sub(hdr as usize + SLAB_DATA_OFFSET);
+    if !offset.is_multiple_of(obj_size) {
+        debug_assert!(false, "[slab] misaligned free {ptr:p}");
+        return;
+    }
+    let slot_idx = (offset / obj_size) as u16;
+    // SAFETY: caller holds `SLAB.lock`.
+    if unsafe { (*hdr).in_use == 0 || is_slot_on_freelist(hdr, obj_size, slot_idx) } {
+        debug_assert!(false, "[slab] double free of slot {slot_idx} in {hdr:p}");
+        return;
+    }
+    // SAFETY: exclusive access under `SLAB.lock`.
+    let was_full = unsafe { (*hdr).freelist == SLOT_NONE };
+    unsafe {
+        core::ptr::write(ptr as *mut u16, (*hdr).freelist);
+        (*hdr).freelist = slot_idx;
+        (*hdr).in_use -= 1;
+    }
 
     let class = &mut state.classes[class_idx];
     class.in_use_objs -= 1;
     SLAB_BYTES_IN_USE.fetch_sub(obj_size, Ordering::Relaxed);
 
     if was_full {
-        push_partial(class, hdr);
+        // SAFETY: `hdr` transitioned from full to partial.
+        unsafe { push_partial(class, hdr) };
     }
-    if (*hdr).in_use == 0 && class.active_pages > 1 {
-        unlink_partial(class, hdr);
+    // SAFETY: exclusive access under `SLAB.lock`.
+    if unsafe { (*hdr).in_use == 0 } && class.active_pages > 1 {
+        unsafe {
+            unlink_partial(class, hdr);
+            (*hdr).magic = 0;
+        }
         class.active_pages -= 1;
         if let Some(pa) = virt_to_phys(VirtAddr::new(hdr as u64)) {
+            if let Some(desc) = page::desc_for_phys(pa) {
+                desc.clear_flag(FLAG_SLAB);
+            }
             buddy::free_frames(pa, 0);
         }
     }
 }
 
-unsafe fn vmalloc_pages(state: &mut SlabState, bytes: usize) -> *mut u8 {
-    let pages = bytes.div_ceil(PAGE_SIZE as usize);
-    let base_va = state.vmalloc_next;
-    // Reserve one unmapped guard page after each vmalloc region.
-    state.vmalloc_next = base_va + ((pages + 1) as u64) * PAGE_SIZE;
+unsafe fn vmalloc_pages(state: &mut SlabState, layout: Layout) -> *mut u8 {
+    let pages = layout.size().div_ceil(PAGE_SIZE as usize);
+    let align = (layout.align() as u64).max(PAGE_SIZE);
+    let Some(base_va) = state.take_vmalloc_span(pages, align) else {
+        return core::ptr::null_mut();
+    };
 
     for i in 0..pages {
         let Some(frame) = buddy::alloc_frames(0, Zone::Normal) else {
-            vfree_mapped_prefix(base_va, i);
+            // SAFETY: unmaps the prefix we just mapped in this call.
+            unsafe { vfree_mapped_prefix(base_va, i) };
+            state.recycle_vmalloc_span(base_va, pages);
             return core::ptr::null_mut();
         };
+        if let Some(desc) = page::desc_for_phys(frame) {
+            desc.set_flag(FLAG_VMALLOC);
+        }
         let va = base_va + (i as u64) * PAGE_SIZE;
         crate::memory::vmem::map_kernel_page(va, frame.0, crate::memory::vmem::PTE_KERNEL_DATA);
     }
@@ -266,13 +370,20 @@ unsafe fn vfree_mapped_prefix(base_va: u64, mapped_pages: usize) {
     for i in 0..mapped_pages {
         let va = base_va + (i as u64) * PAGE_SIZE;
         if let Some(pa) = crate::memory::mmu::translate(va) {
+            let paddr = PhysAddr::new(pa & !(PAGE_SIZE - 1));
             crate::memory::mmu::unmap_page_virt(va);
-            buddy::free_frames(PhysAddr::new(pa & !(PAGE_SIZE - 1)), 0);
+            if let Some(desc) = page::desc_for_phys(paddr) {
+                desc.clear_flag(FLAG_VMALLOC);
+            }
+            buddy::free_frames(paddr, 0);
         }
     }
 }
 
 /// Allocate memory satisfying `layout`. Returns null on OOM (never panics).
+///
+/// # Safety
+/// Caller must eventually pass the returned pointer with the same `layout` to [`dealloc`].
 pub unsafe fn alloc(layout: Layout) -> *mut u8 {
     if layout.size() == 0 {
         return core::ptr::null_mut();
@@ -280,13 +391,15 @@ pub unsafe fn alloc(layout: Layout) -> *mut u8 {
     if !SLAB_INITIALIZED.load(Ordering::Acquire) {
         init();
     }
+    let need = layout.size().max(layout.align());
     let ptr = if let Some(class_idx) = class_for_layout(layout) {
         let daif = SLAB.lock.lock();
-        let p = alloc_from_slab(&mut *SLAB.state.get(), class_idx);
+        // SAFETY: protected by `SLAB.lock`.
+        let p = unsafe { alloc_from_slab(&mut *SLAB.state.get(), class_idx) };
         SLAB.lock.unlock(daif);
         p
-    } else if layout.size() <= MAX_CONTIG_SIZE && layout.align() <= PAGE_SIZE as usize {
-        let order = order_for_bytes(layout.size());
+    } else if need <= MAX_CONTIG_SIZE {
+        let order = order_for_bytes(need);
         match buddy::alloc_frames(order, Zone::Normal) {
             Some(pa) => {
                 LARGE_BYTES_IN_USE
@@ -297,7 +410,8 @@ pub unsafe fn alloc(layout: Layout) -> *mut u8 {
         }
     } else {
         let daif = SLAB.lock.lock();
-        let p = vmalloc_pages(&mut *SLAB.state.get(), layout.size());
+        // SAFETY: protected by `SLAB.lock`.
+        let p = unsafe { vmalloc_pages(&mut *SLAB.state.get(), layout) };
         SLAB.lock.unlock(daif);
         p
     };
@@ -308,6 +422,9 @@ pub unsafe fn alloc(layout: Layout) -> *mut u8 {
 }
 
 /// Free memory previously returned by [`alloc`]. O(1) for slab and buddy paths.
+///
+/// # Safety
+/// `ptr` must be null or a live pointer returned by [`alloc`] with matching `layout`.
 pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
     if ptr.is_null() {
         return;
@@ -315,23 +432,38 @@ pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
     if class_for_layout(layout).is_some() {
         let page_base = (ptr as usize) & !(PAGE_SIZE as usize - 1);
         let hdr = page_base as *mut SlabHeader;
-        if (*hdr).magic == SLAB_MAGIC {
+        let is_slab = virt_to_phys(VirtAddr::new(page_base as u64))
+            .and_then(page::desc_for_phys)
+            .is_some_and(|d| d.has_flag(FLAG_SLAB));
+        // SAFETY: `is_slab` guarantees `hdr` is a valid linear-mapped slab page.
+        if is_slab && unsafe { (*hdr).magic == SLAB_MAGIC } {
             let daif = SLAB.lock.lock();
-            free_to_slab(&mut *SLAB.state.get(), hdr, ptr);
+            // SAFETY: protected by `SLAB.lock`.
+            unsafe { free_to_slab(&mut *SLAB.state.get(), hdr, ptr) };
             SLAB.lock.unlock(daif);
             TOTAL_FREES.fetch_add(1, Ordering::Relaxed);
             return;
         }
+        debug_assert!(false, "[slab] invalid slab free of {ptr:p}");
+        println!("[slab] refused invalid slab free of {ptr:p}");
+        return;
     }
-    if layout.size() <= MAX_CONTIG_SIZE && layout.align() <= PAGE_SIZE as usize {
-        let order = order_for_bytes(layout.size());
+    let need = layout.size().max(layout.align());
+    if need <= MAX_CONTIG_SIZE {
+        let order = order_for_bytes(need);
         if let Some(pa) = virt_to_phys(VirtAddr::new(ptr as u64)) {
             buddy::free_frames(pa, order);
             LARGE_BYTES_IN_USE.fetch_sub((1usize << order) * PAGE_SIZE as usize, Ordering::Relaxed);
         }
     } else {
         let pages = layout.size().div_ceil(PAGE_SIZE as usize);
-        vfree_mapped_prefix(ptr as u64, pages);
+        let daif = SLAB.lock.lock();
+        // SAFETY: protected by `SLAB.lock`.
+        unsafe {
+            vfree_mapped_prefix(ptr as u64, pages);
+            (*SLAB.state.get()).recycle_vmalloc_span(ptr as u64, pages);
+        }
+        SLAB.lock.unlock(daif);
         VMALLOC_BYTES_IN_USE.fetch_sub(pages * PAGE_SIZE as usize, Ordering::Relaxed);
     }
     TOTAL_FREES.fetch_add(1, Ordering::Relaxed);
@@ -372,8 +504,25 @@ pub fn print_stats() {
     );
 }
 
-/// Helper to reference `PAGE_SHIFT` cleanly.
-pub const _PAGE_SHIFT_CHECK: u64 = PAGE_SHIFT;
+/// Format O(1) Linux-compatible `/proc/slabinfo` output.
+pub fn format_slabinfo() -> alloc::string::String {
+    use core::fmt::Write;
+    let s = stats();
+    let mut out = alloc::string::String::from(
+        "slabinfo - version: 2.1\n\
+         # name            <active_objs> <num_objs> <objsize> <objperslab> <pagesperslab>\n",
+    );
+    for (i, &obj_size) in SIZE_CLASSES.iter().enumerate() {
+        let obj_per_slab = (PAGE_SIZE as usize - SLAB_DATA_OFFSET) / obj_size;
+        let num_objs = s.class_pages[i] * obj_per_slab;
+        let _ = writeln!(
+            out,
+            "kmalloc-{:<8} {:>12} {:>10} {:>9} {:>12} {:>14}",
+            obj_size, s.class_in_use[i], num_objs, obj_size, obj_per_slab, 1
+        );
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {
@@ -413,17 +562,74 @@ mod tests {
         assert_eq!(order_for_bytes(4096), 0);
         assert_eq!(order_for_bytes(4097), 1);
         assert_eq!(order_for_bytes(32 * 1024), 3);
+        // Layout(64, 8192) -> need = 8192 -> order 1 (naturally 8192-aligned)
+        let l1 = Layout::from_size_align(64, 8192).unwrap();
+        assert_eq!(order_for_bytes(l1.size().max(l1.align())), 1);
+        // Layout(4096, 65536) -> vmalloc aligns base_va up to 65536
+        let l2 = Layout::from_size_align(4096, 65536).unwrap();
+        let mut st = SlabState::new();
+        let va1 = st.take_vmalloc_span(2, PAGE_SIZE).unwrap();
+        let va2 = st.take_vmalloc_span(1, l2.align() as u64).unwrap();
+        assert_eq!(va1 % PAGE_SIZE, 0);
+        assert_eq!(va2 % 65536, 0);
+        st.recycle_vmalloc_span(va2, 1);
+        assert_eq!(st.take_vmalloc_span(1, 65536), Some(va2));
     }
 
     #[test]
-    fn slab_header_fits_in_offset_and_round_trips_objects() {
+    fn slab_header_fits_in_offset_and_round_trips_all_classes() {
+        for class_idx in 0..NUM_CLASSES {
+            let mut page = vec![0u8; PAGE_SIZE as usize];
+            let mut state = SlabState::new();
+            // SAFETY: `page` is a valid 4 KiB buffer owned by this test.
+            unsafe {
+                let hdr = init_slab_page(page.as_mut_ptr(), class_idx);
+                push_partial(&mut state.classes[class_idx], hdr);
+                state.classes[class_idx].active_pages = 1;
+                let cap = (*hdr).capacity as usize;
+                let mut ptrs = Vec::with_capacity(cap);
+                for _ in 0..cap {
+                    ptrs.push(alloc_from_slab(&mut state, class_idx));
+                }
+                assert_eq!((*hdr).in_use as usize, cap);
+                for p in ptrs {
+                    free_to_slab(&mut state, hdr, p);
+                }
+                assert_eq!((*hdr).in_use, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn slabinfo_contains_all_eight_classes() {
+        let info = format_slabinfo();
+        assert!(info.contains("slabinfo - version: 2.1"));
+        for sz in SIZE_CLASSES {
+            assert!(info.contains(&format!("kmalloc-{sz}")));
+        }
+    }
+
+    #[test]
+    fn slab_100k_mixed_alloc_free_stress() {
         let mut page = vec![0u8; PAGE_SIZE as usize];
+        let mut state = SlabState::new();
         // SAFETY: `page` is a valid 4 KiB buffer owned by this test.
-        let hdr = unsafe { init_slab_page(page.as_mut_ptr(), 1) };
         unsafe {
-            assert_eq!((*hdr).magic, SLAB_MAGIC);
-            assert_eq!((*hdr).class_idx, 1);
-            assert!((*hdr).capacity > 0);
+            let hdr = init_slab_page(page.as_mut_ptr(), 0); // 16B class
+            push_partial(&mut state.classes[0], hdr);
+            state.classes[0].active_pages = 1;
+            let cap = (*hdr).capacity as usize;
+            let mut live = Vec::with_capacity(cap);
+            for i in 0..100_000usize {
+                if live.len() < cap && (i % 2 == 0 || live.is_empty()) {
+                    live.push(alloc_from_slab(&mut state, 0));
+                } else if let Some(p) = live.pop() {
+                    free_to_slab(&mut state, hdr, p);
+                }
+            }
+            for p in live {
+                free_to_slab(&mut state, hdr, p);
+            }
             assert_eq!((*hdr).in_use, 0);
         }
     }

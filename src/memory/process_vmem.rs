@@ -142,14 +142,11 @@ pub fn destroy_address_space(space: &AddressSpace) {
     super::aspace::free_user_root(space.ttbr0_phys);
 }
 
-/// Release the frame behind one valid user leaf descriptor, honouring COW
-/// reference counts.
+/// Release the frame behind one valid user leaf descriptor, honouring
+/// `PageDesc.refcount` for both writable COW pages and shared read-only pages.
 pub fn release_leaf(entry: u64) {
-    let pa = entry & !(PAGE_SIZE - 1) & 0x0000_FFFF_FFFF_FFFF;
-    if entry & PTE_COW != 0 && !cow_deref(pa) {
-        return;
-    }
-    frame_alloc::deallocate_frame(PhysAddr::new(pa));
+    let pa = entry & ADDR_MASK;
+    crate::memory::page::put_frame(PhysAddr::new(pa));
 }
 
 /// Invalidate the translation of the user page at `va` in every address space.
@@ -210,12 +207,12 @@ pub unsafe fn cow_mark_all(ttbr0_phys: u64) {
 }
 
 /// The copy-on-write form of a user leaf; read-only leaves stay as they are.
+/// Refcount bumping happens once in [`copy_page_tables`] when the leaf is shared.
 fn cow_marked(entry: u64) -> u64 {
     let writable = entry & AP_READ_ONLY_BIT == 0;
     if entry & PTE_NG == 0 || entry & PTE_COW != 0 || !writable {
         return entry;
     }
-    cow_ref(entry & ADDR_MASK);
     (entry & !AP_MASK) | AP_EL0_RO | PTE_COW
 }
 
@@ -237,7 +234,15 @@ pub fn handle_cow_fault(ttbr0_phys: u64, va: u64) -> bool {
         return false;
     }
 
-    let old_pa = pte & !(PAGE_SIZE - 1);
+    let old_pa = pte & ADDR_MASK;
+    let va_aligned = va & !(PAGE_SIZE - 1);
+
+    // If we are the sole remaining owner, promote in-place without copying.
+    if !crate::memory::page::cow_is_shared(old_pa) {
+        // SAFETY: `va_aligned` is a valid user page in `ttbr0_phys`.
+        unsafe { map_user_page(ttbr0_phys, va_aligned, old_pa, PTE_USER_RW) };
+        return true;
+    }
 
     // Allocate a new frame
     let new_frame = match frame_alloc::allocate_frame() {
@@ -251,25 +256,18 @@ pub fn handle_cow_fault(ttbr0_phys: u64, va: u64) -> bool {
     // Copy the page data from old to new
     let src_virt = (crate::memory::PHYS_MAP_OFFSET + old_pa) as *const u8;
     let dst_virt = (crate::memory::PHYS_MAP_OFFSET + new_frame.0) as *mut u8;
+    // SAFETY: `old_pa` and `new_frame` are valid linear-mapped 4 KiB frames.
     unsafe {
-        for i in 0..(PAGE_SIZE as usize) {
-            core::ptr::write_volatile(dst_virt.add(i), core::ptr::read_volatile(src_virt.add(i)));
-        }
+        core::ptr::copy_nonoverlapping(src_virt, dst_virt, PAGE_SIZE as usize);
         crate::arch::cpu::dsb();
     }
 
-    // Decrement refcount on old frame
-    if cow_deref(old_pa) {
-        // Last reference — we could free it, but since we just copied from it,
-        // another process might still need it. Don't free here.
-    }
-
-    // Map the new frame as writable (clear COW)
-    let va_aligned = va & !(PAGE_SIZE - 1);
+    // Map the new frame as writable (clear COW) and drop our reference to old_pa.
+    // SAFETY: `va_aligned` is a valid user page in `ttbr0_phys`.
     unsafe {
-        unmap_user_page(ttbr0_phys, va_aligned);
         map_user_page(ttbr0_phys, va_aligned, new_frame.0, PTE_USER_RW);
     }
+    crate::memory::page::put_frame(PhysAddr::new(old_pa));
 
     true
 }

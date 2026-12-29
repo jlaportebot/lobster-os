@@ -9,28 +9,32 @@ use crate::memory::page;
 use crate::memory::{PhysAddr, PAGE_SIZE};
 use crate::println;
 
-/// A physical frame handle — automatically deallocates on Drop.
+/// A physical frame handle — automatically drops its `FrameRef` on Drop.
 #[derive(Debug)]
 pub struct Frame {
     pub paddr: PhysAddr,
     pub order: usize,
+    inner: page::FrameRef,
 }
 
 impl Frame {
-    /// Create a frame from a physical address.
+    /// Create a frame from a physical address (order 0, refcount already 1).
     pub const fn new(paddr: PhysAddr) -> Self {
-        Self { paddr, order: 0 }
+        Self {
+            paddr,
+            order: 0,
+            inner: page::FrameRef::from_raw(paddr, 0),
+        }
     }
 
     /// Get the kernel virtual address for this frame.
     pub fn kernel_vaddr(&self) -> u64 {
-        crate::memory::phys_to_virt(self.paddr).0
+        self.inner.kernel_vaddr()
     }
-}
 
-impl Drop for Frame {
-    fn drop(&mut self) {
-        buddy::free_frames(self.paddr, self.order);
+    /// Current reference count of the underlying descriptor.
+    pub fn refcount(&self) -> u32 {
+        self.inner.refcount()
     }
 }
 
@@ -91,13 +95,23 @@ pub fn allocate_frame() -> Option<PhysAddr> {
     None
 }
 
-/// Allocate `count` contiguous 4 KiB physical frames (rounded up to power of two).
+/// Allocate `count` contiguous 4 KiB physical frames.
+///
+/// Rounds up to the next power-of-two buddy block and immediately returns any
+/// trailing unused frames `[count .. 1 << order)` back to the buddy allocator,
+/// so callers can free every frame in `[0..count)` individually with
+/// [`deallocate_frame`] with zero internal fragmentation or leaks.
 pub fn allocate_contiguous(count: usize) -> Option<PhysAddr> {
     if count == 0 {
         return None;
     }
     let order = count.next_power_of_two().trailing_zeros() as usize;
-    buddy::alloc_frames(order, Zone::Normal)
+    let start = buddy::alloc_frames(order, Zone::Normal)?;
+    let total = 1usize << order;
+    for off in count..total {
+        buddy::free_frames(PhysAddr::new(start.0 + off as u64 * PAGE_SIZE), 0);
+    }
+    Some(start)
 }
 
 /// Allocate contiguous frames returning a `Vec`.

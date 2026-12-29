@@ -11,7 +11,7 @@
 
 use crate::memory::kmap::PhysRange;
 use crate::memory::page::{
-    self, PageDesc, DESC_NONE, FLAG_COMPOUND, FLAG_FREE, FLAG_RESERVED, MAX_SECTIONS, ZONE_DMA32,
+    self, PageDesc, DESC_NONE, FLAG_CACHED, FLAG_COMPOUND, FLAG_FREE, FLAG_RESERVED, ZONE_DMA32,
     ZONE_LOW, ZONE_NORMAL,
 };
 use crate::memory::{phys_to_virt, PhysAddr, PAGE_SHIFT, PAGE_SIZE};
@@ -41,15 +41,6 @@ pub enum Zone {
 }
 
 impl Zone {
-    #[cfg(test)]
-    fn from_u8(v: u8) -> Self {
-        match v {
-            ZONE_LOW => Zone::Low,
-            ZONE_DMA32 => Zone::Dma32,
-            _ => Zone::Normal,
-        }
-    }
-
     fn fallback_order(self) -> &'static [usize] {
         match self {
             Zone::Low => &[ZONE_LOW as usize],
@@ -212,6 +203,13 @@ impl BuddyState {
             if let Some(idx) = pfn_to_idx(pfn) {
                 let zone = descs[idx as usize].zone as usize;
                 let frames = 1usize << order;
+                // Clear FLAG_RESERVED on every frame in the range, not just the head.
+                for off in 0..frames {
+                    let d = &descs[idx as usize + off];
+                    d.refcount.store(0, Ordering::Relaxed);
+                    d.order.store(0, Ordering::Relaxed);
+                    d.flags.store(0, Ordering::Release);
+                }
                 self.list_push(descs, zone, order, idx);
                 self.zone_free[zone] += frames;
                 self.free_frames += frames;
@@ -222,19 +220,13 @@ impl BuddyState {
 
     /// Allocate a block of `order` from `zone`. Respects the 1% reserve unless
     /// `allow_reserve` is true.
-    pub fn alloc_block<F>(
+    pub fn alloc_block(
         &mut self,
         descs: &[PageDesc],
         order: usize,
         zone: Zone,
         allow_reserve: bool,
-        idx_to_pfn: &F,
-        pfn_to_idx: &F2Placeholder,
-    ) -> Option<u32>
-    where
-        F: Fn(u32) -> Option<u64>,
-    {
-        let _ = pfn_to_idx;
+    ) -> Option<u32> {
         if order > MAX_ORDER {
             return None;
         }
@@ -248,7 +240,7 @@ impl BuddyState {
             return None;
         }
         for &z in zone.fallback_order() {
-            if let Some(idx) = self.alloc_from_zone(descs, z, order, idx_to_pfn) {
+            if let Some(idx) = self.alloc_from_zone(descs, z, order) {
                 self.free_frames -= need;
                 self.zone_free[z] -= need;
                 self.mark_allocated(descs, idx, order);
@@ -258,20 +250,11 @@ impl BuddyState {
         None
     }
 
-    fn alloc_from_zone<F>(
-        &mut self,
-        descs: &[PageDesc],
-        zone: usize,
-        order: usize,
-        idx_to_pfn: &F,
-    ) -> Option<u32>
-    where
-        F: Fn(u32) -> Option<u64>,
-    {
+    fn alloc_from_zone(&mut self, descs: &[PageDesc], zone: usize, order: usize) -> Option<u32> {
         let mut cur_order = order;
         while cur_order <= MAX_ORDER {
             if let Some(idx) = self.list_pop(descs, zone, cur_order) {
-                self.split_block(descs, zone, idx, cur_order, order, idx_to_pfn);
+                self.split_block(descs, zone, idx, cur_order, order);
                 return Some(idx);
             }
             cur_order += 1;
@@ -279,22 +262,14 @@ impl BuddyState {
         None
     }
 
-    fn split_block<F>(
+    fn split_block(
         &mut self,
         descs: &[PageDesc],
         zone: usize,
         idx: u32,
         mut cur_order: usize,
         target_order: usize,
-        idx_to_pfn: &F,
-    ) where
-        F: Fn(u32) -> Option<u64>,
-    {
-        let base_pfn = match idx_to_pfn(idx) {
-            Some(p) => p,
-            None => return,
-        };
-        let _ = base_pfn;
+    ) {
         while cur_order > target_order {
             cur_order -= 1;
             let buddy_idx = idx + (1u32 << cur_order);
@@ -303,6 +278,13 @@ impl BuddyState {
     }
 
     fn mark_allocated(&self, descs: &[PageDesc], idx: u32, order: usize) {
+        let frames = 1usize << order;
+        for off in 1..frames {
+            let tail = &descs[idx as usize + off];
+            tail.refcount.store(1, Ordering::Relaxed);
+            tail.order.store(0, Ordering::Relaxed);
+            tail.flags.store(0, Ordering::Release);
+        }
         let head = &descs[idx as usize];
         head.refcount.store(1, Ordering::Release);
         head.order.store(order as u8, Ordering::Relaxed);
@@ -310,43 +292,25 @@ impl BuddyState {
         head.flags.store(flags, Ordering::Release);
     }
 
-    /// Free a block of `order` starting at `idx`, coalescing with free buddies.
-    /// Returns `false` if refused (double-free or reserved frame).
-    pub fn free_block<F1, F2>(
+    fn coalesce_buddies<F1, F2>(
         &mut self,
         descs: &[PageDesc],
+        zone: usize,
         mut idx: u32,
         mut order: usize,
         idx_to_pfn: &F1,
         pfn_to_idx: &F2,
-    ) -> bool
+    ) -> (u32, usize)
     where
         F1: Fn(u32) -> Option<u64>,
         F2: Fn(u64) -> Option<u32>,
     {
-        let flags = descs[idx as usize].load_flags();
-        if (flags & FLAG_FREE) != 0 {
-            debug_assert!(false, "[buddy] double free of descriptor {idx}");
-            return false;
-        }
-        if (flags & FLAG_RESERVED) != 0 {
-            debug_assert!(false, "[buddy] free of reserved descriptor {idx}");
-            return false;
-        }
-        let zone = descs[idx as usize].zone as usize;
-        let freed_frames = 1usize << order;
-        descs[idx as usize].refcount.store(0, Ordering::Release);
-        descs[idx as usize].flags.store(0, Ordering::Release);
-
         while order < MAX_ORDER {
-            let pfn = match idx_to_pfn(idx) {
-                Some(p) => p,
-                None => break,
+            let Some(pfn) = idx_to_pfn(idx) else {
+                break;
             };
-            let buddy_pfn = pfn ^ (1u64 << order);
-            let buddy_idx = match pfn_to_idx(buddy_pfn) {
-                Some(b) => b,
-                None => break,
+            let Some(buddy_idx) = pfn_to_idx(pfn ^ (1u64 << order)) else {
+                break;
             };
             let b_desc = &descs[buddy_idx as usize];
             if b_desc.zone as usize != zone
@@ -361,7 +325,39 @@ impl BuddyState {
             idx = idx.min(buddy_idx);
             order += 1;
         }
-        self.list_push(descs, zone, order, idx);
+        (idx, order)
+    }
+
+    /// Free a block of `order` starting at `idx`, coalescing with free buddies.
+    /// Returns `false` if refused (double-free, cached frame, or reserved frame).
+    pub fn free_block<F1, F2>(
+        &mut self,
+        descs: &[PageDesc],
+        idx: u32,
+        order: usize,
+        idx_to_pfn: &F1,
+        pfn_to_idx: &F2,
+    ) -> bool
+    where
+        F1: Fn(u32) -> Option<u64>,
+        F2: Fn(u64) -> Option<u32>,
+    {
+        let flags = descs[idx as usize].load_flags();
+        if (flags & (FLAG_FREE | FLAG_CACHED)) != 0 {
+            debug_assert!(false, "[buddy] double free of descriptor {idx}");
+            return false;
+        }
+        if (flags & FLAG_RESERVED) != 0 {
+            debug_assert!(false, "[buddy] free of reserved descriptor {idx}");
+            return false;
+        }
+        let zone = descs[idx as usize].zone as usize;
+        let freed_frames = 1usize << order;
+        descs[idx as usize].refcount.store(0, Ordering::Release);
+        descs[idx as usize].flags.store(0, Ordering::Release);
+        let (merged_idx, merged_order) =
+            self.coalesce_buddies(descs, zone, idx, order, idx_to_pfn, pfn_to_idx);
+        self.list_push(descs, zone, merged_order, merged_idx);
         self.zone_free[zone] += freed_frames;
         self.free_frames += freed_frames;
         true
@@ -379,12 +375,10 @@ impl BuddyState {
     }
 }
 
-/// Placeholder unit type to keep `alloc_block` signature tidy without extra trait bounds.
-pub struct F2Placeholder;
-
 /// Per-core single-frame cache (batch 32) to avoid global lock contention.
 struct CoreCache {
     frames: [u64; PER_CORE_BATCH],
+    zones: [u8; PER_CORE_BATCH],
     count: usize,
 }
 
@@ -392,6 +386,7 @@ impl CoreCache {
     const fn new() -> Self {
         Self {
             frames: [0; PER_CORE_BATCH],
+            zones: [0; PER_CORE_BATCH],
             count: 0,
         }
     }
@@ -404,13 +399,32 @@ impl CoreCache {
         Some(PhysAddr::new(self.frames[self.count]))
     }
 
-    fn push(&mut self, paddr: PhysAddr) -> bool {
+    fn push(&mut self, paddr: PhysAddr, zone: u8) -> bool {
         if self.count >= PER_CORE_BATCH {
             return false;
         }
         self.frames[self.count] = paddr.0;
+        self.zones[self.count] = zone;
         self.count += 1;
         true
+    }
+}
+
+/// Per-core lock + cache slot so order-0 alloc/free avoids `BUDDY.lock`.
+struct LockedCoreCache {
+    lock: IrqSpinLock,
+    cache: core::cell::UnsafeCell<CoreCache>,
+}
+
+// SAFETY: `cache` is always accessed under `lock`.
+unsafe impl Sync for LockedCoreCache {}
+
+impl LockedCoreCache {
+    const fn new() -> Self {
+        Self {
+            lock: IrqSpinLock::new(),
+            cache: core::cell::UnsafeCell::new(CoreCache::new()),
+        }
     }
 }
 
@@ -418,16 +432,16 @@ impl CoreCache {
 struct GlobalBuddy {
     lock: IrqSpinLock,
     state: core::cell::UnsafeCell<BuddyState>,
-    caches: [core::cell::UnsafeCell<CoreCache>; MAX_CORES],
+    caches: [LockedCoreCache; MAX_CORES],
 }
 
-// SAFETY: access to `state` and `caches` is serialized by `lock`.
+// SAFETY: access to `state` is serialized by `lock`, and each cache by its own lock.
 unsafe impl Sync for GlobalBuddy {}
 
 static BUDDY: GlobalBuddy = GlobalBuddy {
     lock: IrqSpinLock::new(),
     state: core::cell::UnsafeCell::new(BuddyState::new()),
-    caches: [const { core::cell::UnsafeCell::new(CoreCache::new()) }; MAX_CORES],
+    caches: [const { LockedCoreCache::new() }; MAX_CORES],
 };
 
 static BUDDY_READY: AtomicBool = AtomicBool::new(false);
@@ -458,6 +472,32 @@ fn global_descs() -> &'static [PageDesc] {
     unsafe { core::slice::from_raw_parts(first as *const PageDesc, total) }
 }
 
+fn free_ram_range_excluding(
+    state: &mut BuddyState,
+    descs: &[PageDesc],
+    r: &PhysRange,
+    min_pfn: u64,
+    arr_start: u64,
+    arr_end: u64,
+) {
+    let r_start = (r.start >> PAGE_SHIFT).max(min_pfn);
+    let r_end = r.end >> PAGE_SHIFT;
+    if r_start >= r_end {
+        return;
+    }
+    let pfn_to_idx = |pfn| page::phys_to_idx(PhysAddr::new(pfn << PAGE_SHIFT));
+    if r_end <= arr_start || r_start >= arr_end {
+        state.add_free_range(descs, r_start, r_end, &pfn_to_idx);
+        return;
+    }
+    if r_start < arr_start {
+        state.add_free_range(descs, r_start, arr_start, &pfn_to_idx);
+    }
+    if arr_end < r_end {
+        state.add_free_range(descs, arr_end, r_end, &pfn_to_idx);
+    }
+}
+
 /// Initialize the buddy allocator from `ram` ranges, skipping everything below
 /// `first_free_phys` and the `array_reserved` range holding `PageDesc`s.
 ///
@@ -466,36 +506,16 @@ fn global_descs() -> &'static [PageDesc] {
 pub unsafe fn init(ram: &[PhysRange], first_free_phys: u64, array_reserved: PhysRange) {
     let descs = global_descs();
     let daif = BUDDY.lock.lock();
-    let state = &mut *BUDDY.state.get();
+    // SAFETY: protected by `BUDDY.lock`.
+    let state = unsafe { &mut *BUDDY.state.get() };
     state.first_free_pfn = (first_free_phys.next_multiple_of(PAGE_SIZE) >> PAGE_SHIFT) as usize;
     state.total_frames = descs.len();
 
     let arr_start = array_reserved.start >> PAGE_SHIFT;
     let arr_end = array_reserved.end >> PAGE_SHIFT;
     let min_pfn = state.first_free_pfn as u64;
-
     for r in ram {
-        let r_start = (r.start >> PAGE_SHIFT).max(min_pfn);
-        let r_end = r.end >> PAGE_SHIFT;
-        if r_start >= r_end {
-            continue;
-        }
-        if r_end <= arr_start || r_start >= arr_end {
-            state.add_free_range(descs, r_start, r_end, &|pfn| {
-                page::phys_to_idx(PhysAddr::new(pfn << PAGE_SHIFT))
-            });
-        } else {
-            if r_start < arr_start {
-                state.add_free_range(descs, r_start, arr_start, &|pfn| {
-                    page::phys_to_idx(PhysAddr::new(pfn << PAGE_SHIFT))
-                });
-            }
-            if arr_end < r_end {
-                state.add_free_range(descs, arr_end, r_end, &|pfn| {
-                    page::phys_to_idx(PhysAddr::new(pfn << PAGE_SHIFT))
-                });
-            }
-        }
+        free_ram_range_excluding(state, descs, r, min_pfn, arr_start, arr_end);
     }
     state.reserve_frames = state.free_frames / 100;
     state.initialized = true;
@@ -523,34 +543,37 @@ pub fn alloc_frames_reserved(order: usize, zone: Zone) -> Option<PhysAddr> {
     alloc_frames_inner(order, zone, true)
 }
 
+fn pop_cached_frame() -> Option<PhysAddr> {
+    let slot = &BUDDY.caches[current_core()];
+    let c_daif = slot.lock.lock();
+    // SAFETY: protected by `slot.lock`.
+    let cache = unsafe { &mut *slot.cache.get() };
+    let pa = cache.pop();
+    slot.lock.unlock(c_daif);
+    if let Some(pa) = pa {
+        if let Some(desc) = page::desc_for_phys(pa) {
+            desc.clear_flag(FLAG_CACHED);
+            desc.refcount.store(1, Ordering::Release);
+        }
+    }
+    pa
+}
+
 fn alloc_frames_inner(order: usize, zone: Zone, allow_reserve: bool) -> Option<PhysAddr> {
     if !is_initialized() {
         return None;
+    }
+    if order == 0 && zone == Zone::Normal && !allow_reserve {
+        if let Some(pa) = pop_cached_frame() {
+            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
+            return Some(pa);
+        }
     }
     let descs = global_descs();
     let daif = BUDDY.lock.lock();
     // SAFETY: protected by `BUDDY.lock`.
     let state = unsafe { &mut *BUDDY.state.get() };
-    if order == 0 && zone == Zone::Normal && !allow_reserve {
-        // SAFETY: protected by `BUDDY.lock`.
-        let cache = unsafe { &mut *BUDDY.caches[current_core()].get() };
-        if let Some(pa) = cache.pop() {
-            if let Some(desc) = page::desc_for_phys(pa) {
-                desc.refcount.store(1, Ordering::Release);
-            }
-            BUDDY.lock.unlock(daif);
-            ALLOC_COUNT.fetch_add(1, Ordering::Relaxed);
-            return Some(pa);
-        }
-    }
-    let idx = state.alloc_block(
-        descs,
-        order,
-        zone,
-        allow_reserve,
-        &page::idx_to_phys_pfn,
-        &F2Placeholder,
-    );
+    let idx = state.alloc_block(descs, order, zone, allow_reserve);
     BUDDY.lock.unlock(daif);
     let pa = idx.and_then(page::idx_to_phys);
     if pa.is_some() {
@@ -569,6 +592,33 @@ pub fn alloc_zeroed(order: usize, zone: Zone) -> Option<PhysAddr> {
     Some(pa)
 }
 
+fn try_push_cached_frame(paddr: PhysAddr, desc: &PageDesc) -> Result<bool, ()> {
+    let flags = desc.load_flags();
+    if (flags & (FLAG_FREE | FLAG_CACHED)) != 0 {
+        debug_assert!(
+            false,
+            "[buddy] double free of cached/free phys {:#x}",
+            paddr.0
+        );
+        return Err(());
+    }
+    if (flags & FLAG_RESERVED) != 0 {
+        debug_assert!(false, "[buddy] free of reserved phys {:#x}", paddr.0);
+        return Err(());
+    }
+    let slot = &BUDDY.caches[current_core()];
+    let c_daif = slot.lock.lock();
+    // SAFETY: protected by `slot.lock`.
+    let cache = unsafe { &mut *slot.cache.get() };
+    let pushed = cache.push(paddr, desc.zone);
+    if pushed {
+        desc.set_flag(FLAG_CACHED);
+        desc.refcount.store(0, Ordering::Release);
+    }
+    slot.lock.unlock(c_daif);
+    Ok(pushed)
+}
+
 /// Free a block of `2^order` frames back to the buddy allocator.
 pub fn free_frames(paddr: PhysAddr, order: usize) {
     if !is_initialized() {
@@ -579,20 +629,23 @@ pub fn free_frames(paddr: PhysAddr, order: usize) {
         return;
     };
     let descs = global_descs();
-    let daif = BUDDY.lock.lock();
     if order == 0 {
-        let desc = &descs[idx as usize];
-        if desc.zone == ZONE_NORMAL && !desc.has_flag(FLAG_FREE) && !desc.has_flag(FLAG_RESERVED) {
-            // SAFETY: protected by `BUDDY.lock`.
-            let cache = unsafe { &mut *BUDDY.caches[current_core()].get() };
-            if cache.push(paddr) {
-                desc.refcount.store(0, Ordering::Release);
-                BUDDY.lock.unlock(daif);
+        match try_push_cached_frame(paddr, &descs[idx as usize]) {
+            Ok(true) => {
                 FREE_COUNT.fetch_add(1, Ordering::Relaxed);
                 return;
             }
+            Err(()) => {
+                println!(
+                    "[buddy] refused invalid free of phys {:#x} order 0",
+                    paddr.0
+                );
+                return;
+            }
+            Ok(false) => {}
         }
     }
+    let daif = BUDDY.lock.lock();
     // SAFETY: protected by `BUDDY.lock`.
     let state = unsafe { &mut *BUDDY.state.get() };
     let ok = state.free_block(descs, idx, order, &page::idx_to_phys_pfn, &|pfn| {
@@ -617,19 +670,20 @@ pub fn stats() -> BuddyStats {
     let daif = BUDDY.lock.lock();
     // SAFETY: protected by `BUDDY.lock`.
     let mut s = unsafe { (*BUDDY.state.get()).stats() };
-    for cache in &BUDDY.caches {
-        // SAFETY: protected by `BUDDY.lock`.
-        let c = unsafe { &*cache.get() };
+    BUDDY.lock.unlock(daif);
+    for slot in &BUDDY.caches {
+        let c_daif = slot.lock.lock();
+        // SAFETY: protected by `slot.lock`.
+        let c = unsafe { &*slot.cache.get() };
         s.free_frames += c.count;
         s.allocated_frames = s.allocated_frames.saturating_sub(c.count);
-        s.zone_free[ZONE_NORMAL as usize] += c.count;
+        for i in 0..c.count {
+            s.zone_free[c.zones[i] as usize] += 1;
+        }
+        slot.lock.unlock(c_daif);
     }
-    BUDDY.lock.unlock(daif);
     s
 }
-
-/// Helper to keep `MAX_SECTIONS` referenced for future per-section locking.
-pub const _SECTIONS_BOUND: usize = MAX_SECTIONS;
 
 #[cfg(test)]
 mod tests {
@@ -651,8 +705,9 @@ mod tests {
 
     #[test]
     fn alloc_and_free_coalesce_back_to_initial_state() {
+        use std::collections::BTreeSet;
         let base_pfn = 0x1000u64;
-        let count = 1024usize;
+        let count = 2048usize;
         let descs = make_descs(count, base_pfn);
         let idx_to_pfn = |idx: u32| Some(base_pfn + idx as u64);
         let pfn_to_idx = |pfn: u64| {
@@ -663,7 +718,9 @@ mod tests {
         buddy.total_frames = count;
         buddy.add_free_range(&descs, base_pfn, base_pfn + count as u64, &pfn_to_idx);
         let initial_free = buddy.free_frames;
+        let initial_lists = buddy.free_lists;
 
+        let mut model = BTreeSet::new();
         let mut live = Vec::new();
         let mut seed = 0x9E37_79B9_7F4A_7C15u64;
         let mut next_rand = || {
@@ -673,22 +730,35 @@ mod tests {
             seed
         };
 
-        for _ in 0..2000 {
+        for _ in 0..3000 {
             if next_rand() % 2 == 0 || live.is_empty() {
-                let order = (next_rand() % 5) as usize;
-                if let Some(idx) = buddy.alloc_block(
-                    &descs,
-                    order,
-                    Zone::Normal,
-                    false,
-                    &idx_to_pfn,
-                    &F2Placeholder,
-                ) {
+                let order = (next_rand() % (NUM_ORDERS as u64)) as usize;
+                let zone = match next_rand() % 3 {
+                    0 => Zone::Low,
+                    1 => Zone::Dma32,
+                    _ => Zone::Normal,
+                };
+                if let Some(idx) = buddy.alloc_block(&descs, order, zone, false) {
+                    let pfn = idx_to_pfn(idx).unwrap();
+                    let len = 1u64 << order;
+                    for off in 0..len {
+                        assert!(model.insert(pfn + off), "overlapping PFN allocated");
+                    }
+                    let pa = pfn << PAGE_SHIFT;
+                    match zone {
+                        Zone::Low => assert!(pa < page::ZONE_LOW_LIMIT),
+                        Zone::Dma32 => assert!(pa < page::ZONE_DMA32_LIMIT),
+                        Zone::Normal => {}
+                    }
                     live.push((idx, order));
                 }
             } else {
                 let pos = (next_rand() as usize) % live.len();
                 let (idx, order) = live.swap_remove(pos);
+                let pfn = idx_to_pfn(idx).unwrap();
+                for off in 0..(1u64 << order) {
+                    assert!(model.remove(&(pfn + off)));
+                }
                 assert!(buddy.free_block(&descs, idx, order, &idx_to_pfn, &pfn_to_idx));
             }
         }
@@ -696,6 +766,7 @@ mod tests {
             assert!(buddy.free_block(&descs, idx, order, &idx_to_pfn, &pfn_to_idx));
         }
         assert_eq!(buddy.free_frames, initial_free);
+        assert_eq!(buddy.free_lists, initial_lists);
     }
 
     #[test]
@@ -703,31 +774,25 @@ mod tests {
         let base_pfn = 0x100u64;
         let count = 200usize;
         let descs = make_descs(count, base_pfn);
-        let idx_to_pfn = |idx: u32| Some(base_pfn + idx as u64);
+        let mut buddy = BuddyState::new();
+        buddy.total_frames = count;
         let pfn_to_idx = |pfn: u64| {
             let off = pfn.checked_sub(base_pfn)?;
             (off < count as u64).then_some(off as u32)
         };
-        let mut buddy = BuddyState::new();
-        buddy.total_frames = count;
         buddy.add_free_range(&descs, base_pfn, base_pfn + count as u64, &pfn_to_idx);
         buddy.reserve_frames = 2;
 
         let mut got = 0;
-        while buddy
-            .alloc_block(&descs, 0, Zone::Normal, false, &idx_to_pfn, &F2Placeholder)
-            .is_some()
-        {
+        while buddy.alloc_block(&descs, 0, Zone::Normal, false).is_some() {
             got += 1;
         }
         assert_eq!(got, 198);
-        assert!(buddy
-            .alloc_block(&descs, 0, Zone::Normal, true, &idx_to_pfn, &F2Placeholder)
-            .is_some());
+        assert!(buddy.alloc_block(&descs, 0, Zone::Normal, true).is_some());
     }
 
     #[test]
-    fn odd_holes_and_double_free_guard() {
+    fn odd_holes_and_tail_frames_not_reserved() {
         let base_pfn = 0x3u64;
         let count = 64usize;
         let descs = make_descs(count, base_pfn);
@@ -741,11 +806,57 @@ mod tests {
         buddy.add_free_range(&descs, base_pfn, base_pfn + 17, &pfn_to_idx);
         buddy.add_free_range(&descs, base_pfn + 23, base_pfn + 50, &pfn_to_idx);
         assert_eq!(buddy.free_frames, 44);
-        let idx = buddy
-            .alloc_block(&descs, 0, Zone::Normal, false, &idx_to_pfn, &F2Placeholder)
-            .unwrap();
+        // Simulate allocate_contiguous(9) -> order 4 (16 frames), return [9..16), free 0..9 individually.
+        let idx = buddy.alloc_block(&descs, 4, Zone::Normal, false).unwrap();
+        for off in 9..16 {
+            assert!(buddy.free_block(&descs, idx + off, 0, &idx_to_pfn, &pfn_to_idx));
+        }
+        for off in 0..9 {
+            assert!(!descs[(idx + off) as usize].has_flag(FLAG_RESERVED));
+            assert!(buddy.free_block(&descs, idx + off, 0, &idx_to_pfn, &pfn_to_idx));
+        }
+        assert_eq!(buddy.free_frames, 44);
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "double free")]
+    fn double_free_panics_in_debug() {
+        let base_pfn = 0x10u64;
+        let count = 16usize;
+        let descs = make_descs(count, base_pfn);
+        let idx_to_pfn = |idx: u32| Some(base_pfn + idx as u64);
+        let pfn_to_idx = |pfn: u64| {
+            let off = pfn.checked_sub(base_pfn)?;
+            (off < count as u64).then_some(off as u32)
+        };
+        let mut buddy = BuddyState::new();
+        buddy.total_frames = count;
+        buddy.add_free_range(&descs, base_pfn, base_pfn + count as u64, &pfn_to_idx);
+        let idx = buddy.alloc_block(&descs, 0, Zone::Normal, false).unwrap();
         assert!(buddy.free_block(&descs, idx, 0, &idx_to_pfn, &pfn_to_idx));
-        #[cfg(not(debug_assertions))]
-        assert!(!buddy.free_block(&descs, idx, 0, &idx_to_pfn, &pfn_to_idx));
+        let _ = buddy.free_block(&descs, idx, 0, &idx_to_pfn, &pfn_to_idx);
+    }
+
+    #[test]
+    fn core_cache_records_zone_and_flags_on_4gb_layout() {
+        let pa = PhysAddr::new(page::ZONE_LOW_LIMIT + PAGE_SIZE); // ZONE_DMA32 (4 GiB layout)
+        let desc = PageDesc {
+            refcount: AtomicU32::new(1),
+            mapcount: AtomicI32::new(0),
+            flags: AtomicU16::new(0),
+            order: AtomicU8::new(0),
+            zone: page::zone_for_phys(pa.0),
+            next_free: AtomicU32::new(DESC_NONE),
+        };
+        let mut cache = CoreCache::new();
+        assert_eq!(desc.zone, ZONE_DMA32);
+        assert!(cache.push(pa, desc.zone));
+        desc.set_flag(FLAG_CACHED);
+        assert!(desc.has_flag(FLAG_CACHED));
+        assert_eq!(cache.zones[0], ZONE_DMA32);
+        assert_eq!(cache.pop(), Some(pa));
+        desc.clear_flag(FLAG_CACHED);
+        assert!(!desc.has_flag(FLAG_CACHED));
     }
 }
