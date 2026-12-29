@@ -183,7 +183,9 @@ mod tests {
     #[test]
     fn copy_opaque_matches_scalar_all_widths() {
         for &w in WIDTHS {
-            let src: alloc::vec::Vec<u32> = (0..w).map(|i| 0xFF00_0000 | (i as u32 * 2654435761)).collect();
+            let src: alloc::vec::Vec<u32> = (0..w)
+                .map(|i| 0xFF00_0000 | (i as u32).wrapping_mul(2654435761))
+                .collect();
             let mut a = vec![0xDEAD_BEEFu32; w];
             let mut b = a.clone();
             copy_opaque(&mut a, &src);
