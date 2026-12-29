@@ -8,11 +8,11 @@
 #       [--qemu <path to qemu-system-aarch64>]
 #
 # Steps:
-#   1. print the kernel, emulator and pinned QEMU release (tools/qemu.pin) commits
-#   2. build the QEMU-feature kernel (build/kernel8.img)
-#   3. unless --qemu: download the pinned QEMU archive for --platform plus
-#      SHA256SUMS from jlaportebot/lobster-qemu, verify the checksum and
-#      extract into <out>/qemu
+#   1. print the kernel, emulator and pinned QEMU (tools/qemu.pin) commits
+#   2. unless --qemu: download the pinned QEMU archive for --platform plus
+#      SHA256SUMS and VERSIONS.json from jlaportebot/lobster-qemu, verify the
+#      checksums and platform commit, and extract into <out>/qemu
+#   3. build the QEMU-feature kernel (build/kernel8.img)
 #   4. build the ext2 base disk with the emulator's mkbase.py into <out>/base.img
 #   5. run tools/gui_test_vm.py with LOBSTER_KERNEL/QEMU/BASE_DISK/DTB/
 #      LOBSTERVM_HOME/LOBSTERVM_RUNTIME/TMPDIR derived from <out>
@@ -101,38 +101,40 @@ EMULATOR="$(cd "$EMULATOR" && pwd)"
 # --- commits, printed at the start ---
 KERNEL_COMMIT="$(git -C "$REPO" rev-parse --short HEAD)"
 EMULATOR_COMMIT="$(git -C "$EMULATOR" rev-parse --short HEAD)"
-# One exact release, so that a new QEMU never changes a gate result unseen.
-QEMU_RELEASE="$(cat "$REPO/tools/qemu.pin")"
-if [[ -z "$QEMU_BIN" ]]; then
-    QEMU_COMMIT="$(gh release view "$QEMU_RELEASE" -R jlaportebot/lobster-qemu \
-        --json targetCommitish -q '.targetCommitish')"
+# One exact commit, so that a new QEMU never changes a gate result unseen.
+QEMU_PIN="$(tr -d '[:space:]' < "$REPO/tools/qemu.pin")"
+if [[ "$QEMU_PIN" =~ ^[0-9a-f]{40}$ ]]; then
+    QEMU_RELEASE="qemu-${QEMU_PIN:0:7}"
 else
-    QEMU_COMMIT="user-provided (--qemu)"
+    QEMU_RELEASE="$QEMU_PIN"
+    QEMU_PIN=""
 fi
 echo "kernel commit:    $KERNEL_COMMIT"
-echo "qemu commit:      $QEMU_COMMIT  ($QEMU_RELEASE, jlaportebot/lobster-qemu)"
 echo "emulator commit:  $EMULATOR_COMMIT"
 
-# --- 1. build the kernel ---
-EMULATOR_REPO=/nonexistent tools/install-kernel.sh >/dev/null
-KERNEL_IMG="$REPO/build/kernel8.img"
-if [[ ! -f "$KERNEL_IMG" ]]; then
-    echo "error: kernel build did not produce $KERNEL_IMG" >&2
-    exit 1
-fi
-echo "kernel built: $KERNEL_IMG"
-
-# --- 2. provision qemu ---
+# --- 1. provision qemu (and verify its exact commit from VERSIONS.json) ---
 if [[ -z "$QEMU_BIN" ]]; then
     ARCHIVE="lobster-qemu-${PLATFORM}.tar.gz"
     QEMU_DIR="$OUT/qemu"
-    rm -rf "$QEMU_DIR"
     mkdir -p "$QEMU_DIR"
+    find "$QEMU_DIR" -mindepth 1 -delete
     gh release download "$QEMU_RELEASE" -R jlaportebot/lobster-qemu \
-        -p "$ARCHIVE" -D "$QEMU_DIR"
-    gh release download "$QEMU_RELEASE" -R jlaportebot/lobster-qemu \
-        -p SHA256SUMS -D "$QEMU_DIR"
+        -p "$ARCHIVE" -p SHA256SUMS -D "$QEMU_DIR"
     (cd "$QEMU_DIR" && sha256sum -c --ignore-missing SHA256SUMS)
+    if gh release download "$QEMU_RELEASE" -R jlaportebot/lobster-qemu \
+        -p VERSIONS.json -D "$QEMU_DIR" 2>/dev/null; then
+        (cd "$QEMU_DIR" && sha256sum -c --ignore-missing SHA256SUMS)
+        QEMU_COMMIT="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["platforms"][sys.argv[2]]["commit"])' \
+            "$QEMU_DIR/VERSIONS.json" "$PLATFORM")"
+        if [[ -n "$QEMU_PIN" && "$QEMU_COMMIT" != "$QEMU_PIN" ]]; then
+            echo "error: $QEMU_RELEASE archive for $PLATFORM is commit $QEMU_COMMIT, expected $QEMU_PIN" >&2
+            exit 1
+        fi
+    else
+        QEMU_COMMIT="$(gh release view "$QEMU_RELEASE" -R jlaportebot/lobster-qemu \
+            --json targetCommitish -q '.targetCommitish')"
+    fi
+    echo "qemu commit:      $QEMU_COMMIT  ($QEMU_RELEASE, $PLATFORM, jlaportebot/lobster-qemu)"
     tar -xzf "$QEMU_DIR/$ARCHIVE" -C "$QEMU_DIR" --strip-components=1
     QEMU_BIN="$QEMU_DIR/bin/qemu-system-aarch64"
     if [[ ! -x "$QEMU_BIN" ]]; then
@@ -140,12 +142,22 @@ if [[ -z "$QEMU_BIN" ]]; then
         exit 1
     fi
 else
+    echo "qemu commit:      user-provided (--qemu)"
     if [[ ! -x "$QEMU_BIN" ]]; then
         echo "error: --qemu is not executable: $QEMU_BIN" >&2
         exit 1
     fi
 fi
 echo "qemu binary: $QEMU_BIN"
+
+# --- 2. build the kernel ---
+EMULATOR_REPO=/nonexistent tools/install-kernel.sh >/dev/null
+KERNEL_IMG="$REPO/build/kernel8.img"
+if [[ ! -f "$KERNEL_IMG" ]]; then
+    echo "error: kernel build did not produce $KERNEL_IMG" >&2
+    exit 1
+fi
+echo "kernel built: $KERNEL_IMG"
 
 # --- 3. base disk ---
 python3 "$EMULATOR/tools/mkbase.py" --output "$OUT/base.img" --force
