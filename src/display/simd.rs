@@ -173,6 +173,56 @@ fn blend_shadow_row_neon(dst: &mut [u32], coverage: &[u8], strength: u32) {
     blend_shadow_row_scalar(&mut dst[i..n], &coverage[i..n], strength);
 }
 
+/// Convert a row of Wayland `WL_SHM_FORMAT_ARGB8888` (`0xAARRGGBB`) pixels
+/// into framebuffer-native `0xAABBGGRR` order.
+#[inline]
+pub fn copy_argb8888_to_fb_row(dst: &mut [u32], src: &[u32]) {
+    let n = dst.len().min(src.len());
+    #[cfg(target_arch = "aarch64")]
+    {
+        // SAFETY: `aarch64` baseline guarantees NEON; slices are bounded by `n`.
+        unsafe { copy_argb8888_to_fb_row_neon(&mut dst[..n], &src[..n]) };
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        copy_argb8888_to_fb_row_scalar(&mut dst[..n], &src[..n]);
+    }
+}
+
+/// Scalar reference twin for [`copy_argb8888_to_fb_row`].
+#[inline]
+pub fn copy_argb8888_to_fb_row_scalar(dst: &mut [u32], src: &[u32]) {
+    for (d, &s) in dst.iter_mut().zip(src.iter()) {
+        *d = crate::display::graphics::swap_rb(s);
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+// SAFETY: caller ensures `dst.len() == src.len()`.
+unsafe fn copy_argb8888_to_fb_row_neon(dst: &mut [u32], src: &[u32]) {
+    use core::arch::aarch64::{
+        vandq_u32, vdupq_n_u32, vld1q_u32, vorrq_u32, vshlq_n_u32, vshrq_n_u32, vst1q_u32,
+    };
+    let n = dst.len().min(src.len());
+    let mut i = 0;
+    let mask_ag = vdupq_n_u32(0xFF00_FF00);
+    let mask_r = vdupq_n_u32(0x00FF_0000);
+    let mask_b = vdupq_n_u32(0x0000_00FF);
+    while i + 4 <= n {
+        // SAFETY: `i + 4 <= n` keeps both loads and stores in bounds.
+        let v = vld1q_u32(src.as_ptr().add(i));
+        let ag = vandq_u32(v, mask_ag);
+        let r_to_b = vshrq_n_u32::<16>(vandq_u32(v, mask_r));
+        let b_to_r = vshlq_n_u32::<16>(vandq_u32(v, mask_b));
+        vst1q_u32(
+            dst.as_mut_ptr().add(i),
+            vorrq_u32(ag, vorrq_u32(r_to_b, b_to_r)),
+        );
+        i += 4;
+    }
+    copy_argb8888_to_fb_row_scalar(&mut dst[i..n], &src[i..n]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,6 +241,23 @@ mod tests {
             copy_opaque(&mut a, &src);
             copy_opaque_scalar(&mut b, &src);
             assert_eq!(a, b, "width {w}");
+        }
+    }
+
+    #[test]
+    fn argb8888_to_fb_matches_scalar_all_widths() {
+        for &w in WIDTHS {
+            let src: alloc::vec::Vec<u32> = (0..w)
+                .map(|i| 0x8000_0000 | (i as u32).wrapping_mul(0x0102_0305))
+                .collect();
+            let mut a = vec![0u32; w];
+            let mut b = vec![0u32; w];
+            copy_argb8888_to_fb_row(&mut a, &src);
+            copy_argb8888_to_fb_row_scalar(&mut b, &src);
+            assert_eq!(a, b, "width {w}");
+            for (&orig, &conv) in src.iter().zip(a.iter()) {
+                assert_eq!(conv, crate::display::graphics::swap_rb(orig));
+            }
         }
     }
 

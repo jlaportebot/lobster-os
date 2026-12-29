@@ -13,6 +13,9 @@ pub type Corner = [[u8; RADIUS]; RADIUS];
 /// How much of each pixel lies inside the rounded window.
 pub const FILL: Corner = quarter_disc(RADIUS);
 
+/// How much of each pixel lies strictly inside the one-pixel border ring.
+pub const INNER: Corner = quarter_disc(RADIUS - 1);
+
 /// How much of each pixel lies in the one-pixel line along the rounded edge.
 pub const EDGE: Corner = ring();
 
@@ -104,5 +107,18 @@ mod tests {
         assert_eq!(EDGE[0][RADIUS - 1], 255);
         assert_eq!(EDGE[RADIUS - 1][0], 255);
         assert_eq!(EDGE[1][RADIUS - 1], 0);
+    }
+
+    #[test]
+    fn inner_plus_edge_equals_fill() {
+        for r in 0..RADIUS {
+            for c in 0..RADIUS {
+                assert_eq!(
+                    u16::from(INNER[r][c]) + u16::from(EDGE[r][c]),
+                    u16::from(FILL[r][c]),
+                    "corner ({r},{c})"
+                );
+            }
+        }
     }
 }

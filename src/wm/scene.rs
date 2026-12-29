@@ -8,11 +8,11 @@
 //! rectangles are rebuilt and copied to the device framebuffer, so stacking is
 //! always correct and the screen never shows a half-drawn frame.
 //!
-//! Surfaces hold premultiplied ARGB8888 pixels (`0xAARRGGBB`): 0 is transparent,
-//! drawing primitives write opaque pixels, and each `Surface`/`WindowView`
-//! carries an explicit `stride` (in pixels) so Wayland K8 clients can blit
-//! without extra row packing. If the device framebuffer uses BGR order, pixels
-//! are swizzled once at FB present.
+//! Surfaces hold framebuffer-native premultiplied `0xAABBGGRR` pixels
+//! (matching `graphics::fx`): 0 is transparent, drawing primitives write
+//! opaque pixels, and each `Surface`/`WindowView` carries an explicit `stride`
+//! (in pixels). Wayland K8 `WL_SHM_FORMAT_ARGB8888` (`0xAARRGGBB`) clients
+//! convert once on upload via `display::simd::copy_argb8888_to_fb_row`.
 
 use alloc::vec::Vec;
 

@@ -171,7 +171,12 @@ fn draw_surface(target: &FramebufferInfo, window: &WindowView) {
         let from_edge = row.min(window.h - 1 - row);
         let y = window.y + row;
         if from_edge < radius {
-            draw_corner_row(target, window, y, line, &corners::FILL[from_edge as usize]);
+            let mask = if window.edge.alpha > 0 {
+                &corners::INNER[from_edge as usize]
+            } else {
+                &corners::FILL[from_edge as usize]
+            };
+            draw_corner_row(target, window, y, line, mask);
         } else {
             draw_run(target, window.x, y, line, window.is_opaque);
         }
