@@ -41,6 +41,7 @@ pub enum Zone {
 }
 
 impl Zone {
+    #[cfg(test)]
     fn from_u8(v: u8) -> Self {
         match v {
             ZONE_LOW => Zone::Low,
@@ -61,6 +62,12 @@ impl Zone {
 /// Real IRQ-safe spinlock using an `AtomicBool` in static storage.
 pub struct IrqSpinLock {
     locked: AtomicBool,
+}
+
+impl Default for IrqSpinLock {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl IrqSpinLock {
@@ -112,6 +119,12 @@ pub struct BuddyState {
     reserve_frames: usize,
     first_free_pfn: usize,
     initialized: bool,
+}
+
+impl Default for BuddyState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl BuddyState {
@@ -191,7 +204,7 @@ impl BuddyState {
             let mut order = MAX_ORDER;
             while order > 0 {
                 let block = 1u64 << order;
-                if pfn % block == 0 && pfn + block <= end_pfn {
+                if pfn.is_multiple_of(block) && pfn + block <= end_pfn {
                     break;
                 }
                 order -= 1;

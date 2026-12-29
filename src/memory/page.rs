@@ -126,12 +126,6 @@ pub struct MemSection {
 }
 
 impl MemSection {
-    const EMPTY: Self = Self {
-        start_pfn: 0,
-        len: 0,
-        base_idx: 0,
-    };
-
     /// Convert a physical frame number to a global descriptor index, if in range.
     #[inline]
     pub fn pfn_to_idx(&self, pfn: u64) -> Option<u32> {
