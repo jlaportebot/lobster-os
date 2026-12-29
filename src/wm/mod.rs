@@ -294,7 +294,7 @@ pub fn handle_shortcut(scancode: u8) {
         Shortcut::Workspace(index) => workspace::switch_to(index),
         Shortcut::ScreenshotScreen | Shortcut::ScreenshotArea => save_screenshot(None),
         Shortcut::ScreenshotWindow => {
-            let region = window::get(focused).map(|w| (w.x, w.y, w.width, w.height));
+            let region = window::get(focused).map(|w| (w.x, w.y, w.w, w.h));
             save_screenshot(region);
         }
         _ => {}
@@ -313,7 +313,7 @@ fn save_screenshot(region: Option<(i32, i32, u32, u32)>) {
         ),
         _ => (0, 0, fb.width, fb.height),
     };
-    if rw == 0 || rh == 0 || fb.address == 0 {
+    if rw == 0 || rh == 0 || fb.virt_addr == 0 {
         return;
     }
     let mut pixels = alloc::vec::Vec::with_capacity((rw as usize).saturating_mul(rh as usize));
@@ -321,7 +321,7 @@ fn save_screenshot(region: Option<(i32, i32, u32, u32)>) {
     for dy in 0..rh {
         let row_base = ((ry + dy) * pitch_px + rx) as usize;
         for dx in 0..rw {
-            let addr = fb.address + (row_base + dx as usize) * 4;
+            let addr = fb.virt_addr + ((row_base + dx as usize) * 4) as u64;
             // SAFETY: `rx + rw <= fb.width` and `ry + rh <= fb.height` within the mapped framebuffer.
             let px = unsafe { core::ptr::read_volatile(addr as *const u32) };
             pixels.push(px);
