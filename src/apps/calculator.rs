@@ -164,7 +164,7 @@ impl Calculator {
 
     fn draw_display(&self, target: &FramebufferInfo, x: u32, y: u32, width: u32) {
         let th = theme::current();
-        graphics::draw_rect(target, x, y, width, DISPLAY_HEIGHT, th.window_content_bg);
+        graphics::draw_rect(target, x, y, width, DISPLAY_HEIGHT, th.win_bg);
         let text = self.engine.display();
         let text = &text[text.len().saturating_sub(DISPLAY_MAX_CHARS)..];
         let text_x = (x + width).saturating_sub(text.len() as u32 * GLYPH_W + DISPLAY_PAD);
@@ -174,7 +174,7 @@ impl Calculator {
             y + DISPLAY_TEXT_TOP,
             text,
             th.label_text,
-            th.window_content_bg,
+            th.win_bg,
         );
     }
 
@@ -195,7 +195,7 @@ impl Calculator {
                 line_y,
                 line,
                 th.label_text_dim,
-                th.window_content_bg,
+                th.win_bg,
             );
         }
         TAPE_LINES as u32 * TAPE_LINE_H + TAPE_PAD
@@ -238,7 +238,10 @@ fn key_cell(index: usize, area: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
 fn key_color(label: &str) -> (u32, u32) {
     let th = theme::current();
     match label {
-        "+" | "-" | "*" | "/" | "=" => (COLOR_KEY_OPERATOR, theme::on_color(COLOR_KEY_OPERATOR)),
+        "+" | "-" | "*" | "/" | "=" => (
+            COLOR_KEY_OPERATOR,
+            crate::wm::controls::on_color(COLOR_KEY_OPERATOR),
+        ),
         "C" | "⌫" | "%" | "+/-" => (th.btn_bg_hover, th.btn_text),
         _ => (th.btn_bg, th.btn_text),
     }
