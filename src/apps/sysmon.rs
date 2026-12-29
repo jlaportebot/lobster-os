@@ -10,10 +10,7 @@ const APP_NAME: &str = "System Monitor";
 
 /// System monitor app state
 pub struct SystemMonitor {
-    cpu_history: [[u32; 4]; 60],
     mem_history: [u64; 60],
-    net_rx_history: [u64; 60],
-    net_tx_history: [u64; 60],
     sample_idx: usize,
     running: bool,
 }
@@ -21,10 +18,7 @@ pub struct SystemMonitor {
 impl SystemMonitor {
     pub fn new() -> Self {
         Self {
-            cpu_history: [[0; 4]; 60],
             mem_history: [0; 60],
-            net_rx_history: [0; 60],
-            net_tx_history: [0; 60],
             sample_idx: 0,
             running: true,
         }

@@ -266,10 +266,15 @@ fn tick_hardware() {
 /// Handle keyboard shortcuts (called from input module)
 pub fn handle_shortcut(scancode: u8) {
     use crate::usb::hid;
-    use crate::wm::shortcuts::{lookup, Shortcut};
+    use crate::wm::shortcuts::Shortcut;
     use crate::wm::window::SnapPosition;
 
-    let Some(action) = lookup(scancode, hid::gui_held(), hid::alt_held()) else {
+    let Some(action) = shortcuts::lookup_with_shift(
+        scancode,
+        hid::gui_held(),
+        hid::alt_held(),
+        hid::shift_held(),
+    ) else {
         return;
     };
     let focused = window::focused_id();
@@ -287,6 +292,46 @@ pub fn handle_shortcut(scancode: u8) {
         Shortcut::Minimize if focused != 0 => window::minimize(focused),
         Shortcut::CloseWindow if focused != 0 => window::request_close(focused),
         Shortcut::Workspace(index) => workspace::switch_to(index),
+        Shortcut::ScreenshotScreen | Shortcut::ScreenshotArea => save_screenshot(None),
+        Shortcut::ScreenshotWindow => {
+            let region = window::get(focused).map(|w| (w.x, w.y, w.width, w.height));
+            save_screenshot(region);
+        }
         _ => {}
+    }
+}
+
+/// Capture the framebuffer (or a sub-rectangle) as a PNG in `~/Pictures`.
+fn save_screenshot(region: Option<(i32, i32, u32, u32)>) {
+    let fb = crate::display::fb::get_info();
+    let (rx, ry, rw, rh) = match region {
+        Some((x, y, w, h)) if w > 0 && h > 0 => (
+            x.max(0) as u32,
+            y.max(0) as u32,
+            w.min(fb.width.saturating_sub(x.max(0) as u32)),
+            h.min(fb.height.saturating_sub(y.max(0) as u32)),
+        ),
+        _ => (0, 0, fb.width, fb.height),
+    };
+    if rw == 0 || rh == 0 || fb.address == 0 {
+        return;
+    }
+    let mut pixels = alloc::vec::Vec::with_capacity((rw as usize).saturating_mul(rh as usize));
+    let pitch_px = fb.pitch / 4;
+    for dy in 0..rh {
+        let row_base = ((ry + dy) * pitch_px + rx) as usize;
+        for dx in 0..rw {
+            let addr = fb.address + (row_base + dx as usize) * 4;
+            // SAFETY: `rx + rw <= fb.width` and `ry + rh <= fb.height` within the mapped framebuffer.
+            let px = unsafe { core::ptr::read_volatile(addr as *const u32) };
+            pixels.push(px);
+        }
+    }
+    let png = crate::display::png_encode::encode_argb(rw, rh, &pixels);
+    let secs = crate::arch::ArchTimer::uptime_ms() / 1000;
+    let path = shortcuts::screenshot_path(secs);
+    let _ = crate::fs::vfs::mkdir("/home/user/Pictures");
+    if crate::apps::save::write_or_notify("Screenshot", &path, &png) {
+        notifications::info("Screenshot", &path);
     }
 }
