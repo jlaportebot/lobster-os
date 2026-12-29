@@ -7,6 +7,7 @@ use crate::apps::calculator_engine::CalculatorEngine;
 use crate::display::fb::FramebufferInfo;
 use crate::display::graphics;
 use crate::wm::hit_region::{self, HitKind};
+use crate::wm::theme;
 
 /// Glyph advance of the display font, used to right-align the display text.
 const GLYPH_W: u32 = 10;
@@ -16,18 +17,8 @@ const DISPLAY_PAD: u32 = 12;
 const DISPLAY_MAX_CHARS: usize = 14;
 const TAPE_MAX_CHARS: usize = 24;
 
-/// Display strip background.
-const COLOR_DISPLAY_BG: u32 = 0x1E1E1E;
-/// Display digits.
-const COLOR_DISPLAY_FG: u32 = 0x4EC9B0;
-/// History tape text and background.
-const COLOR_TAPE_FG: u32 = 0x808080;
-const COLOR_TAPE_BG: u32 = 0x252526;
-/// Key colours: operators, function keys, digits; shared label colour.
+/// Operator key accent color (brand orange).
 const COLOR_KEY_OPERATOR: u32 = 0xFF6B35;
-const COLOR_KEY_FUNCTION: u32 = 0x4D4D50;
-const COLOR_KEY_DIGIT: u32 = 0x3D3D40;
-const COLOR_KEY_LABEL: u32 = 0xFFFFFF;
 /// Vertical offset of the display text inside the display strip.
 const DISPLAY_TEXT_TOP: u32 = 20;
 /// Tape text offsets inside the tape area.
@@ -172,7 +163,8 @@ impl Calculator {
     }
 
     fn draw_display(&self, target: &FramebufferInfo, x: u32, y: u32, width: u32) {
-        graphics::draw_rect(target, x, y, width, DISPLAY_HEIGHT, COLOR_DISPLAY_BG);
+        let th = theme::current();
+        graphics::draw_rect(target, x, y, width, DISPLAY_HEIGHT, th.window_content_bg);
         let text = self.engine.display();
         let text = &text[text.len().saturating_sub(DISPLAY_MAX_CHARS)..];
         let text_x = (x + width).saturating_sub(text.len() as u32 * GLYPH_W + DISPLAY_PAD);
@@ -181,8 +173,8 @@ impl Calculator {
             text_x,
             y + DISPLAY_TEXT_TOP,
             text,
-            COLOR_DISPLAY_FG,
-            COLOR_DISPLAY_BG,
+            th.label_text,
+            th.window_content_bg,
         );
     }
 
@@ -192,6 +184,7 @@ impl Calculator {
         if history.is_empty() {
             return 0;
         }
+        let th = theme::current();
         let shown = history.len().min(TAPE_LINES);
         for (i, entry) in history[history.len() - shown..].iter().rev().enumerate() {
             let line = &entry[entry.len().saturating_sub(TAPE_MAX_CHARS)..];
@@ -201,8 +194,8 @@ impl Calculator {
                 x + TAPE_TEXT_LEFT,
                 line_y,
                 line,
-                COLOR_TAPE_FG,
-                COLOR_TAPE_BG,
+                th.label_text_dim,
+                th.window_content_bg,
             );
         }
         TAPE_LINES as u32 * TAPE_LINE_H + TAPE_PAD
@@ -242,11 +235,12 @@ fn key_cell(index: usize, area: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
     (ax + col * cell_w, ay + row * cell_h, cell_w, cell_h)
 }
 
-fn key_color(label: &str) -> u32 {
+fn key_color(label: &str) -> (u32, u32) {
+    let th = theme::current();
     match label {
-        "+" | "-" | "*" | "/" | "=" => COLOR_KEY_OPERATOR,
-        "C" | "⌫" | "%" | "+/-" => COLOR_KEY_FUNCTION,
-        _ => COLOR_KEY_DIGIT,
+        "+" | "-" | "*" | "/" | "=" => (COLOR_KEY_OPERATOR, theme::on_color(COLOR_KEY_OPERATOR)),
+        "C" | "⌫" | "%" | "+/-" => (th.btn_bg_hover, th.btn_text),
+        _ => (th.btn_bg, th.btn_text),
     }
 }
 
@@ -270,7 +264,7 @@ fn draw_keypad(
 /// Draw one key: inset background plus a centred label.
 fn draw_key(target: &FramebufferInfo, label: &str, cell: (u32, u32, u32, u32)) {
     let (kx, ky, kw, kh) = cell;
-    let color = key_color(label);
+    let (color, fg) = key_color(label);
     let inner_w = kw.saturating_sub(2 * KEY_INSET);
     let inner_h = kh.saturating_sub(2 * KEY_INSET);
     graphics::draw_rect(
@@ -283,7 +277,7 @@ fn draw_key(target: &FramebufferInfo, label: &str, cell: (u32, u32, u32, u32)) {
     );
     let label_x = kx + (kw / 2).saturating_sub(LABEL_HALF_W);
     let label_y = ky + (kh / 2).saturating_sub(LABEL_HALF_H);
-    graphics::draw_text(target, label_x, label_y, label, COLOR_KEY_LABEL, color);
+    graphics::draw_text(target, label_x, label_y, label, fg, color);
 }
 
 /// Router entry point: a press landed on a key region of the Calculator.

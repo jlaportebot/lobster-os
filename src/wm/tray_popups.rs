@@ -553,15 +553,17 @@ fn draw_clock(
 ) {
     header(fb, theme, x0, y0, "Clock & Notifications");
 
-    // Big time (uptime-based)
     let now_ms = crate::arch::ArchTimer::uptime_ms();
-    let secs = now_ms / 1000;
-    let time_str = alloc::format!(
-        "{:02}:{:02}:{:02}",
-        (secs / 3600) % 24,
-        (secs / 60) % 60,
-        secs % 60
-    );
+    let (time_str, date_str) = match crate::clock::local_at(now_ms) {
+        Some(now) => (
+            alloc::format!("{:02}:{:02}:{:02}", now.hour, now.minute, now.second),
+            alloc::format!("{:04}-{:02}-{:02}", now.year, now.month, now.day),
+        ),
+        None => (
+            alloc::string::String::from("--:--:--"),
+            alloc::string::String::from("Clock not set"),
+        ),
+    };
     put(
         fb,
         x0 + PAD + 2,
@@ -569,12 +571,11 @@ fn draw_clock(
         &time_str,
         &theme::chrome_text(Face::UiBold, CLOCK_PX, theme.label_text, CLOCK_ROW_H),
     );
-    let up_str = alloc::format!("Uptime: {}h {}m", secs / 3600, (secs / 60) % 60);
     put(
         fb,
         x0 + PAD + 2,
         y0 + 70,
-        &up_str,
+        &date_str,
         &body(theme.label_text_dim),
     );
 
