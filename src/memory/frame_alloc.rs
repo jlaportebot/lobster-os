@@ -59,8 +59,8 @@ pub fn first_allocatable_phys(kernel_end_phys: u64) -> u64 {
 /// Call once, before any other function of this module.
 pub unsafe fn init(ram: &[PhysRange], kernel_end_phys: u64) {
     let first_free = first_allocatable_phys(kernel_end_phys).next_multiple_of(PAGE_SIZE);
-    let array_range = page::init(ram, first_free)
-        .expect("[frame-alloc] failed to place PageDesc array in RAM");
+    let array_range =
+        page::init(ram, first_free).expect("[frame-alloc] failed to place PageDesc array in RAM");
     buddy::init(ram, first_free, array_range);
     let s = buddy::stats();
     println!(

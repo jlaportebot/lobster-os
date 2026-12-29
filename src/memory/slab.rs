@@ -289,7 +289,8 @@ pub unsafe fn alloc(layout: Layout) -> *mut u8 {
         let order = order_for_bytes(layout.size());
         match buddy::alloc_frames(order, Zone::Normal) {
             Some(pa) => {
-                LARGE_BYTES_IN_USE.fetch_add((1usize << order) * PAGE_SIZE as usize, Ordering::Relaxed);
+                LARGE_BYTES_IN_USE
+                    .fetch_add((1usize << order) * PAGE_SIZE as usize, Ordering::Relaxed);
                 phys_to_virt(pa).0 as *mut u8
             }
             None => core::ptr::null_mut(),
@@ -380,12 +381,30 @@ mod tests {
 
     #[test]
     fn size_class_selection_respects_size_and_align() {
-        assert_eq!(class_for_layout(Layout::from_size_align(1, 1).unwrap()), Some(0));
-        assert_eq!(class_for_layout(Layout::from_size_align(16, 16).unwrap()), Some(0));
-        assert_eq!(class_for_layout(Layout::from_size_align(17, 1).unwrap()), Some(1));
-        assert_eq!(class_for_layout(Layout::from_size_align(12, 64).unwrap()), Some(2));
-        assert_eq!(class_for_layout(Layout::from_size_align(2048, 8).unwrap()), Some(7));
-        assert_eq!(class_for_layout(Layout::from_size_align(2049, 8).unwrap()), None);
+        assert_eq!(
+            class_for_layout(Layout::from_size_align(1, 1).unwrap()),
+            Some(0)
+        );
+        assert_eq!(
+            class_for_layout(Layout::from_size_align(16, 16).unwrap()),
+            Some(0)
+        );
+        assert_eq!(
+            class_for_layout(Layout::from_size_align(17, 1).unwrap()),
+            Some(1)
+        );
+        assert_eq!(
+            class_for_layout(Layout::from_size_align(12, 64).unwrap()),
+            Some(2)
+        );
+        assert_eq!(
+            class_for_layout(Layout::from_size_align(2048, 8).unwrap()),
+            Some(7)
+        );
+        assert_eq!(
+            class_for_layout(Layout::from_size_align(2049, 8).unwrap()),
+            None
+        );
     }
 
     #[test]

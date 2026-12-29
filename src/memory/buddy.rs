@@ -131,8 +131,12 @@ impl BuddyState {
     fn list_push(&mut self, descs: &[PageDesc], zone: usize, order: usize, idx: u32) {
         let head = self.free_lists[zone][order];
         descs[idx as usize].next_free.store(head, Ordering::Relaxed);
-        descs[idx as usize].order.store(order as u8, Ordering::Relaxed);
-        descs[idx as usize].flags.store(FLAG_FREE, Ordering::Release);
+        descs[idx as usize]
+            .order
+            .store(order as u8, Ordering::Relaxed);
+        descs[idx as usize]
+            .flags
+            .store(FLAG_FREE, Ordering::Release);
         self.free_lists[zone][order] = idx;
     }
 
@@ -144,7 +148,9 @@ impl BuddyState {
         }
         let next = descs[head as usize].next_free.load(Ordering::Relaxed);
         self.free_lists[zone][order] = next;
-        descs[head as usize].next_free.store(DESC_NONE, Ordering::Relaxed);
+        descs[head as usize]
+            .next_free
+            .store(DESC_NONE, Ordering::Relaxed);
         descs[head as usize].flags.store(0, Ordering::Release);
         Some(head)
     }
@@ -159,9 +165,13 @@ impl BuddyState {
                 if prev == DESC_NONE {
                     self.free_lists[zone][order] = next;
                 } else {
-                    descs[prev as usize].next_free.store(next, Ordering::Relaxed);
+                    descs[prev as usize]
+                        .next_free
+                        .store(next, Ordering::Relaxed);
                 }
-                descs[cur as usize].next_free.store(DESC_NONE, Ordering::Relaxed);
+                descs[cur as usize]
+                    .next_free
+                    .store(DESC_NONE, Ordering::Relaxed);
                 descs[cur as usize].flags.store(0, Ordering::Release);
                 return true;
             }
@@ -216,7 +226,11 @@ impl BuddyState {
             return None;
         }
         let need = 1usize << order;
-        let min_left = if allow_reserve { 0 } else { self.reserve_frames };
+        let min_left = if allow_reserve {
+            0
+        } else {
+            self.reserve_frames
+        };
         if self.free_frames < need + min_left {
             return None;
         }
@@ -416,7 +430,7 @@ pub fn is_initialized() -> bool {
 fn current_core() -> usize {
     #[cfg(target_arch = "aarch64")]
     {
-        (crate::arch::cpu::current_cpu() as usize) % MAX_CORES
+        (crate::arch::cpu::core_id() as usize) % MAX_CORES
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
@@ -575,7 +589,10 @@ pub fn free_frames(paddr: PhysAddr, order: usize) {
     if ok {
         FREE_COUNT.fetch_add(1, Ordering::Relaxed);
     } else {
-        println!("[buddy] refused invalid free of phys {:#x} order {order}", paddr.0);
+        println!(
+            "[buddy] refused invalid free of phys {:#x} order {order}",
+            paddr.0
+        );
     }
 }
 

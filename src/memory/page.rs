@@ -7,7 +7,9 @@
 
 use crate::memory::kmap::PhysRange;
 use crate::memory::{phys_to_virt, PhysAddr, PAGE_SHIFT, PAGE_SIZE};
-use core::sync::atomic::{AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use core::sync::atomic::{
+    AtomicI32, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+};
 
 /// Maximum number of discontiguous RAM sections tracked.
 pub const MAX_SECTIONS: usize = 32;
@@ -314,8 +316,12 @@ pub unsafe fn init(ram: &[PhysRange], min_phys: u64) -> Option<PhysRange> {
         base_idx += len;
         sec_idx += 1;
     }
-    PAGE_TABLE.base_virt.store(array_virt as u64, Ordering::Release);
-    PAGE_TABLE.total_descs.store(total_frames, Ordering::Release);
+    PAGE_TABLE
+        .base_virt
+        .store(array_virt as u64, Ordering::Release);
+    PAGE_TABLE
+        .total_descs
+        .store(total_frames, Ordering::Release);
     PAGE_TABLE.section_count.store(sec_idx, Ordering::Release);
     Some(array_range)
 }
@@ -461,8 +467,14 @@ mod tests {
     #[test]
     fn find_array_region_skips_too_small_first_range() {
         let ram = [
-            PhysRange { start: 0x8_0000, end: 0x9_0000 },
-            PhysRange { start: 0x20_0000, end: 0x40_0000 },
+            PhysRange {
+                start: 0x8_0000,
+                end: 0x9_0000,
+            },
+            PhysRange {
+                start: 0x20_0000,
+                end: 0x40_0000,
+            },
         ];
         let region = find_array_region(&ram, 0x8_8000, 0x1_0000).unwrap();
         assert_eq!(region.start, 0x20_0000);
