@@ -302,14 +302,14 @@ pub fn handle_shortcut(scancode: u8) {
 }
 
 /// Capture the framebuffer (or a sub-rectangle) as a PNG in `~/Pictures`.
-fn save_screenshot(region: Option<(i32, i32, u32, u32)>) {
+fn save_screenshot(region: Option<(u32, u32, u32, u32)>) {
     let fb = crate::display::fb::get_info();
     let (rx, ry, rw, rh) = match region {
         Some((x, y, w, h)) if w > 0 && h > 0 => (
-            x.max(0) as u32,
-            y.max(0) as u32,
-            w.min(fb.width.saturating_sub(x.max(0) as u32)),
-            h.min(fb.height.saturating_sub(y.max(0) as u32)),
+            x.min(fb.width),
+            y.min(fb.height),
+            w.min(fb.width.saturating_sub(x)),
+            h.min(fb.height.saturating_sub(y)),
         ),
         _ => (0, 0, fb.width, fb.height),
     };
