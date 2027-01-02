@@ -11,14 +11,15 @@ use crate::vfs::cred::Cred;
 use crate::vfs::devfs::DevFs;
 use crate::vfs::fdtable::FdTable;
 use crate::vfs::file::{File, Whence};
-use crate::vfs::inode::{DirEntry, FileSystem};
+use crate::vfs::inode::FileSystem;
 use crate::vfs::mount::MountFlags;
-use crate::vfs::open::flags::{
+pub use crate::vfs::open::flags::{
     O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
 };
 use crate::vfs::page::HeapFrames;
 use crate::vfs::path::Ctx;
 use crate::vfs::procfs::{ProcEntry, ProcFs, ProcProvider};
+use crate::vfs::rename::RenameMode;
 use crate::vfs::sysfs::SysFs;
 use crate::vfs::tmpfs::{Limits, TmpFs};
 use crate::vfs::types::{Clock, Errno, FileKind, Result, Stat};
@@ -31,6 +32,14 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+/// Owned directory entry returned by [`list_dir`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ApiDirEntry {
+    pub ino: u64,
+    pub kind: FileKind,
+    pub name: Vec<u8>,
+}
+
 /// Default page-cache limit for the global VFS (16 MiB).
 const DEFAULT_CACHE_BYTES: u64 = 16 * 1024 * 1024;
 /// Default mode for directories created via the compatibility API.
@@ -41,7 +50,10 @@ const DEFAULT_FILE_MODE: u32 = 0o644;
 const DEFAULT_TMPFS_BYTES: u64 = 64 * 1024 * 1024;
 /// Default tmpfs inode limit.
 const DEFAULT_TMPFS_INODES: u64 = 65_536;
-/// Chunk size used by [`read_file`].
+/// Default FD limit for the global compatibility table.
+const DEFAULT_FD_LIMIT: usize = 1024;
+/// Default page size in bytes.
+const PAGE_BYTES: u64 = 4096;
 const READ_CHUNK: usize = 64 * 1024;
 
 /// Monotonic counter for unique atomic-write temporary file names.
@@ -120,7 +132,7 @@ const BOOT_DIRS: &[&str] = &[
 /// Initialize (or reset) the global VFS with tmpfs at `/` and virtual FS mounts.
 pub fn init() {
     let clock = Arc::new(SystemClock::new());
-    let frames = Box::new(HeapFrames::new(DEFAULT_CACHE_BYTES));
+    let frames = Box::new(HeapFrames::new((DEFAULT_CACHE_BYTES / PAGE_BYTES) as usize));
     let cache = PageCache::with_limit(frames, clock, DEFAULT_CACHE_BYTES);
     let limits = Limits {
         pages: DEFAULT_TMPFS_BYTES / 4096,
@@ -144,7 +156,7 @@ pub fn init() {
     *GLOBAL.lock() = Some(GlobalVfs {
         vfs,
         ctx,
-        fds: FdTable::new(),
+        fds: FdTable::new(DEFAULT_FD_LIMIT),
     });
 }
 
@@ -207,18 +219,20 @@ pub fn stat(path: &str) -> Option<Stat> {
 }
 
 /// List directory entries at `path`.
-pub fn list_dir(path: &str) -> Result<Vec<DirEntry>> {
+pub fn list_dir(path: &str) -> Result<Vec<ApiDirEntry>> {
     let (vfs, ctx) = snapshot()?;
     let file = vfs.open(&ctx, ctx.path(path), O_RDONLY | O_DIRECTORY, 0)?;
     let mut out = Vec::new();
-    let mut cookie = 0u64;
-    loop {
-        let batch = file.readdir(&mut cookie)?;
-        if batch.is_empty() {
-            break;
+    file.readdir(|entry| {
+        if entry.name != b"." && entry.name != b".." {
+            out.push(ApiDirEntry {
+                ino: entry.ino,
+                kind: entry.kind,
+                name: entry.name.to_vec(),
+            });
         }
-        out.extend(batch);
-    }
+        true
+    })?;
     Ok(out)
 }
 
@@ -314,7 +328,12 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<usize> {
         let _ = vfs.unlink(&ctx, ctx.path(&tmp_path));
         return Err(e);
     }
-    if let Err(e) = vfs.rename(&ctx, ctx.path(&tmp_path), ctx.path(path), 0) {
+    if let Err(e) = vfs.rename(
+        &ctx,
+        ctx.path(&tmp_path),
+        ctx.path(path),
+        RenameMode::Replace,
+    ) {
         let _ = vfs.unlink(&ctx, ctx.path(&tmp_path));
         return Err(e);
     }
@@ -381,7 +400,7 @@ pub fn unlink(path: &str) -> Result<()> {
 /// Atomically rename `src` to `dst`.
 pub fn rename(src: &str, dst: &str) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    vfs.rename(&ctx, ctx.path(src), ctx.path(dst), 0)
+    vfs.rename(&ctx, ctx.path(src), ctx.path(dst), RenameMode::Replace)
 }
 
 /// Create a symbolic link at `link_path` pointing to `target`.
@@ -400,7 +419,7 @@ pub fn readlink(path: &str) -> Result<String> {
 /// Create a hard link at `dst` pointing to `src`.
 pub fn link(src: &str, dst: &str) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    vfs.link(&ctx, ctx.path(src), ctx.path(dst))
+    vfs.link(&ctx, ctx.path(src), ctx.path(dst), false)
 }
 
 /// Change permission bits of `path`.
@@ -410,7 +429,7 @@ pub fn chmod(path: &str, mode: u32) -> Result<()> {
     let inode = loc.inode()?;
     inode.ops.setattr(
         inode,
-        crate::vfs::inode::SetAttr {
+        &crate::vfs::inode::SetAttr {
             mode: Some(mode),
             ..Default::default()
         },
@@ -424,7 +443,7 @@ pub fn chown(path: &str, uid: u32, gid: u32) -> Result<()> {
     let inode = loc.inode()?;
     inode.ops.setattr(
         inode,
-        crate::vfs::inode::SetAttr {
+        &crate::vfs::inode::SetAttr {
             uid: Some(uid),
             gid: Some(gid),
             ..Default::default()
@@ -507,7 +526,3 @@ pub fn fsync(fd: usize) -> Result<()> {
 pub fn fstat(fd: usize) -> Option<Stat> {
     get_file(fd).ok()?.stat().ok()
 }
-
-pub use crate::vfs::open::flags::{
-    O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
-};
