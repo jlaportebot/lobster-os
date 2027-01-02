@@ -205,7 +205,7 @@ impl Mm {
         let old_aligned = (old_len + PAGE_SIZE - 1) & !PAGE_MASK;
         let new_aligned = (new_len + PAGE_SIZE - 1) & !PAGE_MASK;
         self.vmas
-            .mremap(old_addr, old_aligned, new_aligned, may_move, self.mmap_base)
+            .mremap(old_addr, old_aligned, new_aligned, self.mmap_base, may_move)
     }
 
     /// Account locked pages for `mlock(addr, len)`.
