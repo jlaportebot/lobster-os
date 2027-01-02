@@ -6,7 +6,7 @@
 use crate::users::auth::AuthError;
 use crate::users::policy::MAX_PASSWORD_LEN;
 use crate::users::throttle::{Strike, Throttle};
-use alloc::vec::Vec;
+use crate::wm::controls::text_field::TextField;
 
 /// Scancode set 1 code of the Caps Lock key (the input device delivers set 1).
 const SC_CAPS_LOCK: u8 = 0x3A;
@@ -97,7 +97,7 @@ pub enum Submit {
 
 /// Typed password and last outcome.
 pub struct PasswordForm {
-    text: Vec<u8>,
+    field: TextField,
     status: Status,
     caps: bool,
 }
@@ -107,7 +107,7 @@ impl PasswordForm {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            text: Vec::new(),
+            field: TextField::new().with_limit(MAX_PASSWORD_LEN),
             status: Status::Idle,
             caps: false,
         }
@@ -116,13 +116,19 @@ impl PasswordForm {
     /// Number of typed characters (drawn as dots).
     #[must_use]
     pub fn len(&self) -> usize {
-        self.text.len()
+        self.field.text().len()
     }
 
     /// True when nothing is typed.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.text.is_empty()
+        self.field.text().is_empty()
+    }
+
+    /// Shared text field backing the password input.
+    #[must_use]
+    pub fn field(&self) -> &TextField {
+        &self.field
     }
 
     /// Last submit result.
@@ -144,24 +150,21 @@ impl PasswordForm {
 
     /// Append a character (ignored past the maximum length).
     pub fn push(&mut self, c: char) {
-        if self.text.len() < MAX_PASSWORD_LEN && c.is_ascii() {
-            self.text.push(c as u8);
+        if c.is_ascii() {
+            let mut buf = [0u8; 4];
+            self.field.insert(c.encode_utf8(&mut buf));
             self.status = Status::Idle;
         }
     }
 
     /// Delete the last character.
     pub fn backspace(&mut self) {
-        if let Some(last) = self.text.last_mut() {
-            *last = 0;
-            self.text.pop();
-        }
+        self.field.backspace(false);
     }
 
-    /// Erase the typed text, overwriting it first so it does not linger.
+    /// Erase the typed text and its undo history.
     pub fn wipe(&mut self) {
-        self.text.fill(0);
-        self.text.clear();
+        self.field.set("");
     }
 
     /// Forget the typed text and any message (new user, back, re-lock).
@@ -182,7 +185,7 @@ impl PasswordForm {
             self.wipe();
             return Submit::Blocked;
         }
-        let verdict = check(core::str::from_utf8(&self.text).unwrap_or(""));
+        let verdict = check(self.field.text());
         self.wipe();
         match verdict {
             Ok(()) => {
