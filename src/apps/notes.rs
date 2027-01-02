@@ -224,7 +224,7 @@ impl Notes {
         ch: u32,
     ) {
         let theme = theme::current();
-        g::draw_rect(fb, main_x, cy, main_w, ch, 0xFFFFF8E7);
+        g::draw_rect(fb, main_x, cy, main_w, ch, theme.win_bg);
         g::draw_rect(fb, main_x, cy, 1, ch, theme.menu_border);
 
         // Wrap-free simple line render with 12 px left/right margins.
@@ -239,8 +239,8 @@ impl Notes {
                 main_x + 12,
                 cy + 4 + i as u32 * char_h,
                 &text,
-                0xFF3B3020,
-                0xFFFFF8E7,
+                theme.label_text,
+                theme.win_bg,
             );
         }
     }
@@ -467,3 +467,36 @@ mod tests {
         assert_eq!(crate::wm::notifications::total_posted(), before + 2);
     }
 }
+
+fn unsaved() -> alloc::vec::Vec<alloc::string::String> {
+    match instance().filter(|notes| notes.save_failed) {
+        Some(notes) => alloc::vec![notes.titles[notes.selected].clone()],
+        None => alloc::vec::Vec::new(),
+    }
+}
+
+fn save_again() -> Result<(), alloc::string::String> {
+    let Some(notes) = instance() else {
+        return Ok(());
+    };
+    notes.save_selected();
+    match notes.save_failed {
+        true => Err("the note could not be written".into()),
+        false => Ok(()),
+    }
+}
+
+fn discard() {
+    if let Some(notes) = instance() {
+        notes.save_failed = false;
+        notes.refresh();
+    }
+}
+
+/// Notes saves as you type; it has unsaved work only when that failed.
+pub const DOCUMENT: crate::wm::close_guard::Document = crate::wm::close_guard::Document {
+    title: TITLE,
+    unsaved,
+    save: save_again,
+    discard,
+};

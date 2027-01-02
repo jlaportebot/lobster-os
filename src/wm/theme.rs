@@ -642,4 +642,68 @@ mod chrome_text_tests {
         assert!(y >= 100 && y + text::line_height(&style) <= 124);
         assert_eq!(centered_line_y(100, 2, &style), 100);
     }
+
+    #[test]
+    fn no_unallowlisted_hardcoded_colors_in_apps() {
+        // Explicit allow-list of files with justified non-theme ARGB literals:
+        // - app_store/render.rs: semantic offline indicator red
+        // - clock/mod.rs: analog clock second hand / timer-done alert red
+        // - image_viewer.rs: synthetic placeholder gradient pixel generator
+        // - settings/store.rs: user-configurable accent preset defaults & unit tests
+        // - terminal.rs: VT console canvas black/white cell defaults
+        let allow: &[&str] = &[
+            "app_store/render.rs",
+            "clock/mod.rs",
+            "image_viewer.rs",
+            "settings/store.rs",
+            "terminal.rs",
+        ];
+        let mut offenders = std::vec::Vec::new();
+        scan_apps_dir(std::path::Path::new("src/apps"), allow, &mut offenders);
+        assert!(
+            offenders.is_empty(),
+            "Unallowlisted hardcoded ARGB colors in src/apps:\n{}",
+            offenders.join("\n")
+        );
+    }
+
+    fn scan_apps_dir(
+        dir: &std::path::Path,
+        allow: &[&str],
+        offenders: &mut std::vec::Vec<std::string::String>,
+    ) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                scan_apps_dir(&path, allow, offenders);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let rel = path.to_string_lossy();
+            if allow.iter().any(|a| rel.ends_with(a)) {
+                continue;
+            }
+            let Ok(text) = std::fs::read_to_string(&path) else {
+                continue;
+            };
+            for (idx, line) in text.lines().enumerate() {
+                let bytes = line.as_bytes();
+                let mut i = 0;
+                while i + 10 <= bytes.len() {
+                    if &bytes[i..i + 4] == b"0xFF"
+                        && bytes[i + 4..i + 10].iter().all(|b| b.is_ascii_hexdigit())
+                    {
+                        offenders.push(std::format!("{}:{}: {}", rel, idx + 1, line.trim()));
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+        }
+    }
 }
