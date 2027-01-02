@@ -11,7 +11,7 @@ use crate::vfs::cred::Cred;
 use crate::vfs::devfs::DevFs;
 use crate::vfs::fdtable::FdTable;
 use crate::vfs::file::{File, Whence};
-use crate::vfs::inode::FileSystem;
+use crate::vfs::inode::{FileSystem, RenameMode};
 use crate::vfs::mount::MountFlags;
 pub use crate::vfs::open::flags::{
     O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
@@ -19,7 +19,6 @@ pub use crate::vfs::open::flags::{
 use crate::vfs::page::HeapFrames;
 use crate::vfs::path::Ctx;
 use crate::vfs::procfs::{ProcEntry, ProcFs, ProcProvider};
-use crate::vfs::rename::RenameMode;
 use crate::vfs::sysfs::SysFs;
 use crate::vfs::tmpfs::{Limits, TmpFs};
 use crate::vfs::types::{Clock, Errno, FileKind, Result, Stat};
