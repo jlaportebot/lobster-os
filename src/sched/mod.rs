@@ -16,12 +16,10 @@ use crate::net::dhcp;
 use crate::println;
 use core::arch::asm;
 
-pub mod dlinker;
 pub mod elf;
 pub mod init;
 pub mod preempt;
 pub mod process;
-pub mod shared_lib;
 pub mod signal;
 pub mod syscall;
 pub mod uaccess;
@@ -733,31 +731,8 @@ pub fn spawn_user_process(elf_data: &[u8], priority: Priority) -> Option<Pid> {
     // 1. Load the ELF into a fresh address space
     let load_result = elf::load_elf(elf_data).ok()?;
 
-    // 2. Check if the ELF is dynamically linked and needs relocation
-    let load_base = elf::load_base_for(elf_data);
-    let entry_point = if elf::is_dynamic(elf_data) {
-        // Attempt dynamic linking; on failure, fall back to raw entry
-        match dlinker::link_elf(
-            elf_data,
-            load_base,
-            load_result.ttbr0_phys,
-            load_result.entry_point,
-        ) {
-            Ok(dyn_result) => {
-                println!(
-                    "[sched] Dynamic link OK: {} RELA, {} PLT, got={:#018x}",
-                    dyn_result.rela_count, dyn_result.plt_count, dyn_result.got_addr
-                );
-                dyn_result.entry_point
-            }
-            Err(e) => {
-                println!("[sched] Dynamic link failed: {}, using raw entry", e);
-                load_result.entry_point
-            }
-        }
-    } else {
-        load_result.entry_point
-    };
+    // 2. Entry point from ELF loader (dynamic linking is handled by ld.so via PT_INTERP).
+    let entry_point = load_result.entry_point;
 
     // 3. Create a user-space task with the (possibly rebased) entry point + TTBR0
     let pid = create_user_process(entry_point, load_result.ttbr0_phys, priority)?;

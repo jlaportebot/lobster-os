@@ -621,10 +621,6 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
             sys_truncate(path_str, length)
         }
         SYS_FTRUNCATE => sys_ftruncate(args[0] as i32, args[1] as u64),
-        // ── Dynamic linking syscalls ──
-        SYS_DLOPEN => sys_dlopen(args[0], args[1] as u32),
-        SYS_DLSYM => sys_dlsym(args[0] as u64, args[1]),
-        SYS_DLCLOSE => sys_dlclose(args[0] as u64),
         SYS_WIN_CREATE => {
             crate::wm::user_windows::sys_win_create(args[0], args[1], args[2], args[3], args[4])
         }
@@ -2002,21 +1998,6 @@ fn sys_truncate(path: &str, length: u64) -> u64 {
 fn sys_ftruncate(_fd: i32, _length: u64) -> u64 {
     // VFS ftruncate not yet implemented
     u64::MAX
-}
-
-/// sys_dlopen — load shared library
-fn sys_dlopen(path_ptr: u64, flags: u32) -> u64 {
-    crate::sched::shared_lib::sys_dlopen(path_ptr, flags)
-}
-
-/// sys_dlsym — lookup symbol in shared library
-fn sys_dlsym(handle: u64, symbol_ptr: u64) -> u64 {
-    crate::sched::shared_lib::sys_dlsym(handle, symbol_ptr)
-}
-
-/// sys_dlclose — unload shared library
-fn sys_dlclose(handle: u64) -> u64 {
-    crate::sched::shared_lib::sys_dlclose(handle)
 }
 
 #[cfg(test)]
