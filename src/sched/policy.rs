@@ -178,9 +178,23 @@ impl RunQueue {
         !self.realtime.is_empty() && self.rt_used < RT_BUDGET_NS
     }
 
+    /// When a realtime thread is throttled, the time its budget window resets.
+    #[must_use]
+    pub fn rt_window_end(&self) -> Option<u64> {
+        if !self.realtime.is_empty() && self.rt_used >= RT_BUDGET_NS {
+            Some(self.rt_window_start.saturating_add(RT_PERIOD_NS))
+        } else {
+            None
+        }
+    }
+
     fn roll_window(&mut self, now: u64) {
         if now.saturating_sub(self.rt_window_start) >= RT_PERIOD_NS {
-            self.rt_window_start = now;
+            let elapsed = now.saturating_sub(self.rt_window_start);
+            let periods = elapsed / RT_PERIOD_NS;
+            self.rt_window_start = self
+                .rt_window_start
+                .saturating_add(periods.saturating_mul(RT_PERIOD_NS));
             self.rt_used = 0;
         }
     }
@@ -189,8 +203,14 @@ impl RunQueue {
     pub fn charge(&mut self, entity: &mut Entity, ran: u64, now: u64) {
         match entity.class {
             Class::Realtime => {
-                self.roll_window(now);
-                self.rt_used = self.rt_used.saturating_add(ran);
+                let window_end = self.rt_window_start.saturating_add(RT_PERIOD_NS);
+                if now >= window_end {
+                    let in_new = now.saturating_sub(window_end).min(ran);
+                    self.roll_window(now);
+                    self.rt_used = in_new;
+                } else {
+                    self.rt_used = self.rt_used.saturating_add(ran);
+                }
             }
             Class::Fair => {
                 let weighted = ran.saturating_mul(NICE_0_WEIGHT) / weight_of(entity.nice);

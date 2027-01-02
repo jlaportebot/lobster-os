@@ -41,6 +41,15 @@ impl WaitQueue {
         thread::with(|state| work(state, unsafe { &mut *self.waiters.get() }))
     }
 
+    /// Wake the thread that has waited longest and run `work` atomically
+    /// under the scheduler lock with the woken thread's [`Tid`], if any.
+    pub fn unlock_handoff(&self, work: impl FnOnce(Option<super::policy::Tid>)) {
+        let _ = self.with(|s, waiters| {
+            let next = s.dispatch.wake_one_tid(waiters);
+            work(next);
+        });
+    }
+
     /// Wake the thread that has waited longest.
     pub fn wake_one(&self) {
         self.with(|s, waiters| s.dispatch.wake_one(waiters));

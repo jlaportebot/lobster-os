@@ -209,10 +209,12 @@ pub(super) fn switch_away() {
     cpu::irq_restore(daif);
 }
 
-/// On the new stack: hand an exited predecessor to the reaper.
+/// On the new stack: clear `on_cpu` on the predecessor and hand an exited
+/// predecessor to the reaper.
 fn finish_switch() {
     let exited = with(|s| {
         let departed = s.departed.take()?;
+        s.dispatch.finish_switch(departed);
         s.dispatch
             .has_exited(departed)
             .then(|| s.dead.push(departed))

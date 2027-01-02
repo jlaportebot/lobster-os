@@ -23,6 +23,8 @@ pub enum Alarm {
     Tick,
     /// A thread's timeout.
     Wake(Tid),
+    /// End of a throttled realtime budget window.
+    RtBudget,
 }
 
 /// The CPU changes hands.
@@ -38,6 +40,9 @@ pub struct Switch {
 struct Slot {
     life: Life,
     entity: Entity,
+    /// True while a core is running this thread or still saving its registers
+    /// inside `switch_to`; cleared by [`Dispatch::finish_switch`].
+    on_cpu: bool,
 }
 
 /// The scheduler state of one core.
@@ -59,6 +64,7 @@ impl Dispatch {
         let slot = Slot {
             life: Life::running(),
             entity: Entity::new(boot, class, nice),
+            on_cpu: true,
         };
         let mut dispatch = Self {
             slots: alloc::vec![Some(slot)],
@@ -110,6 +116,7 @@ impl Dispatch {
         self.slots[index] = Some(Slot {
             life: Life::ready(),
             entity: Entity::new(tid, class, nice),
+            on_cpu: false,
         });
         Some(tid)
     }
@@ -136,10 +143,19 @@ impl Dispatch {
 
     /// Free the slot of a thread that has exited and left the CPU.
     pub fn remove(&mut self, tid: Tid) {
-        if self.exists(tid) && tid != self.current {
+        let on_cpu = find(&mut self.slots, tid).is_some_and(|slot| slot.on_cpu);
+        if self.exists(tid) && tid != self.current && !on_cpu {
             self.alarms.cancel(Alarm::Wake(tid));
             self.slots[tid.slot()] = None;
             self.generations[tid.slot()] = self.generations[tid.slot()].wrapping_add(1);
+        }
+    }
+
+    /// Mark `prev` as completely off the CPU after `switch_to` has saved its
+    /// registers (required for K2b SMP safety).
+    pub fn finish_switch(&mut self, prev: Tid) {
+        if let Some(slot) = find(&mut self.slots, prev) {
+            slot.on_cpu = false;
         }
     }
 
@@ -187,14 +203,19 @@ impl Dispatch {
         self.apply(tid, Life::wake) != Wake::Ignored
     }
 
-    /// Wake the oldest sleeper of `waiters`; false when there was none.
-    pub fn wake_one(&mut self, waiters: &mut Waiters) -> bool {
+    /// Wake the oldest sleeper of `waiters`, returning its [`Tid`].
+    pub fn wake_one_tid(&mut self, waiters: &mut Waiters) -> Option<Tid> {
         while let Some(tid) = waiters.pop_front() {
             if self.wake(tid) {
-                return true;
+                return Some(tid);
             }
         }
-        false
+        None
+    }
+
+    /// Wake the oldest sleeper of `waiters`; false when there was none.
+    pub fn wake_one(&mut self, waiters: &mut Waiters) -> bool {
+        self.wake_one_tid(waiters).is_some()
     }
 
     /// Wake every sleeper of `waiters`.
@@ -241,8 +262,12 @@ impl Dispatch {
             }
         }
         let next = self.run.pick(now).or(self.idle)?;
+        if let Some(end) = self.run.rt_window_end() {
+            self.alarms.arm(end, Alarm::RtBudget);
+        }
         if let Some(slot) = find(&mut self.slots, next) {
             slot.life.switch_in();
+            slot.on_cpu = true;
         }
         self.current = next;
         (next != prev).then_some(Switch { prev, next })
@@ -397,6 +422,7 @@ mod tests {
         d.exit_current();
         assert!(d.has_exited(worker));
         d.switch(2);
+        d.finish_switch(worker);
         d.remove(worker);
         let next = d.add(Class::Fair, 0, LIMIT).unwrap();
         assert_eq!(next.slot(), worker.slot());
@@ -408,5 +434,34 @@ mod tests {
     fn the_table_stops_at_its_limit() {
         let (mut d, ..) = three();
         assert_eq!(d.add(Class::Fair, 0, 3), None);
+    }
+
+    #[test]
+    fn remove_waits_until_finish_switch_clears_on_cpu() {
+        let (mut d, boot, _, worker) = three();
+        d.switch(1);
+        assert_eq!(d.current(), worker);
+        d.exit_current();
+        d.switch(2);
+        assert_eq!(d.current(), boot);
+        // Before finish_switch, worker is still marked on_cpu and cannot be removed.
+        d.remove(worker);
+        assert!(d.exists(worker));
+        d.finish_switch(worker);
+        d.remove(worker);
+        assert!(!d.exists(worker));
+    }
+
+    #[test]
+    fn throttled_realtime_thread_arms_rt_budget_alarm() {
+        let mut d = Dispatch::new(Class::Realtime, 0);
+        let idle = d.add(Class::Idle, 0, LIMIT).unwrap();
+        d.set_idle(idle);
+        // Run RT thread for 850 ms (> 800 ms budget) and yield.
+        let switch = d.switch(850_000_000).unwrap();
+        assert_eq!(switch.next, idle);
+        assert_eq!(d.next_deadline(), Some(1_000_000_000));
+        assert_eq!(d.expire(1_000_000_000), Some(Alarm::RtBudget));
+        assert_eq!(d.switch(1_000_000_000).unwrap().next, switch.prev);
     }
 }
