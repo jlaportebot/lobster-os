@@ -21,7 +21,7 @@ use crate::vfs::path::Ctx;
 use crate::vfs::procfs::{ProcEntry, ProcFs, ProcProvider};
 use crate::vfs::sysfs::SysFs;
 use crate::vfs::tmpfs::{Limits, TmpFs};
-use crate::vfs::types::{Clock, Errno, FileKind, Result, Stat};
+use crate::vfs::types::{Clock, Errno, FileKind, Result, Stat, StatFs};
 use crate::vfs::Vfs;
 use alloc::borrow::Cow;
 use alloc::boxed::Box;
@@ -544,6 +544,13 @@ pub fn truncate(path: &str, size: u64) -> Result<()> {
     let loc = vfs.resolve(&ctx, ctx.path(mapped.as_ref()), true)?;
     let inode = loc.inode()?;
     inode.ops.truncate(inode, size)
+}
+
+/// Return filesystem usage statistics for the mount containing `path`.
+pub fn statfs(path: &str) -> Result<StatFs> {
+    let (vfs, ctx) = snapshot()?;
+    let loc = vfs.resolve(&ctx, ctx.path(path), true)?;
+    loc.mnt.fs.statfs()
 }
 
 /// Sync all mounted filesystems in the global VFS.

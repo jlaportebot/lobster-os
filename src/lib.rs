@@ -624,9 +624,7 @@ fn init_emmc() {
         }
     }
 
-    // 18. Mount persistent /etc from ext2 partition (if available)
-    crate::println!("[ext2] Probing for persistent /etc filesystem...");
-    crate::fs::ext2::probe_and_mount_etc();
+    // 18. Persistent /sd is mounted during early boot via vfs::api + boot_disk.
 }
 
 /// Kernel initialization entry point — called by the binary
