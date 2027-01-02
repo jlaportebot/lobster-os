@@ -4,7 +4,7 @@
 use crate::vfs::wait::SleepLock;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 
 /// Bytes in one page.
 pub const PAGE_SIZE: usize = 4096;
@@ -139,6 +139,17 @@ pub struct PageCounts {
     pub dirty: AtomicU64,
 }
 
+impl PageCounts {
+    /// Count one more resident page, unless `max` are there already. One step,
+    /// so that writers of different files cannot overshoot together.
+    pub(crate) fn reserve(&self, max: u64) -> bool {
+        let more = |n| (n < max).then_some(n + 1);
+        self.resident
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, more)
+            .is_ok()
+    }
+}
+
 /// A cached page. Whoever holds an `Arc<Page>` pins it: the cache does not
 /// evict a page that is referenced outside its mapping.
 pub struct Page {
@@ -149,6 +160,8 @@ pub struct Page {
     dirtied_at: AtomicU64,
     /// Position in the cache's LRU order; 0 while not listed.
     pub(crate) stamp: AtomicU64,
+    /// Long-lived holders, which keep the page off the LRU list.
+    pub(crate) pins: AtomicU32,
 }
 
 impl Page {
@@ -160,6 +173,7 @@ impl Page {
             dirty: AtomicBool::new(false),
             dirtied_at: AtomicU64::new(0),
             stamp: AtomicU64::new(0),
+            pins: AtomicU32::new(0),
         }
     }
 

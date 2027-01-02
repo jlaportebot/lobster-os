@@ -2,10 +2,13 @@
 //! and write-back, all as methods of [`Inode`].
 
 use crate::vfs::inode::{Backing, Inode};
-use crate::vfs::page::{Page, PAGE_SIZE};
-use crate::vfs::types::{Errno, FileKind, Result, MAX_FILE_SIZE};
+use crate::vfs::page::{Page, PageData, PAGE_SIZE};
+use crate::vfs::types::{Errno, FileKind, Result};
+use crate::vfs::userbuf::{UserSink, UserSource};
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::ops::Range;
+use core::sync::atomic::Ordering;
 
 /// First read-ahead window, in pages.
 const READ_AHEAD_START: u64 = 4;
@@ -37,6 +40,19 @@ impl ReadAhead {
     }
 }
 
+/// Rounds without progress before a copy gives up: the memory was faulted in
+/// and still could not be touched.
+const MAX_STALLS: u32 = 2;
+/// What a hole of a memory file reads as.
+static ZEROES: [u8; PAGE_SIZE] = [0; PAGE_SIZE];
+
+/// How far one round of copying under the lock got.
+struct Round {
+    copied: usize,
+    /// It stopped at memory that has to be faulted in again.
+    faulted: bool,
+}
+
 /// One page-bounded piece of a byte range.
 struct Chunk {
     index: u64,
@@ -66,6 +82,44 @@ fn chunks(offset: u64, len: usize) -> impl Iterator<Item = Chunk> {
     })
 }
 
+/// The count of a copy that stopped, or why it did when nothing was copied.
+fn some_or(done: usize, error: Errno) -> Result<usize> {
+    if done > 0 {
+        Ok(done)
+    } else {
+        Err(error)
+    }
+}
+
+/// A page held for a mapping: it is not evicted, and not listed for eviction,
+/// until this is dropped.
+pub struct PinnedPage {
+    page: Arc<Page>,
+    inode: Arc<Inode>,
+    index: u64,
+}
+
+impl core::ops::Deref for PinnedPage {
+    type Target = Arc<Page>;
+
+    fn deref(&self) -> &Arc<Page> {
+        &self.page
+    }
+}
+
+impl Drop for PinnedPage {
+    fn drop(&mut self) {
+        let inode = &self.inode;
+        if inode.is_memory_backed() || !inode.cache.unpin(&self.page) {
+            return;
+        }
+        let held = inode.cached(self.index);
+        if held.is_some_and(|p| Arc::ptr_eq(&p, &self.page)) {
+            inode.cache.touch(inode, self.index, &self.page);
+        }
+    }
+}
+
 impl Inode {
     fn require_data(&self) -> Result<()> {
         match self.kind() {
@@ -85,15 +139,32 @@ impl Inode {
         match &self.mapping.backing {
             Backing::Disk => self.cache.alloc_page(self.cache.counts.clone()),
             Backing::Memory { counts, max_pages } => {
-                let resident = counts.resident.load(core::sync::atomic::Ordering::Relaxed);
-                if resident >= *max_pages {
+                if !counts.reserve(*max_pages) {
                     return Err(Errno::ENOSPC);
                 }
                 self.cache
-                    .alloc_page(counts.clone())
+                    .alloc_reserved(counts.clone())
                     .map_err(|_| Errno::ENOSPC)
             }
         }
+    }
+
+    /// The first offset from `offset` on that has a page (`data`) or lacks
+    /// one.
+    pub(crate) fn next_page_boundary(&self, offset: u64, data: bool) -> Option<u64> {
+        let size = PAGE_SIZE as u64;
+        let pages = self.mapping.pages.lock();
+        let mut held = pages.range(offset / size..).map(|(&index, _)| index);
+        let index = if data {
+            held.next()?
+        } else {
+            let mut hole = offset / size;
+            while held.next() == Some(hole) {
+                hole += 1;
+            }
+            hole
+        };
+        Some(offset.max(index.saturating_mul(size)))
     }
 
     /// The page at `index`, reading it in if `fill` is set. The caller holds
@@ -105,29 +176,44 @@ impl Inode {
             }
             return Ok(page);
         }
+        let page = self.load_page(index, fill)?;
+        self.insert_page(index, &page);
+        Ok(page)
+    }
+
+    /// A new page for `index`, not yet part of the mapping.
+    fn load_page(&self, index: u64, fill: bool) -> Result<Arc<Page>> {
         let page = self.new_page()?;
         if fill && !self.is_memory_backed() {
             page.write(|data| self.ops.read_page(self, index, data))?;
         }
-        let page = Arc::new(page);
-        self.mapping.pages.lock().insert(index, page.clone());
-        if !self.is_memory_backed() {
-            self.cache.touch(self, index, &page);
-        }
-        Ok(page)
+        Ok(Arc::new(page))
     }
 
-    /// The page at `index` for mapping into a process.
+    fn insert_page(&self, index: u64, page: &Arc<Page>) {
+        self.mapping.pages.lock().insert(index, page.clone());
+        if !self.is_memory_backed() {
+            self.cache.touch(self, index, page);
+        }
+    }
+
+    /// The page at `index` for mapping into a process, pinned while the
+    /// result lives.
     ///
     /// # Errors
     /// `ENXIO` when the page lies wholly past the end of the file.
-    pub fn page(&self, index: u64) -> Result<Arc<Page>> {
+    pub fn page(&self, index: u64) -> Result<PinnedPage> {
         self.require_data()?;
         let _io = self.io.lock();
         if index >= self.size().div_ceil(PAGE_SIZE as u64) {
             return Err(Errno::ENXIO);
         }
-        self.page_locked(index, true)
+        let page = self.page_locked(index, true)?;
+        let inode = self.me.upgrade().ok_or(Errno::ENOENT)?;
+        if !self.is_memory_backed() {
+            self.cache.pin(&page);
+        }
+        Ok(PinnedPage { page, inode, index })
     }
 
     /// Note that the page at `index` was changed through a shared mapping.
@@ -152,7 +238,7 @@ impl Inode {
         let removable = pages.get(&index).is_some_and(|page| {
             Arc::strong_count(page) == 1
                 && !page.is_dirty()
-                && page.stamp.load(core::sync::atomic::Ordering::Relaxed) == stamp
+                && page.stamp.load(Ordering::Relaxed) == stamp
         });
         let removed = removable.then(|| pages.remove(&index));
         drop(pages);
@@ -164,35 +250,82 @@ impl Inode {
     /// # Errors
     /// The device error, if nothing was read before it.
     pub fn read_at(&self, offset: u64, buf: &mut [u8], ahead: &mut ReadAhead) -> Result<usize> {
+        self.read_to(offset, buf, ahead)
+    }
+
+    /// As [`Inode::read_at`], into memory that may fault.
+    ///
+    /// # Errors
+    /// Also `EFAULT`, if nothing could be stored.
+    pub fn read_to<B: UserSink + ?Sized>(
+        &self,
+        offset: u64,
+        buf: &mut B,
+        ahead: &mut ReadAhead,
+    ) -> Result<usize> {
         self.require_data()?;
-        let done = {
-            let _io = self.io.lock();
-            let left = self.size().saturating_sub(offset);
-            let len = left.min(buf.len() as u64) as usize;
-            let done = self.copy_out(offset, &mut buf[..len])?;
-            self.read_ahead(offset, done, ahead);
-            done
-        };
+        let (mut done, mut stalls) = (0, 0);
+        loop {
+            let round = buf.fault_in(done..buf.size()).and_then(|()| {
+                let _io = self.io.lock();
+                let left = self.size().saturating_sub(offset);
+                let end = left.min(buf.size() as u64) as usize;
+                let round = self.copy_out(offset, buf, done..end)?;
+                if !round.faulted {
+                    self.read_ahead(offset, done + round.copied, ahead);
+                }
+                Ok(round)
+            });
+            match round {
+                Ok(round) => {
+                    done += round.copied;
+                    stalls = if round.copied == 0 { stalls + 1 } else { 0 };
+                    if !round.faulted {
+                        break;
+                    }
+                    if stalls >= MAX_STALLS {
+                        return some_or(done, Errno::EFAULT);
+                    }
+                }
+                Err(e) => return some_or(done, e),
+            }
+        }
         self.cache.balance();
         Ok(done)
     }
 
-    fn copy_out(&self, offset: u64, buf: &mut [u8]) -> Result<usize> {
-        for chunk in chunks(offset, buf.len()) {
-            let out = &mut buf[chunk.done..chunk.done + chunk.len];
-            if self.is_memory_backed() && self.cached(chunk.index).is_none() {
-                out.fill(0);
-                continue;
-            }
-            match self.page_locked(chunk.index, true) {
-                Ok(page) => {
-                    page.read(|data| out.copy_from_slice(&data[chunk.start..][..chunk.len]));
+    fn copy_out<B: UserSink + ?Sized>(
+        &self,
+        offset: u64,
+        buf: &mut B,
+        range: Range<usize>,
+    ) -> Result<Round> {
+        let mut copied = 0;
+        for chunk in chunks(offset + range.start as u64, range.len()) {
+            let at = range.start + chunk.done;
+            let n = if self.is_memory_backed() && self.cached(chunk.index).is_none() {
+                buf.copy_out(at, &ZEROES[..chunk.len])
+            } else {
+                match self.page_locked(chunk.index, true) {
+                    Ok(page) => {
+                        page.read(|data| buf.copy_out(at, &data[chunk.start..][..chunk.len]))
+                    }
+                    Err(e) if at == 0 => return Err(e),
+                    Err(_) => break,
                 }
-                Err(e) if chunk.done == 0 => return Err(e),
-                Err(_) => return Ok(chunk.done),
+            };
+            copied += n;
+            if n < chunk.len {
+                return Ok(Round {
+                    copied,
+                    faulted: true,
+                });
             }
         }
-        Ok(buf.len())
+        Ok(Round {
+            copied,
+            faulted: false,
+        })
     }
 
     /// Fetch the pages that follow a sequential read. Failures are left for
@@ -217,13 +350,7 @@ impl Inode {
     /// `EFBIG` past the largest file size; `ENOSPC` or a device error when
     /// not a single byte could be written. Otherwise the short count.
     pub fn write_at(&self, offset: u64, buf: &[u8]) -> Result<usize> {
-        self.require_data()?;
-        let written = {
-            let _io = self.io.lock();
-            self.write_locked(offset, buf)
-        };
-        self.cache.balance();
-        written
+        self.write_from(Some(offset), buf).map(|(_, n)| n)
     }
 
     /// Write `buf` at the end of the file, atomically with respect to other
@@ -232,53 +359,125 @@ impl Inode {
     /// # Errors
     /// As [`Inode::write_at`].
     pub fn append(&self, buf: &[u8]) -> Result<(u64, usize)> {
+        self.write_from(None, buf)
+    }
+
+    /// Write from memory that may fault, at `offset` or, for `None`, at the
+    /// end. Returns where it wrote and the count. An append that faults half
+    /// way stays short, so that it remains one piece.
+    ///
+    /// # Errors
+    /// As [`Inode::write_at`], and `EFAULT` if nothing could be read.
+    pub fn write_from<B: UserSource + ?Sized>(
+        &self,
+        offset: Option<u64>,
+        buf: &B,
+    ) -> Result<(u64, usize)> {
         self.require_data()?;
-        let result = {
-            let _io = self.io.lock();
-            let end = self.size();
-            self.write_locked(end, buf).map(|n| (end, n))
+        let (mut start, mut done, mut stalls) = (offset.unwrap_or(0), 0, 0);
+        let result = loop {
+            let round = buf.fault_in(done..buf.size()).and_then(|()| {
+                let _io = self.io.lock();
+                if offset.is_none() && done == 0 {
+                    start = self.size();
+                }
+                self.write_round(start + done as u64, buf, done)
+            });
+            match round {
+                Ok(round) => {
+                    done += round.copied;
+                    stalls = if round.copied == 0 { stalls + 1 } else { 0 };
+                    let keep_whole = offset.is_none() && done > 0;
+                    if !round.faulted || keep_whole {
+                        break Ok((start, done));
+                    }
+                    if stalls >= MAX_STALLS {
+                        break some_or(done, Errno::EFAULT).map(|n| (start, n));
+                    }
+                }
+                Err(e) => break some_or(done, e).map(|n| (start, n)),
+            }
         };
         self.cache.balance();
         result
     }
 
-    fn write_locked(&self, offset: u64, buf: &[u8]) -> Result<usize> {
-        if buf.is_empty() {
-            return Ok(0);
+    /// Copy `buf` from `from` on to `offset`, under the I/O lock.
+    fn write_round<B: UserSource + ?Sized>(
+        &self,
+        offset: u64,
+        buf: &B,
+        from: usize,
+    ) -> Result<Round> {
+        let mut round = Round {
+            copied: 0,
+            faulted: false,
+        };
+        if from >= buf.size() {
+            return Ok(round);
         }
-        if offset >= MAX_FILE_SIZE {
+        let max_size = self.ops.max_size();
+        if offset >= max_size {
             return Err(Errno::EFBIG);
         }
-        let len = (MAX_FILE_SIZE - offset).min(buf.len() as u64) as usize;
+        let len = (max_size - offset).min((buf.size() - from) as u64) as usize;
         if offset > self.size() {
             self.zero_tail(self.size());
         }
-        let mut done = 0;
         for chunk in chunks(offset, len) {
-            if let Err(e) = self.write_chunk(&chunk, &buf[chunk.done..chunk.done + chunk.len]) {
-                if done == 0 {
-                    return Err(e);
-                }
+            let n = match self.write_chunk(&chunk, buf, from + chunk.done) {
+                Ok(n) => n,
+                Err(e) if round.copied == 0 => return Err(e),
+                Err(_) => break,
+            };
+            round.copied += n;
+            if n > 0 {
+                self.grow_to(offset + round.copied as u64);
+            }
+            if n < chunk.len {
+                round.faulted = true;
                 break;
             }
-            done += chunk.len;
-            self.grow_to(offset + done as u64);
         }
-        self.touch_modified();
-        Ok(done)
+        if round.copied > 0 {
+            self.touch_modified();
+        }
+        Ok(round)
     }
 
-    fn write_chunk(&self, chunk: &Chunk, src: &[u8]) -> Result<()> {
+    /// Returns the bytes taken from `src`, short when it faulted.
+    fn write_chunk<B: UserSource + ?Sized>(
+        &self,
+        chunk: &Chunk,
+        src: &B,
+        from: usize,
+    ) -> Result<usize> {
         let page_start = chunk.index * PAGE_SIZE as u64;
+        let had_old = page_start < self.size() && !self.is_memory_backed();
         // Old contents matter only if the write leaves some of them.
         let keeps_old = (chunk.start != 0 || chunk.len != PAGE_SIZE) && page_start < self.size();
-        // Reserved first: a failure must not leave a page that was never
-        // filled standing in for the file's contents.
+        let (page, fresh) = match self.cached(chunk.index) {
+            Some(_) => (self.page_locked(chunk.index, false)?, false),
+            None => (self.load_page(chunk.index, keeps_old)?, true),
+        };
+        // A new page joins the mapping only once it is reserved and filled, so
+        // a failure leaves nothing standing in for the file's contents.
         self.ops.prepare_write(self, chunk.index)?;
-        let page = self.page_locked(chunk.index, keeps_old)?;
-        page.write(|data| data[chunk.start..][..chunk.len].copy_from_slice(src));
-        self.dirty_page(&page);
-        Ok(())
+        let copy = |data: &mut PageData| src.copy_in(from, &mut data[chunk.start..][..chunk.len]);
+        let mut n = page.write(copy);
+        if fresh && !keeps_old && had_old && n < chunk.len {
+            // The whole page was to be replaced and was not: the rest of it
+            // has to be the old contents after all.
+            page.write(|data| self.ops.read_page(self, chunk.index, data))?;
+            n = page.write(copy);
+        }
+        if n > 0 {
+            if fresh {
+                self.insert_page(chunk.index, &page);
+            }
+            self.dirty_page(&page);
+        }
+        Ok(n)
     }
 
     fn grow_to(&self, end: u64) {
@@ -317,13 +516,19 @@ impl Inode {
         }
         let _io = self.io.lock();
         let old = self.size();
+        self.update_attr(|attr| attr.size = size);
+        // The cache is cut only once the file system has agreed: until then
+        // its pages may be the only copy of the data.
+        if let Err(e) = self.ops.truncate(self, size) {
+            self.update_attr(|attr| attr.size = old);
+            return Err(e);
+        }
         self.zero_tail(old.min(size));
         if size < old {
             self.drop_pages_from(size.div_ceil(PAGE_SIZE as u64));
         }
-        self.update_attr(|attr| attr.size = size);
         self.touch_modified();
-        self.ops.truncate(self, size)
+        Ok(())
     }
 
     fn drop_pages_from(&self, first: u64) {
@@ -366,34 +571,63 @@ impl Inode {
         for (first, pages) in self.dirty_runs(cutoff) {
             self.write_run(first, &pages)?;
         }
-        self.ops.flush_inode(self)?;
-        let clean = !self.mapping.pages.lock().values().any(|p| p.is_dirty());
-        if clean {
+        self.flush_meta()?;
+        if !self.has_dirty_pages() && self.dirt().is_none() {
             self.cache.remove_dirty(self);
         }
         Ok(())
     }
 
-    /// Write back pages dirtied at `cutoff` or earlier; a failure is kept
-    /// for the next `fsync`.
-    pub(crate) fn writeback(&self, cutoff: u64) {
+    fn flush_meta(&self) -> Result<()> {
+        let taken = self.meta.swap(0, Ordering::AcqRel);
+        let flushed = self.ops.flush_inode(self);
+        if flushed.is_err() {
+            self.meta.fetch_max(taken, Ordering::AcqRel);
+        }
+        flushed
+    }
+
+    /// Write back pages dirtied at `cutoff` or earlier; a failure is also
+    /// counted for `fsync`.
+    pub(crate) fn writeback(&self, cutoff: u64) -> Result<()> {
         let _io = self.io.lock();
-        if let Err(e) = self.writeback_locked(cutoff) {
-            *self.mapping.error.lock() = Some(e);
+        let written = self.writeback_locked(cutoff);
+        if let Err(e) = written {
+            let mut error = self.mapping.error.lock();
+            error.count += 1;
+            error.last = Some(e);
+        }
+        written
+    }
+
+    /// How many write-backs have failed: what an opener samples.
+    pub(crate) fn error_count(&self) -> u64 {
+        self.mapping.error.lock().count
+    }
+
+    /// Make the data and attributes durable, and report a failure since the
+    /// count `seen`, which moves up to date.
+    pub(crate) fn fsync_since(&self, seen: &mut u64) -> Result<()> {
+        // A failure is counted, so the count below tells of it.
+        let _ = self.writeback(u64::MAX);
+        let error = self.mapping.error.lock();
+        let before = core::mem::replace(seen, error.count);
+        match error.last {
+            Some(e) if before != error.count => Err(e),
+            _ => Ok(()),
         }
     }
 
     /// Make the file's data and attributes durable in the file system.
     ///
     /// # Errors
-    /// A failure of this write-back or of an earlier one not yet reported.
+    /// A failure of this write-back or of an earlier one not yet reported
+    /// through this method; open files keep their own count.
     pub fn fsync(&self) -> Result<()> {
-        let _io = self.io.lock();
-        let result = self.writeback_locked(u64::MAX);
-        match self.mapping.error.lock().take() {
-            Some(earlier) => Err(earlier),
-            None => result,
-        }
+        let mut seen = self.mapping.error.lock().reported;
+        let result = self.fsync_since(&mut seen);
+        self.mapping.error.lock().reported = seen;
+        result
     }
 }
 

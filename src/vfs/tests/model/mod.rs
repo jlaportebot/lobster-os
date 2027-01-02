@@ -13,11 +13,12 @@ use ops::{generate, Op, Outcome, World};
 const SEEDS: core::ops::Range<u64> = 1..161;
 const OPS_PER_SEED: usize = 120;
 
-/// A rename of a non-directory named with a trailing slash onto an ancestor
-/// of it has two errors to report, and Linux versions differ in which comes
+/// A rename of a non-directory onto an ancestor of it, either of them named
+/// with a trailing slash,
+/// has two errors to report, and Linux versions differ in which comes
 /// first: `ENOTDIR` (ours, and 6.18's) or `ENOTEMPTY`. Neither changes anything.
 fn either_order(op: &Op, ours: &Outcome, theirs: &Outcome) -> bool {
-    matches!(op, Op::Rename(from, _) if from.ends_with('/'))
+    matches!(op, Op::Rename(from, to) if from.ends_with('/') || to.ends_with('/'))
         && (ours, theirs) == (&Outcome::Err(20), &Outcome::Err(39))
 }
 

@@ -22,6 +22,12 @@ pub enum Op {
     Stat(String, bool),
     Readdir(String),
     Chmod(String, u32),
+    /// Change owner and group, each left alone, kept as it is, or given to
+    /// somebody else.
+    Chown(String, Owner, Owner),
+    /// Set both times to now, or to a given second.
+    Utimes(String, Option<u64>),
+    Truncate(String, u64),
     Open(usize, String, u32),
     Close(usize),
     Read(usize, usize),
@@ -32,6 +38,26 @@ pub enum Op {
     Ftruncate(usize, u64),
     Fstat(usize),
 }
+
+#[derive(Debug, Clone, Copy)]
+pub enum Owner {
+    Keep,
+    Own,
+    Other,
+}
+
+impl Owner {
+    pub fn id(self, own: u32) -> Option<u32> {
+        match self {
+            Owner::Keep => None,
+            Owner::Own => Some(own),
+            Owner::Other => Some(OTHER_ID),
+        }
+    }
+}
+
+/// A user and group that the caller of the lists is not.
+const OTHER_ID: u32 = 54_321;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -210,13 +236,27 @@ impl Rng {
     }
 
     fn chmod(&mut self) -> Op {
-        let mode = *self.pick(&[0o755, 0o755, 0o755, 0o700, 0o644, 0o500, 0o300, 0o1777, 0]);
+        let mode = *self.pick(&[
+            0o755, 0o755, 0o755, 0o700, 0o644, 0o500, 0o300, 0o1777, 0o6755, 0o6745, 0,
+        ]);
         Op::Chmod(self.path(None), mode)
+    }
+
+    /// The operations that depend on who asks: the permission lists only.
+    fn attr_op(&mut self) -> Op {
+        const OWNERS: [Owner; 4] = [Owner::Keep, Owner::Keep, Owner::Own, Owner::Other];
+        let path = self.path(None);
+        match self.below(6) {
+            0 => Op::Chown(path, *self.pick(&OWNERS), *self.pick(&OWNERS)),
+            1 => Op::Utimes(path, (self.below(2) == 0).then(|| self.below(1000))),
+            2 => Op::Truncate(path, self.below(9000)),
+            _ => self.chmod(),
+        }
     }
 
     fn name_op(&mut self, perms: bool) -> Op {
         let (dir, file, link) = (Some(Kind::Dir), Some(Kind::File), Some(Kind::Link));
-        match self.below(if perms { 12 } else { 11 }) {
+        match self.below(if perms { 13 } else { 11 }) {
             0 | 1 => Op::Mkdir(self.new_path()),
             2 => Op::Rmdir(self.path(dir)),
             3 => Op::Unlink(self.path(file)),
@@ -226,7 +266,7 @@ impl Rng {
             8 => Op::Readlink(self.path(link)),
             9 => Op::Stat(self.path(None), self.below(2) == 0),
             10 => Op::Readdir(self.path(dir)),
-            _ => self.chmod(),
+            _ => self.attr_op(),
         }
     }
 
@@ -292,7 +332,7 @@ fn opening() -> Vec<Op> {
     ]
 }
 
-/// The list of `seed`; `perms` adds `chmod`.
+/// The list of `seed`; `perms` adds the permission-dependent operations.
 pub fn generate(seed: u64, count: usize, perms: bool) -> Vec<Op> {
     let mut rng = Rng {
         state: seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
@@ -303,8 +343,11 @@ pub fn generate(seed: u64, count: usize, perms: bool) -> Vec<Op> {
     let start = opening();
     let rest = count - start.len();
     let mut learn = |rng: &mut Rng, op: &Op| {
-        // The model has no permissions, so `chmod` teaches nothing.
-        let skipped = matches!(op, Op::Chmod(..));
+        // The model has no permissions, so these teach it nothing.
+        let skipped = matches!(
+            op,
+            Op::Chmod(..) | Op::Chown(..) | Op::Utimes(..) | Op::Truncate(..)
+        );
         if !skipped && !matches!(steer.apply(op), Outcome::Err(_)) {
             rng.learn(op, &mut steer);
         }

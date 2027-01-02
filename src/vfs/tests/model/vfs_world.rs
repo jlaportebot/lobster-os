@@ -1,6 +1,7 @@
 //! The operations on the file layer itself.
 
 use super::ops::{Op, Outcome, World, PADDING, SLOTS};
+use crate::vfs::attr::SetTime;
 use crate::vfs::file::{File, Whence};
 use crate::vfs::inode::RenameMode;
 use crate::vfs::open::flags::*;
@@ -12,6 +13,8 @@ use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
 use alloc::vec::Vec;
+
+const NS_PER_S: u64 = 1_000_000_000;
 
 pub struct VfsWorld {
     tree: Tree,
@@ -90,6 +93,15 @@ impl VfsWorld {
             Op::Stat(p, follow) => return vfs.stat(ctx, ctx.path(&full(p)), *follow).map(stat_of),
             Op::Readdir(p) => return self.list(&full(p)),
             Op::Chmod(p, mode) => vfs.chmod(ctx, ctx.path(&full(p)), *mode)?,
+            Op::Chown(p, uid, gid) => {
+                let owner = (uid.id(ctx.cred.uid), gid.id(ctx.cred.gid));
+                vfs.chown(ctx, ctx.path(&full(p)), owner, true)?
+            }
+            Op::Utimes(p, at) => {
+                let time = at.map_or(SetTime::Now, |s| SetTime::To(s * NS_PER_S));
+                vfs.utimes(ctx, ctx.path(&full(p)), (time, time), true)?
+            }
+            Op::Truncate(p, size) => vfs.truncate(ctx, ctx.path(&full(p)), *size)?,
             _ => return self.file_op(op),
         }
         Ok(Outcome::Done)

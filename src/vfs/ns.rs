@@ -52,8 +52,7 @@ impl Vfs {
             return Err(Errno::ENOENT);
         }
         let child = make(inode)?;
-        let keep = dir.mnt.fs.cacheable();
-        let dentry = self.dcache.add(&dir.dentry, name, Some(child), keep);
+        let dentry = self.dcache.add(&dir.dentry, name, Some(child));
         let mnt = dir.mnt.clone();
         Ok(Location { mnt, dentry })
     }
@@ -160,13 +159,15 @@ impl Vfs {
         if target.is_dir() {
             return Err(Errno::EPERM);
         }
+        // Held so that an unlink in another directory cannot drop the last
+        // name between the check and the new one.
+        let _source = target.io.lock();
         if target.attr().nlink == 0 || dir.attr().nlink == 0 {
             return Err(Errno::ENOENT);
         }
         dir.ops.link(dir, name, &target)?;
-        let keep = parent.dir.mnt.fs.cacheable();
         self.dcache
-            .add(&parent.dir.dentry, name, Some(target), keep);
+            .add(&parent.dir.dentry, name, Some(target.clone()));
         Ok(())
     }
 
@@ -211,7 +212,11 @@ impl Vfs {
             return Err(Errno::EISDIR);
         }
         self.require_not_mount_point(&parent.dir, &child)?;
-        dir.ops.unlink(dir, name)?;
+        {
+            // The link count changes under the file's lock, as in `link`.
+            let _victim_io = victim.io.lock();
+            dir.ops.unlink(dir, name)?;
+        }
         self.dcache.unlink(&parent.dir.dentry, name);
         Ok(())
     }

@@ -6,9 +6,20 @@
 //! inode's I/O lock around `setattr`, `read_page`, `prepare_write`,
 //! `write_pages`, `truncate` and `flush_inode`. An implementation must not
 //! take either lock itself.
+//!
+//! Durability, who writes what:
+//! - Names are the file system's job. `create` .. `rename` must make entries,
+//!   and the link counts and allocation that go with them, durable in an
+//!   order that survives power loss, before or by [`FileSystem::sync`].
+//! - Attributes and data are the core's job. It marks the inode
+//!   ([`Inode::mark_dirty`], done by [`Inode::update_attr`]) on every change of
+//!   attributes, size or link count, and calls `write_pages` and then
+//!   [`InodeOps::flush_inode`] from `fsync`, `sync`, umount and the age-based
+//!   write-back. A file system only has to implement `flush_inode`.
 
 use crate::sync::spinlock::Spinlock;
 use crate::vfs::cache::PageCache;
+use crate::vfs::dentry::Dentry;
 use crate::vfs::file::FileOps;
 use crate::vfs::page::PAGE_SIZE;
 use crate::vfs::page::{Page, PageCounts, PageData};
@@ -19,7 +30,7 @@ use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::any::Any;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU64, AtomicU8, Ordering};
 
 /// Sectors of 512 bytes in one page, for `st_blocks`.
 const SECTORS_PER_PAGE: u64 = 8;
@@ -38,10 +49,38 @@ pub trait FileSystem: Send + Sync {
     /// Write out everything the file system holds back (the page cache has
     /// been written back before this is called).
     fn sync(&self) -> Result<()>;
-    /// Whether names may be cached. False for trees whose entries come and go
-    /// on their own, such as `/proc`.
-    fn cacheable(&self) -> bool {
+    /// Whether a remembered name still holds, asked on every use. A tree
+    /// whose entries come and go on their own, such as `/proc`, answers false
+    /// when the process is gone (and for names it did not find).
+    fn revalidate(&self, _dentry: &Dentry) -> bool {
         true
+    }
+}
+
+/// What about an inode's metadata has not been flushed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Dirt {
+    /// Only its times.
+    Time = 1,
+    /// Attributes, size or link count.
+    Attr = 2,
+}
+
+impl Dirt {
+    fn between(before: &Attr, after: &Attr) -> Option<Dirt> {
+        let timeless = Attr {
+            atime: after.atime,
+            mtime: after.mtime,
+            ctime: after.ctime,
+            ..*before
+        };
+        if before == after {
+            None
+        } else if timeless == *after {
+            Some(Dirt::Time)
+        } else {
+            Some(Dirt::Attr)
+        }
     }
 }
 
@@ -175,7 +214,8 @@ pub trait InodeOps: Send + Sync + 'static {
     ) -> Result<()> {
         Err(Errno::ENOTDIR)
     }
-    /// Change and persist attributes.
+    /// Change attributes, normally through [`Inode::update_attr`]; the core
+    /// calls `flush_inode` later.
     fn setattr(&self, inode: &Inode, changes: &SetAttr) -> Result<()> {
         inode.update_attr(|attr| changes.apply(attr));
         Ok(())
@@ -203,7 +243,8 @@ pub trait InodeOps: Send + Sync + 'static {
     fn truncate(&self, _inode: &Inode, _size: u64) -> Result<()> {
         Ok(())
     }
-    /// Persist the attributes (size, times) after data has been written back.
+    /// Persist the attributes (mode, owner, size, times, link count), after
+    /// data has been written back.
     fn flush_inode(&self, _inode: &Inode) -> Result<()> {
         Ok(())
     }
@@ -229,8 +270,17 @@ pub enum Backing {
 pub(crate) struct Mapping {
     pub(crate) backing: Backing,
     pub(crate) pages: Spinlock<BTreeMap<u64, Arc<Page>>>,
-    /// A failed write-back that `fsync` has not reported yet.
-    pub(crate) error: Spinlock<Option<Errno>>,
+    pub(crate) error: Spinlock<WriteError>,
+}
+
+/// Failed write-backs. They are counted so that every open file hears of one,
+/// not only the first to ask.
+#[derive(Default)]
+pub(crate) struct WriteError {
+    pub(crate) count: u64,
+    pub(crate) last: Option<Errno>,
+    /// The count [`Inode::fsync`] has reported.
+    pub(crate) reported: u64,
 }
 
 /// An inode in memory. There is one per `(dev, ino)`; file systems guarantee
@@ -239,6 +289,8 @@ pub struct Inode {
     dev: u64,
     ino: u64,
     attr: Spinlock<Attr>,
+    /// The strongest [`Dirt`] not yet flushed, 0 for none.
+    pub(crate) meta: AtomicU8,
     pub(crate) ops: Box<dyn InodeOps>,
     /// Serialises data I/O on a file and changes to a directory.
     pub(crate) io: SleepLock<()>,
@@ -259,12 +311,13 @@ impl Inode {
             dev,
             ino,
             attr: Spinlock::new(attr),
+            meta: AtomicU8::new(0),
             ops,
             io: SleepLock::new(()),
             mapping: Mapping {
                 backing,
                 pages: Spinlock::new(BTreeMap::new()),
-                error: Spinlock::new(None),
+                error: Spinlock::new(WriteError::default()),
             },
             cache,
             me: me.clone(),
@@ -288,8 +341,45 @@ impl Inode {
         *self.attr.lock()
     }
 
+    /// Change the attributes and mark what changed for flushing.
     pub fn update_attr(&self, change: impl FnOnce(&mut Attr)) {
-        change(&mut self.attr.lock());
+        let (before, after) = {
+            let mut attr = self.attr.lock();
+            let before = *attr;
+            change(&mut attr);
+            (before, *attr)
+        };
+        if let Some(kind) = Dirt::between(&before, &after) {
+            self.mark_dirty(kind);
+        }
+    }
+
+    /// Note that the file system has to flush this inode's metadata. A file
+    /// system in memory has nothing to flush, and a removed file is not held
+    /// back for metadata that dies with it.
+    pub fn mark_dirty(&self, kind: Dirt) {
+        if self.is_memory_backed() {
+            return;
+        }
+        self.meta.fetch_max(kind as u8, Ordering::AcqRel);
+        if self.attr().nlink != 0 {
+            self.cache.add_dirty(self);
+        } else if !self.has_dirty_pages() {
+            self.cache.remove_dirty(self);
+        }
+    }
+
+    /// The metadata change still to be flushed.
+    pub fn dirt(&self) -> Option<Dirt> {
+        match self.meta.load(Ordering::Acquire) {
+            0 => None,
+            1 => Some(Dirt::Time),
+            _ => Some(Dirt::Attr),
+        }
+    }
+
+    pub(crate) fn has_dirty_pages(&self) -> bool {
+        self.mapping.pages.lock().values().any(|p| p.is_dirty())
     }
 
     pub fn kind(&self) -> FileKind {

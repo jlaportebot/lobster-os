@@ -61,10 +61,11 @@ impl FdTable {
             self.slots.try_reserve(more).map_err(|_| Errno::ENOMEM)?;
             self.slots.resize_with(fd + 1, || None);
         }
-        if fd == self.first_free {
-            self.first_free = fd + 1;
+        let old = self.slots[fd].replace(slot);
+        while self.slots.get(self.first_free).is_some_and(Option::is_some) {
+            self.first_free += 1;
         }
-        Ok(self.slots[fd].replace(slot))
+        Ok(old)
     }
 
     fn slot(&self, fd: usize) -> Result<&Slot> {
@@ -153,5 +154,28 @@ impl FdTable {
             .into_iter()
             .filter_map(|fd| self.close(fd).ok())
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vfs::file::FileOps;
+    use alloc::boxed::Box;
+
+    struct Nothing;
+
+    impl FileOps for Nothing {}
+
+    #[test]
+    fn filling_the_lowest_gap_skips_the_numbers_in_use() {
+        let mut table = FdTable::new(64);
+        let file = File::anonymous(Box::new(Nothing), 0);
+        for _ in 0..10 {
+            table.insert(file.clone(), false).expect("insert");
+        }
+        table.close(0).expect("close");
+        assert_eq!(table.insert(file, false), Ok(0));
+        assert_eq!(table.first_free, 10);
     }
 }

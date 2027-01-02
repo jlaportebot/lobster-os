@@ -23,6 +23,19 @@
 //! run with no inode I/O lock held; and no spinlock is held where an
 //! `Arc<Inode>` can lose its last reference, because that runs the file
 //! system's `evict`.
+//!
+//! # Before four cores
+//! - [`wait::SleepLock`] must sleep, and every spinlock here (name cache,
+//!   cache state, mount table, attributes) needs preemption off.
+//! - Mounting takes no directory lock: a mount can race onto a directory that
+//!   is being removed or renamed, and `umount` can race a new walk into it.
+//! - Exchange moves its two names in two steps; lockless lookups can see both
+//!   on one inode. A rename sequence count is needed.
+//! - The name cache and the page lists are walked in places under one
+//!   spinlock.
+//! - Eviction inside one inode's I/O lock may drop the last reference of
+//!   another and run its `evict`.
+//! - `alloc_page` cannot write dirty pages back before `ENOMEM`.
 
 pub mod attr;
 pub mod cache;
@@ -33,6 +46,7 @@ pub mod dentry;
 pub mod ext2;
 pub mod fdtable;
 pub mod file;
+pub mod fileops;
 pub mod inode;
 pub mod mount;
 pub mod ns;
@@ -43,6 +57,7 @@ pub mod path;
 pub mod rename;
 pub mod tmpfs;
 pub mod types;
+pub mod userbuf;
 pub mod wait;
 
 #[cfg(test)]
@@ -110,7 +125,9 @@ impl Vfs {
         self.mounts.attach(target, fs, flags)
     }
 
-    /// Unmount the volume whose root is at `at`, after syncing it.
+    /// Unmount the volume whose root is at `at`, after syncing it. Nothing
+    /// is forgotten unless the mount really goes, and the names of the file
+    /// system only with its last mount.
     ///
     /// # Errors
     /// `EBUSY` while anything holds a place in it, `EINVAL` when `at` is not
@@ -119,8 +136,11 @@ impl Vfs {
         let found = self.resolve(ctx, at, true)?;
         let dev = found.inode()?.dev();
         self.sync_volume(dev, &*found.mnt.fs)?;
-        self.dcache.purge(dev);
-        self.mounts.detach(found).map(drop)
+        let gone = self.mounts.detach(found)?;
+        if !self.mounts.shows(&gone.root) {
+            self.dcache.purge(dev);
+        }
+        Ok(())
     }
 
     fn sync_volume(&self, dev: u64, fs: &dyn FileSystem) -> Result<()> {

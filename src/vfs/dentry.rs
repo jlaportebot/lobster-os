@@ -90,6 +90,10 @@ impl Drop for Dentry {
     }
 }
 
+/// Names one insertion looks at while shrinking, so that many names in use do
+/// not make every insertion walk the whole cache under the lock.
+const SHRINK_SCAN: usize = 16;
+
 type Key = (u64, Vec<u8>);
 
 struct Entry {
@@ -124,9 +128,15 @@ impl Names {
         Some(entry)
     }
 
+    fn take_children(&mut self, parent: u64) -> Vec<Entry> {
+        let range = (parent, Vec::new())..(parent + 1, Vec::new());
+        let keys: Vec<Key> = self.map.range(range).map(|(k, _)| k.clone()).collect();
+        keys.iter().filter_map(|key| self.take(key)).collect()
+    }
+
     /// Remove the oldest unreferenced names until at most `limit` are left.
     fn shrink(&mut self, limit: usize, removed: &mut Vec<Entry>) {
-        let mut budget = self.map.len();
+        let mut budget = self.map.len().min(SHRINK_SCAN);
         while self.map.len() > limit && budget > 0 {
             budget -= 1;
             let Some((_, key)) = self.lru.pop_first() else {
@@ -176,17 +186,13 @@ impl DentryCache {
         Some(found)
     }
 
-    /// A dentry for `name` in `parent`, remembered when `keep` is set.
-    pub fn add(
-        &self,
-        parent: &Arc<Dentry>,
-        name: &[u8],
-        inode: Option<Arc<Inode>>,
-        keep: bool,
-    ) -> Arc<Dentry> {
+    /// A new dentry for `name` in `parent`, taking the place of any other.
+    /// Names looked up in a removed directory are not remembered: they would
+    /// keep it alive.
+    pub fn add(&self, parent: &Arc<Dentry>, name: &[u8], inode: Option<Arc<Inode>>) -> Arc<Dentry> {
         let dev = parent.inode().map_or(0, |i| i.dev());
         let dentry = Dentry::build(Some(parent.clone()), name, inode);
-        if keep {
+        if !parent.is_unlinked() {
             let mut removed = Vec::new();
             let old = {
                 let mut names = self.names.lock();
@@ -199,18 +205,19 @@ impl DentryCache {
         dentry
     }
 
-    /// Forget `name` in `parent` because the file system removed it.
+    /// Forget `name` in `parent` because the file system removed it, and
+    /// with a directory every name remembered below it.
     pub fn unlink(&self, parent: &Dentry, name: &[u8]) {
-        let entry = self.names.lock().take(&(parent.id, name.to_vec()));
-        if let Some(entry) = &entry {
-            entry.dentry.unlinked.store(true, Ordering::Release);
-        }
-    }
-
-    /// Forget a name that only has to be looked up again.
-    pub fn forget(&self, parent: &Dentry, name: &[u8]) {
-        let entry = self.names.lock().take(&(parent.id, name.to_vec()));
-        drop(entry);
+        let (entry, below) = {
+            let mut names = self.names.lock();
+            let entry = names.take(&(parent.id, name.to_vec()));
+            let below = entry.as_ref().map(|e| {
+                e.dentry.unlinked.store(true, Ordering::Release);
+                names.take_children(e.dentry.id)
+            });
+            (entry, below)
+        };
+        drop((below, entry));
     }
 
     /// Move `dentry` to `name` in `parent`, following a rename.
@@ -244,19 +251,48 @@ impl DentryCache {
         drop((old_parent, replaced));
     }
 
-    /// Drop every name of volume `dev`.
+    /// Drop every name of volume `dev` that nothing holds. Leaves go first,
+    /// which frees their directories for the next round.
     pub fn purge(&self, dev: u64) {
-        let mut removed = Vec::new();
-        {
-            let mut names = self.names.lock();
-            let keys: Vec<Key> = names
-                .map
-                .iter()
-                .filter(|(_, entry)| entry.dev == dev)
-                .map(|(key, _)| key.clone())
-                .collect();
-            removed.extend(keys.iter().filter_map(|key| names.take(key)));
+        loop {
+            let removed = self.take_unused(dev);
+            if removed.is_empty() {
+                return;
+            }
+            drop(removed);
         }
-        drop(removed);
+    }
+
+    fn take_unused(&self, dev: u64) -> Vec<Entry> {
+        let mut names = self.names.lock();
+        let keys: Vec<Key> = names
+            .map
+            .iter()
+            .filter(|(_, e)| e.dev == dev && Arc::strong_count(&e.dentry) == 1)
+            .map(|(key, _)| key.clone())
+            .collect();
+        keys.iter().filter_map(|key| names.take(key)).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_in_use_do_not_make_an_insertion_walk_the_cache() {
+        let mut names = Names::default();
+        let root = Dentry::build(None, b"", None);
+        let held: Vec<_> = (0..100u8)
+            .map(|i| {
+                let dentry = Dentry::build(Some(root.clone()), &[i], None);
+                names.put((root.id, alloc::vec![i]), 0, dentry.clone());
+                dentry
+            })
+            .collect();
+        let before = names.next_stamp;
+        names.shrink(4, &mut Vec::new());
+        assert!(names.next_stamp - before <= SHRINK_SCAN as u64);
+        assert_eq!(names.map.len(), held.len());
     }
 }

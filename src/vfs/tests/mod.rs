@@ -1,5 +1,6 @@
 //! Host tests of the file layer.
 
+mod critic;
 mod disk;
 #[cfg(target_arch = "aarch64")]
 mod ext2_cut;
@@ -17,3 +18,4 @@ mod pagecache;
 mod rename;
 mod semantics;
 mod tmpfs;
+mod usermem;

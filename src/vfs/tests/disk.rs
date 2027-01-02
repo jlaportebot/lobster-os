@@ -3,9 +3,16 @@
 
 use crate::sync::spinlock::Spinlock;
 use crate::vfs::cache::PageCache;
+use crate::vfs::cred::Cred;
+use crate::vfs::file::File;
+use crate::vfs::inode::FileSystem;
 use crate::vfs::inode::{Backing, Inode, InodeOps};
+use crate::vfs::mount::MountFlags;
 use crate::vfs::page::{HeapFrames, Page, PageData, PAGE_SIZE};
+use crate::vfs::path::Ctx;
+use crate::vfs::types::StatFs;
 use crate::vfs::types::{Attr, Clock, Errno, FileKind, Result};
+use crate::vfs::Vfs;
 use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -32,6 +39,9 @@ pub struct Device {
     /// Pages that may be reserved before the volume is full.
     pub space: Option<u64>,
     pub flushed: u64,
+    /// Calls of `write_pages`, failed ones included.
+    pub attempts: u64,
+    pub fail_truncates: bool,
 }
 
 struct DiskFile(Arc<Spinlock<Device>>);
@@ -63,6 +73,7 @@ impl InodeOps for DiskFile {
 
     fn write_pages(&self, _inode: &Inode, first: u64, pages: &[Arc<Page>]) -> Result<()> {
         let mut device = self.0.lock();
+        device.attempts += 1;
         if device.fail_writes {
             return Err(Errno::EIO);
         }
@@ -76,6 +87,9 @@ impl InodeOps for DiskFile {
 
     fn truncate(&self, _inode: &Inode, size: u64) -> Result<()> {
         let mut device = self.0.lock();
+        if device.fail_truncates {
+            return Err(Errno::EIO);
+        }
         let page = PAGE_SIZE as u64;
         device.blocks.split_off(&size.div_ceil(page));
         if let Some(block) = device.blocks.get_mut(&(size / page)) {
@@ -122,5 +136,69 @@ impl Disk {
         let ops = alloc::boxed::Box::new(DiskFile(device.clone()));
         let inode = Inode::new((99, ino), attr, ops, self.cache.clone(), Backing::Disk);
         (inode, device)
+    }
+}
+
+/// A volume whose root is the one disk file, for tests that need [`File`]s.
+pub struct DiskTree {
+    pub cache: Arc<PageCache>,
+    pub device: Arc<Spinlock<Device>>,
+    vfs: Vfs,
+    ctx: Ctx,
+}
+
+/// The root directory, holding the file under every name.
+struct OneFile(Arc<Inode>);
+
+struct Holder(Arc<Inode>);
+
+impl InodeOps for Holder {
+    fn as_any(&self) -> &dyn core::any::Any {
+        self
+    }
+
+    fn lookup(&self, _dir: &Inode, _name: &[u8]) -> Result<Arc<Inode>> {
+        Ok(self.0.clone())
+    }
+}
+
+impl FileSystem for OneFile {
+    fn root(&self) -> Result<Arc<Inode>> {
+        Ok(self.0.clone())
+    }
+    fn statfs(&self) -> Result<StatFs> {
+        Ok(StatFs::default())
+    }
+    fn sync(&self) -> Result<()> {
+        Ok(())
+    }
+}
+
+impl DiskTree {
+    pub fn new() -> Self {
+        let disk = Disk::new(64, 64);
+        let (inode, device) = disk.file(1, 0);
+        let cache = disk.cache.clone();
+        let attr = Attr::new(FileKind::Directory, 0o755, 0, 0, 0);
+        let holder = alloc::boxed::Box::new(Holder(inode));
+        let root = Inode::new((99, 2), attr, holder, cache.clone(), Backing::Disk);
+        let fs = Arc::new(OneFile(root));
+        let vfs = Vfs::new(cache.clone(), fs, MountFlags::default(), 8).expect("vfs");
+        let ctx = vfs.context(Cred::root());
+        DiskTree {
+            cache,
+            device,
+            vfs,
+            ctx,
+        }
+    }
+
+    pub fn open(&self, flags: u32) -> Arc<File> {
+        let at = self.ctx.path("/file");
+        self.vfs.open(&self.ctx, at, flags, 0).expect("open")
+    }
+
+    pub fn vfs_sync(&self) -> Result<()> {
+        self.vfs.sync()
     }
 }
