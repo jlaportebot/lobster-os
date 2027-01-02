@@ -1,10 +1,15 @@
 //! Host tests for `crate::vfs::api` (global mounts, atomic write_file, FD compat).
 
+use crate::sync::spinlock::Spinlock;
 use crate::vfs::api;
 use crate::vfs::types::FileKind;
 
+/// Serialize tests that reset the global VFS via `api::init()`.
+static API_TEST_LOCK: Spinlock<()> = Spinlock::new(());
+
 #[test]
 fn api_init_mounts_and_bootstrap_home() {
+    let _guard = API_TEST_LOCK.lock();
     api::init();
     assert!(api::exists("/tmp"));
     assert!(api::exists("/etc"));
@@ -23,6 +28,7 @@ fn api_init_mounts_and_bootstrap_home() {
 
 #[test]
 fn api_atomic_write_file_replaces_and_leaves_no_tmp() {
+    let _guard = API_TEST_LOCK.lock();
     api::init();
     api::mkdir("/etc/test").expect("mkdir");
     let path = "/etc/test/settings.conf";
@@ -46,6 +52,7 @@ fn api_atomic_write_file_replaces_and_leaves_no_tmp() {
 
 #[test]
 fn api_write_if_missing_and_if_changed() {
+    let _guard = API_TEST_LOCK.lock();
     api::init();
     let path = "/tmp/flag.txt";
     assert!(api::write_file_if_missing(path, b"one").expect("missing 1"));
@@ -59,6 +66,7 @@ fn api_write_if_missing_and_if_changed() {
 
 #[test]
 fn api_fd_compat_open_write_seek_read_close() {
+    let _guard = API_TEST_LOCK.lock();
     api::init();
     let fd = api::open("/tmp/fdtest.bin", api::O_RDWR | api::O_CREAT | api::O_TRUNC).expect("open");
     let n = api::write(fd, b"hello vfs").expect("write");
@@ -76,6 +84,7 @@ fn api_fd_compat_open_write_seek_read_close() {
 
 #[test]
 fn api_rename_symlink_remove() {
+    let _guard = API_TEST_LOCK.lock();
     api::init();
     api::write_file("/tmp/a.txt", b"alpha").expect("write");
     api::rename("/tmp/a.txt", "/tmp/b.txt").expect("rename");
