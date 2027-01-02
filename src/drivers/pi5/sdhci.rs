@@ -149,7 +149,69 @@ impl Bcm2712Sdhci {
         Err(BlockError::Timeout)
     }
 
+    fn wait_inhibit(&self, mask: u32) -> Result<(), BlockError> {
+        for _ in 0..POLL_LIMIT {
+            if (self.read32(SDHCI_PRESENT_STATE) & mask) == 0 {
+                return Ok(());
+            }
+        }
+        Err(BlockError::Timeout)
+    }
+
+    fn issue_cmd(&self, cmd: u8, arg: u32, flags: u16) -> Result<u32, BlockError> {
+        let inhibit = if (flags & CMD_DATA) != 0 {
+            STATE_CMD_INHIBIT | STATE_DAT_INHIBIT
+        } else {
+            STATE_CMD_INHIBIT
+        };
+        self.wait_inhibit(inhibit)?;
+        self.write32(SDHCI_ARGUMENT, arg);
+        self.write16(SDHCI_COMMAND, encode_command(cmd, flags));
+        self.wait_int(INT_CMD_COMPLETE)?;
+        Ok(self.read32(SDHCI_RESPONSE0))
+    }
+
+    /// Perform SDHCI controller reset and standard SD card identification sequence.
+    pub fn init_card(&mut self) -> Result<u16, BlockError> {
+        if self.base == 0 {
+            return Err(BlockError::NoMedia);
+        }
+        let rst_ptr = (self.base as usize + SDHCI_SOFTWARE_RESET) as *mut u8;
+        let pwr_ptr = (self.base as usize + SDHCI_POWER_CONTROL) as *mut u8;
+        // SAFETY: `self.base` is a validated, mapped BCM2712 SDHCI MMIO block.
+        unsafe {
+            core::ptr::write_volatile(rst_ptr, RESET_ALL);
+            core::ptr::write_volatile(pwr_ptr, 0x0f);
+        }
+        self.write16(SDHCI_CLOCK_CONTROL, 0x0005);
+        self.write32(SDHCI_INT_ENABLE, 0xffff_ffff);
+        self.issue_cmd(0, 0, CMD_RESP_NONE)?;
+        let _ = self.issue_cmd(8, 0x01aa, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX)?;
+        let mut ocr = 0u32;
+        for _ in 0..1000 {
+            self.issue_cmd(55, 0, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX)?;
+            ocr = self.issue_cmd(41, 0x40ff_8000, CMD_RESP_SHORT)?;
+            if is_ocr_ready(ocr) {
+                break;
+            }
+        }
+        if !is_ocr_ready(ocr) {
+            return Err(BlockError::Timeout);
+        }
+        self.high_capacity = is_ocr_high_capacity(ocr);
+        let _ = self.issue_cmd(2, 0, CMD_RESP_LONG | CMD_CRC)?;
+        let rca = decode_r6_rca(self.issue_cmd(3, 0, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX)?);
+        let _ = self.issue_cmd(
+            7,
+            (rca as u32) << 16,
+            CMD_RESP_SHORT_BUSY | CMD_CRC | CMD_INDEX,
+        )?;
+        let _ = self.issue_cmd(16, SECTOR_SIZE as u32, CMD_RESP_SHORT | CMD_CRC | CMD_INDEX)?;
+        Ok(rca)
+    }
+
     fn issue_block_cmd(&self, cmd: u8, arg: u32, is_read: bool) -> Result<(), BlockError> {
+        self.wait_inhibit(STATE_CMD_INHIBIT | STATE_DAT_INHIBIT)?;
         let addr = if self.high_capacity {
             arg
         } else {
@@ -208,7 +270,15 @@ impl BlockDevice for Bcm2712Sdhci {
     }
 
     fn flush(&self) -> Result<(), BlockError> {
-        Ok(())
+        if self.base == 0 {
+            return Err(BlockError::NoMedia);
+        }
+        #[cfg(target_arch = "aarch64")]
+        // SAFETY: Data synchronization barrier has no memory preconditions.
+        unsafe {
+            core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        }
+        self.wait_inhibit(STATE_DAT_INHIBIT)
     }
 }
 

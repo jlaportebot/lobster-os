@@ -140,21 +140,108 @@ pub const fn tx_frame_status(len: usize, is_wrap: bool) -> u32 {
     (len as u32 & RX_LEN_MASK) | TX_LAST_BUFFER | wrap_bit
 }
 
+/// Number of TX and RX descriptors in each DMA ring.
+pub const TX_DESC_COUNT: usize = 16;
+pub const RX_DESC_COUNT: usize = 16;
+/// Maximum Ethernet frame buffer size per descriptor slot.
+pub const GEM_BUF_SIZE: usize = 1536;
+
+/// Pure software-testable TX/RX ring buffer state matching Cadence GEM layout.
+pub struct GemRings {
+    pub tx_descs: [GemDesc; TX_DESC_COUNT],
+    pub rx_descs: [GemDesc; RX_DESC_COUNT],
+    pub tx_head: usize,
+    pub rx_tail: usize,
+}
+
+impl GemRings {
+    /// Initializes all TX descriptors as software-owned (`TX_USED`) and RX as hardware-owned.
+    #[must_use]
+    pub const fn new() -> Self {
+        let mut tx_descs = [GemDesc {
+            addr: 0,
+            status: TX_USED,
+        }; TX_DESC_COUNT];
+        tx_descs[TX_DESC_COUNT - 1].status = TX_USED | TX_WRAP;
+        let mut rx_descs = [GemDesc::ZERO; RX_DESC_COUNT];
+        rx_descs[RX_DESC_COUNT - 1].addr = RX_WRAP;
+        Self {
+            tx_descs,
+            rx_descs,
+            tx_head: 0,
+            rx_tail: 0,
+        }
+    }
+
+    /// Attempts to submit a frame of `len` bytes into the next free TX slot.
+    pub fn enqueue_tx(&mut self, buf_phys: u32, len: usize) -> Option<usize> {
+        if len == 0 || len > GEM_BUF_SIZE {
+            return None;
+        }
+        let idx = self.tx_head;
+        if !self.tx_descs[idx].is_tx_free() {
+            return None;
+        }
+        let is_wrap = idx + 1 >= TX_DESC_COUNT;
+        self.tx_descs[idx].addr = buf_phys;
+        self.tx_descs[idx].status = tx_frame_status(len, is_wrap);
+        self.tx_head = if is_wrap { 0 } else { idx + 1 };
+        Some(idx)
+    }
+
+    /// Checks the next RX slot; if hardware set `RX_OWNED`, consumes and returns `(idx, len)`.
+    pub fn dequeue_rx(&mut self) -> Option<(usize, usize)> {
+        let idx = self.rx_tail;
+        if !self.rx_descs[idx].is_rx_ready() {
+            return None;
+        }
+        let len = self.rx_descs[idx].rx_len().min(GEM_BUF_SIZE);
+        let is_wrap = idx + 1 >= RX_DESC_COUNT;
+        self.rx_descs[idx].addr &= !RX_OWNED;
+        if is_wrap {
+            self.rx_descs[idx].addr |= RX_WRAP;
+        }
+        self.rx_descs[idx].status = 0;
+        self.rx_tail = if is_wrap { 0 } else { idx + 1 };
+        Some((idx, len))
+    }
+}
+
 /// Poll the RP1 Cadence GEM controller for a received Ethernet frame.
 /// Returns the number of bytes written to `buf`, or `0` when no frame is ready.
 #[cfg(target_arch = "aarch64")]
 #[must_use]
-pub fn poll_frame(gem_base: u64, _buf: &mut [u8]) -> usize {
-    if gem_base == 0 {
+pub fn poll_frame(gem_base: u64, buf: &mut [u8]) -> usize {
+    if gem_base == 0 || buf.is_empty() {
         return 0;
     }
-    let rx_status_ptr = (gem_base as usize + GEM_RXSTATUS) as *const u32;
+    let rx_qbase = (gem_base as usize + GEM_RXQBASE) as *const u32;
     // SAFETY: Caller passes a validated RP1 BAR1 GEM MMIO base address.
-    let status = unsafe { core::ptr::read_volatile(rx_status_ptr) };
-    if status == 0 {
+    let desc_phys = unsafe { core::ptr::read_volatile(rx_qbase) };
+    if desc_phys == 0 {
         return 0;
     }
-    0
+    let desc_ptr = desc_phys as usize as *mut GemDesc;
+    // SAFETY: Hardware `RXQBASE` points to a mapped descriptor ring.
+    let desc = unsafe { core::ptr::read_volatile(desc_ptr) };
+    if !desc.is_rx_ready() {
+        return 0;
+    }
+    let len = desc.rx_len().min(buf.len()).min(GEM_BUF_SIZE);
+    let src_ptr = (desc.addr & !(RX_OWNED | RX_WRAP)) as usize as *const u8;
+    // SAFETY: `dsb sy` orders hardware DMA writes before CPU reads.
+    unsafe {
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        core::ptr::copy_nonoverlapping(src_ptr, buf.as_mut_ptr(), len);
+        core::ptr::write_volatile(
+            desc_ptr,
+            GemDesc {
+                addr: desc.addr & !RX_OWNED,
+                status: 0,
+            },
+        );
+    }
+    len
 }
 
 /// Queue a frame for transmission on the RP1 Cadence GEM controller.
@@ -162,14 +249,38 @@ pub fn poll_frame(gem_base: u64, _buf: &mut [u8]) -> usize {
 #[cfg(target_arch = "aarch64")]
 #[must_use]
 pub fn send_frame(gem_base: u64, frame: &[u8]) -> bool {
-    if gem_base == 0 || frame.is_empty() {
+    if gem_base == 0 || frame.is_empty() || frame.len() > GEM_BUF_SIZE {
         return false;
     }
+    let tx_qbase = (gem_base as usize + GEM_TXQBASE) as *const u32;
     let nwctrl_ptr = (gem_base as usize + GEM_NWCTRL) as *mut u32;
     // SAFETY: Caller passes a validated RP1 BAR1 GEM MMIO base address.
-    let ctrl = unsafe { core::ptr::read_volatile(nwctrl_ptr) };
-    // SAFETY: Trigger TX start on a validated GEM register base.
-    unsafe { core::ptr::write_volatile(nwctrl_ptr, ctrl | NWCTRL_TXEN | NWCTRL_STARTTX) };
+    let desc_phys = unsafe { core::ptr::read_volatile(tx_qbase) };
+    if desc_phys == 0 {
+        return false;
+    }
+    let desc_ptr = desc_phys as usize as *mut GemDesc;
+    // SAFETY: Hardware `TXQBASE` points to a mapped descriptor ring.
+    let desc = unsafe { core::ptr::read_volatile(desc_ptr) };
+    if !desc.is_tx_free() || desc.addr == 0 {
+        return false;
+    }
+    let dst_ptr = desc.addr as usize as *mut u8;
+    let is_wrap = (desc.status & TX_WRAP) != 0;
+    // SAFETY: Copy payload into DMA buffer, barrier, publish descriptor, start TX.
+    unsafe {
+        core::ptr::copy_nonoverlapping(frame.as_ptr(), dst_ptr, frame.len());
+        core::arch::asm!("dsb sy", options(nostack, preserves_flags));
+        core::ptr::write_volatile(
+            desc_ptr,
+            GemDesc {
+                addr: desc.addr,
+                status: tx_frame_status(frame.len(), is_wrap),
+            },
+        );
+        let ctrl = core::ptr::read_volatile(nwctrl_ptr);
+        core::ptr::write_volatile(nwctrl_ptr, ctrl | NWCTRL_TXEN | NWCTRL_STARTTX);
+    }
     true
 }
 
@@ -212,5 +323,18 @@ mod tests {
         assert_eq!((cmd >> 23) & 0x1f, 1);
         assert_eq!((cmd >> 18) & 0x1f, 1);
         assert_eq!((cmd >> 28) & 0x3, 2);
+    }
+
+    #[test]
+    fn tx_rx_ring_enqueue_dequeue_and_wrap() {
+        let mut rings = GemRings::new();
+        assert_eq!(rings.enqueue_tx(0x2000, 0), None);
+        assert_eq!(rings.enqueue_tx(0x2000, 64), Some(0));
+        assert_eq!(rings.tx_descs[0].status & TX_USED, 0);
+        rings.rx_descs[0].addr = 0x3000 | RX_OWNED;
+        rings.rx_descs[0].status = 128;
+        assert_eq!(rings.dequeue_rx(), Some((0, 128)));
+        assert!(!rings.rx_descs[0].is_rx_ready());
+        assert_eq!(rings.rx_tail, 1);
     }
 }

@@ -4,6 +4,8 @@
 //! volatile MMIO helpers for probing endpoints below the root port via
 //! `EXT_CFG_INDEX` (`0x9000`) and `EXT_CFG_DATA` (`0x8000`).
 
+use crate::sync::spinlock::Spinlock;
+
 /// Device tree compatible string for the BCM2712 PCIe root complex.
 pub const COMPAT_BCM2712_PCIE: &str = "brcm,bcm2712-pcie";
 
@@ -97,6 +99,9 @@ pub fn discover_base(fdt: &crate::dtb::Fdt<'_>) -> Option<u64> {
         .map(|r| r.base)
 }
 
+#[cfg(target_arch = "aarch64")]
+static CFG_LOCK: Spinlock<()> = Spinlock::new(());
+
 /// Read a 32-bit word from an endpoint's extended configuration space.
 ///
 /// # Safety
@@ -104,6 +109,7 @@ pub fn discover_base(fdt: &crate::dtb::Fdt<'_>) -> Option<u64> {
 /// `offset` must be 4-byte aligned and within the 4 KiB config window.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn cfg_read_u32(pcie_base: u64, bus: u8, dev: u8, func: u8, offset: u16) -> u32 {
+    let _guard = CFG_LOCK.lock();
     let idx_ptr = (pcie_base as usize + EXT_CFG_INDEX) as *mut u32;
     let data_ptr = (pcie_base as usize + EXT_CFG_DATA + (offset as usize & 0x0ffc)) as *const u32;
     // SAFETY: Caller guarantees `pcie_base` is a mapped BCM2712 PCIe MMIO block.
@@ -120,6 +126,7 @@ pub unsafe fn cfg_read_u32(pcie_base: u64, bus: u8, dev: u8, func: u8, offset: u
 /// `offset` must be 4-byte aligned and within the 4 KiB config window.
 #[cfg(target_arch = "aarch64")]
 pub unsafe fn cfg_write_u32(pcie_base: u64, bus: u8, dev: u8, func: u8, offset: u16, value: u32) {
+    let _guard = CFG_LOCK.lock();
     let idx_ptr = (pcie_base as usize + EXT_CFG_INDEX) as *mut u32;
     let data_ptr = (pcie_base as usize + EXT_CFG_DATA + (offset as usize & 0x0ffc)) as *mut u32;
     // SAFETY: Caller guarantees `pcie_base` is a mapped BCM2712 PCIe MMIO block.

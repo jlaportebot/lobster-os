@@ -97,6 +97,9 @@ pub fn init_from_fdt(fdt: &crate::dtb::Fdt<'_>) {
         return;
     }
     let devs = probe_from_fdt(fdt);
+    if let Some(mip_base) = devs.mip_base {
+        mip::set_base(mip_base);
+    }
     *PI5_DEVICES.lock() = devs;
     crate::println!(
         "[pi5] pcie={:?} mip={:?} rp1={:?} sdhci={:?} tmon={:?} rtc={:?}",

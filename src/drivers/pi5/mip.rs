@@ -95,6 +95,27 @@ impl MipAllocator {
 }
 
 static MIP_ALLOC: Spinlock<MipAllocator> = Spinlock::new(MipAllocator::new(0, MAX_MIP_VECTORS));
+static MIP_BASE: Spinlock<u64> = Spinlock::new(0);
+
+/// Record the discovered MIP MMIO base address for mask/unmask register writes.
+pub fn set_base(base: u64) {
+    *MIP_BASE.lock() = base;
+}
+
+#[cfg(target_arch = "aarch64")]
+fn flush_mask_mmio(mask_lo: u32, mask_hi: u32) {
+    let base = *MIP_BASE.lock();
+    if base == 0 {
+        return;
+    }
+    let lo_ptr = (base as usize + MIP_INT_MASKL_HOST) as *mut u32;
+    let hi_ptr = (base as usize + MIP_INT_MASKH_HOST) as *mut u32;
+    // SAFETY: `base` was recorded from validated FDT discovery for BCM2712 MIP.
+    unsafe {
+        core::ptr::write_volatile(lo_ptr, mask_lo);
+        core::ptr::write_volatile(hi_ptr, mask_hi);
+    }
+}
 
 /// Allocate an MSI-X vector from the global MIP bank.
 #[must_use]
@@ -102,14 +123,38 @@ pub fn alloc_msix() -> Option<u32> {
     MIP_ALLOC.lock().alloc_vector()
 }
 
-/// Mask an MSI-X vector in software state.
+/// Mask an MSI-X vector in software state and hardware `MASK{L,H}_HOST`.
 pub fn mask(vector: u32) -> bool {
-    MIP_ALLOC.lock().mask_vector(vector)
+    let (ok, lo, hi) = {
+        let mut alloc = MIP_ALLOC.lock();
+        let ok = alloc.mask_vector(vector);
+        let (lo, hi) = alloc.mask_words();
+        (ok, lo, hi)
+    };
+    #[cfg(target_arch = "aarch64")]
+    if ok {
+        flush_mask_mmio(lo, hi);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = (lo, hi);
+    ok
 }
 
-/// Unmask an MSI-X vector in software state.
+/// Unmask an MSI-X vector in software state and hardware `MASK{L,H}_HOST`.
 pub fn unmask(vector: u32) -> bool {
-    MIP_ALLOC.lock().unmask_vector(vector)
+    let (ok, lo, hi) = {
+        let mut alloc = MIP_ALLOC.lock();
+        let ok = alloc.unmask_vector(vector);
+        let (lo, hi) = alloc.mask_words();
+        (ok, lo, hi)
+    };
+    #[cfg(target_arch = "aarch64")]
+    if ok {
+        flush_mask_mmio(lo, hi);
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    let _ = (lo, hi);
+    ok
 }
 
 /// Return the doorbell address (`INT_RAISE`) for a given MIP MMIO base.
