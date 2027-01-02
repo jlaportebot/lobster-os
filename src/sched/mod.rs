@@ -1361,6 +1361,11 @@ pub fn wait_for_user(pid: Pid) -> i64 {
         .unwrap_or(-1)
 }
 
+#[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+pub fn wait_for_user(_pid: Pid) -> i64 {
+    -1
+}
+
 /// Mark a task as a background EL0 task and launch it on its own kernel thread.
 pub fn mark_bg(pid: Pid) -> bool {
     let Some(idx) = find_task_index(pid) else {
