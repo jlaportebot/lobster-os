@@ -225,6 +225,13 @@ pub fn exec(path: &str) -> i64 {
     })
     .unwrap_or(0);
 
+    let mm =
+        crate::mm::mm::Mm::new_randomized(load_result.ttbr0_phys, 0, load_result.ttbr0_phys ^ pid);
+    crate::mm::mm::attach_mm(
+        pid,
+        alloc::sync::Arc::new(crate::sync::spinlock::Spinlock::new(mm)),
+    );
+
     if old_ttbr0 != 0 {
         crate::memory::aspace::free_user_root(old_ttbr0);
     }
@@ -471,61 +478,71 @@ pub fn munmap(addr: u64, len: usize) -> i64 {
     0
 }
 
-/// Program break adjustment (brk system call)
+/// Program break adjustment (brk system call) backed by the process's real `Mm`.
 pub fn brk(new_break: u64) -> i64 {
     let pid = sched::current_pid();
-    let task_idx = match find_task_index(pid) {
-        Some(idx) => idx,
-        None => return -1,
-    };
-
-    let ttbr0_phys = sched::with_task(task_idx, |t| t.ttbr0_phys).unwrap_or(0);
-    if ttbr0_phys == 0 {
+    let Some(mm_arc) = crate::mm::mm::get_mm(pid) else {
         return -1;
+    };
+    let mut mm = mm_arc.lock();
+    if new_break == 0 {
+        return mm.brk as i64;
     }
-    let _break_aligned = (new_break + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-
-    0
+    mm.set_brk(new_break) as i64
 }
 
-/// Handle page fault from exception handler
+/// Handle page fault from exception handler via `crate::mm::fault::classify_fault`.
 pub fn handle_page_fault(va: u64, is_write: bool) -> bool {
     let pid = sched::current_pid();
-    let task_idx = match find_task_index(pid) {
-        Some(idx) => idx,
-        None => return false,
-    };
-
-    let ttbr0_phys = match sched::with_task(task_idx, |t| t.ttbr0_phys) {
-        Some(t) => t,
-        None => return false,
-    };
-
-    if ttbr0_phys == 0 {
-        // Kernel page fault - not a user fault
+    let Some(task_idx) = find_task_index(pid) else {
         return false;
+    };
+    let ttbr0_phys = match sched::with_task(task_idx, |t| t.ttbr0_phys) {
+        Some(t) if t != 0 => t,
+        _ => return false,
+    };
+    let page_addr = va & !(PAGE_SIZE - 1);
+    let kind = if is_write {
+        crate::mm::fault::FaultKind::Write
+    } else {
+        crate::mm::fault::FaultKind::Read
+    };
+    // SAFETY: `ttbr0_phys` is a live user page-table root.
+    let pte = unsafe { crate::mm::pgtable::get_user_pte(ttbr0_phys, page_addr) };
+    let is_cow = pte.is_some_and(|e| e & crate::mm::pgtable::PTE_COW != 0);
+    if is_write && is_cow && crate::mm::pgtable::handle_cow_fault(ttbr0_phys, page_addr) {
+        return true;
     }
+    let Some(mm_arc) = crate::mm::mm::get_mm(pid) else {
+        return false;
+    };
+    let action = crate::mm::fault::classify_fault(&mm_arc.lock(), va, kind, is_cow);
+    matches!(
+        action,
+        crate::mm::fault::FaultAction::MapZeroRead
+            | crate::mm::fault::FaultAction::MapAnonWrite
+            | crate::mm::fault::FaultAction::GrowStack { .. }
+            | crate::mm::fault::FaultAction::CopyOnWrite
+    ) && alloc_and_map_fault_page(ttbr0_phys, page_addr, &mm_arc)
+}
 
-    // Check if this is a COW fault
-    if is_write {
-        let page_addr = va & !(PAGE_SIZE - 1);
-        if crate::mm::pgtable::handle_cow_fault(ttbr0_phys, page_addr) {
-            println!(
-                "[process] page fault: handled COW fault at {:#018x}",
-                page_addr
-            );
-            return true;
-        }
+fn alloc_and_map_fault_page(
+    ttbr0_phys: u64,
+    page_addr: u64,
+    mm_arc: &alloc::sync::Arc<crate::sync::spinlock::Spinlock<crate::mm::mm::Mm>>,
+) -> bool {
+    let Some(frame) = frame_alloc::allocate_frame() else {
+        return false;
+    };
+    // SAFETY: `frame` is a newly allocated linear-mapped 4 KiB frame.
+    unsafe {
+        let virt = (crate::memory::PHYS_MAP_OFFSET + frame.0) as *mut u8;
+        core::ptr::write_bytes(virt, 0, PAGE_SIZE as usize);
+        crate::arch::cpu::dsb();
+        map_user_page(ttbr0_phys, page_addr, frame.0, PTE_USER_RW);
     }
-
-    // Check if there's a VMA for this address
-    // (simplified: for now, just try to handle as COW)
-
-    println!(
-        "[process] page fault: unhandled fault at {:#018x} (write={})",
-        va, is_write
-    );
-    false
+    mm_arc.lock().rss_anon = mm_arc.lock().rss_anon.saturating_add(1);
+    true
 }
 
 /// Map shared memory pages into a process's address space.
