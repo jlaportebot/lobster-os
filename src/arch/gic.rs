@@ -134,7 +134,7 @@ impl Gic {
     /// QEMU's GIC resets PMR to 0 — which blocks ALL interrupt delivery
     /// (delivery requires prio < PMR). Set 0xFF to allow all.
     pub unsafe fn set_priority_mask(mask: u8) {
-        const GICC_PMR_OFF: u64 = 0x104;
+        const GICC_PMR_OFF: u64 = 0x004;
         Self::write32(GICC_BASE + GICC_PMR_OFF, mask as u32);
     }
 
