@@ -253,7 +253,7 @@ fn boot_secondary_core(core_id: u64) {
         let entry_va = secondary_entry as *const () as u64;
         let entry_phys = crate::memory::virt_to_phys(crate::memory::VirtAddr::new(entry_va))
             .map(|p| p.0)
-            .unwrap_or_else(|| entry_va.wrapping_sub(crate::memory::KERNEL_VMA_BASE));
+            .unwrap_or_else(|| entry_va.wrapping_sub(crate::memory::PHYS_MAP_OFFSET));
         let rc = psci_cpu_on(core_id, entry_phys);
         println!(
             "[smp] Core {} PSCI CPU_ON entry={:#010x} rc={}",
