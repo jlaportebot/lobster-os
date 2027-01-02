@@ -6,6 +6,10 @@
 
 use crate::mm::vma::{VmaTree, PAGE_MASK, PAGE_SIZE};
 
+/// Sleeping mutex protecting a shared `Mm` on AArch64 (K2a `sync::mutex::Mutex`).
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub type MmLock = crate::sync::mutex::Mutex<Mm>;
+
 /// Canonical base for `mmap_base` randomization (128 TiB - 64 MiB).
 pub const MMAP_BASE_TOP: u64 = 0x0000_7FFF_FC00_0000;
 /// Maximum random offset applied downward to `mmap_base` (16 MiB).

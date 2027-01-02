@@ -504,9 +504,22 @@ exception_vector_table:
 .Lbad_stack:
     HALT_ON_EMERGENCY_STACK handle_bad_stack
 
-// A synchronous exception or SError from EL1 is always fatal, so it never
-// trusts the stack it was taken on.
+// A synchronous exception from EL1 checks the kernel exception table first
+// (for recoverable ldtr/sttr uaccess faults); anything else is fatal and
+// halts on the emergency stack.
 .Lsync_el1h:
+    CHECK_KERNEL_SP
+    SAVE_CONTEXT
+    mrs     x0, ELR_EL1
+    mrs     x1, ESR_EL1
+    mrs     x2, FAR_EL1
+    bl      try_handle_el1_sync
+    cbz     x0, .Lsync_el1h_fatal
+    msr     ELR_EL1, x0
+    RESTORE_CONTEXT
+    eret
+.Lsync_el1h_fatal:
+    RESTORE_CONTEXT
     PARK_X0_X1
     HALT_ON_EMERGENCY_STACK handle_sync_exception
 

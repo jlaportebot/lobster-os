@@ -9,11 +9,11 @@
 //! - brk(): program break adjustment
 
 use crate::memory::frame_alloc;
-use crate::memory::process_vmem::{
+use crate::memory::{PhysAddr, PAGE_SIZE};
+use crate::mm::space::{
     self, cow_mark_all, destroy_address_space, map_user_page, AddressSpace, PTE_USER_RW,
     PTE_USER_RX, USER_HEAP_START,
 };
-use crate::memory::{PhysAddr, PAGE_SIZE};
 use crate::println;
 use crate::sched::elf;
 use crate::sched::uaccess::mapping_range;
@@ -51,19 +51,19 @@ pub fn fork() -> i64 {
     };
     let parent_space = AddressSpace {
         ttbr0_phys: parent_ttbr0,
-        vmas: [process_vmem::Vma {
+        vmas: [space::Vma {
             start: 0,
             size: 0,
             prot: 0,
             file_offset: 0,
             shared: false,
             in_use: false,
-        }; process_vmem::MAX_VMAS],
+        }; space::MAX_VMAS],
         vma_count: 0,
         brk: 0,
     };
 
-    let new_space = if let Some(cloned_space) = process_vmem::clone_address_space(&parent_space) {
+    let new_space = if let Some(cloned_space) = space::clone_address_space(&parent_space) {
         cloned_space
     } else {
         println!("[process] fork: failed to clone address space");
@@ -231,14 +231,14 @@ pub fn exec(path: &str) -> i64 {
     if old_ttbr0 != 0 {
         let old_space = AddressSpace {
             ttbr0_phys: old_ttbr0,
-            vmas: [process_vmem::Vma {
+            vmas: [space::Vma {
                 start: 0,
                 size: 0,
                 prot: 0,
                 file_offset: 0,
                 shared: false,
                 in_use: false,
-            }; process_vmem::MAX_VMAS],
+            }; space::MAX_VMAS],
             vma_count: 0,
             brk: 0,
         };
@@ -290,14 +290,14 @@ pub fn exit(code: i64) -> ! {
         if user_ttbr0 != 0 {
             let space = AddressSpace {
                 ttbr0_phys: user_ttbr0,
-                vmas: [process_vmem::Vma {
+                vmas: [space::Vma {
                     start: 0,
                     size: 0,
                     prot: 0,
                     file_offset: 0,
                     shared: false,
                     in_use: false,
-                }; process_vmem::MAX_VMAS],
+                }; space::MAX_VMAS],
                 vma_count: 0,
                 brk: 0,
             };
@@ -351,14 +351,14 @@ pub fn wait(pid: u64) -> i64 {
             if task.is_user && task.ttbr0_phys != 0 {
                 let space = AddressSpace {
                     ttbr0_phys: task.ttbr0_phys,
-                    vmas: [process_vmem::Vma {
+                    vmas: [space::Vma {
                         start: 0,
                         size: 0,
                         prot: 0,
                         file_offset: 0,
                         shared: false,
                         in_use: false,
-                    }; process_vmem::MAX_VMAS],
+                    }; space::MAX_VMAS],
                     vma_count: 0,
                     brk: 0,
                 };
@@ -443,7 +443,7 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
                 for j in 0..i {
                     let va = map_addr + (j as u64) * PAGE_SIZE;
                     // SAFETY: ttbr0_phys belongs to the current task and va was just mapped.
-                    unsafe { process_vmem::unmap_user_page(ttbr0_phys, va) };
+                    unsafe { space::unmap_user_page(ttbr0_phys, va) };
                 }
                 return -1;
             }
@@ -453,7 +453,7 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
         // SAFETY: ttbr0_phys belongs to the current task and frame is freshly allocated.
         unsafe { map_user_page(ttbr0_phys, va, frame.0, prot_flags) };
 
-        let _vma = process_vmem::Vma {
+        let _vma = space::Vma {
             start: va,
             size: len_aligned,
             prot: prot_flags,
@@ -493,7 +493,7 @@ pub fn munmap(addr: u64, len: usize) -> i64 {
     for i in 0..len_pages {
         let va = page_addr + (i as u64) * PAGE_SIZE;
         // SAFETY: ttbr0_phys belongs to the current task and va is page-aligned.
-        let opt_pa = unsafe { process_vmem::unmap_user_page(ttbr0_phys, va) };
+        let opt_pa = unsafe { space::unmap_user_page(ttbr0_phys, va) };
         if let Some(pa) = opt_pa {
             frame_alloc::deallocate_frame(PhysAddr::new(pa));
         }
@@ -544,7 +544,7 @@ pub fn handle_page_fault(va: u64, is_write: bool) -> bool {
     // Check if this is a COW fault
     if is_write {
         let page_addr = va & !(PAGE_SIZE - 1);
-        if process_vmem::handle_cow_fault(ttbr0_phys, page_addr) {
+        if space::handle_cow_fault(ttbr0_phys, page_addr) {
             println!(
                 "[process] page fault: handled COW fault at {:#018x}",
                 page_addr
@@ -566,10 +566,10 @@ pub fn handle_page_fault(va: u64, is_write: bool) -> bool {
 /// Map shared memory pages into a process's address space.
 /// Returns the virtual address where the region was mapped.
 pub fn mmap_shm(ttbr0: u64, base_phys: u64, size_pages: usize, writable: bool) -> Option<u64> {
-    use crate::memory::process_vmem::{map_user_page, PTE_USER_RW, PTE_USER_RX};
+    use crate::mm::space::{map_user_page, PTE_USER_RW, PTE_USER_RX};
 
     // Map at USER_HEAP_START (simplified — a real impl would find a free VMA)
-    let map_addr = crate::memory::process_vmem::USER_HEAP_START;
+    let map_addr = crate::mm::space::USER_HEAP_START;
     let prot_flags = if writable { PTE_USER_RW } else { PTE_USER_RX };
 
     for i in 0..size_pages {

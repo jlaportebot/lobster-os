@@ -1,7 +1,6 @@
 //! Process virtual memory subsystem (K3b).
 //!
-//! Replaces the fixed-array `memory::process_vmem` and in-kernel dynamic linker
-//! with a Linux-ABI `Mm`, `BTreeMap`-backed `VmaTree`, unified page-fault
+//! Provides a Linux-ABI `Mm`, `BTreeMap`-backed `VmaTree`, unified page-fault
 //! handler, range-based TLB-batched page table, `ldtr`/`sttr` user access, and
 //! ELF64 `PT_INTERP` loader.
 
@@ -10,6 +9,8 @@ pub mod fault;
 #[allow(clippy::module_inception)]
 pub mod mm;
 pub mod pgtable;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod space;
 pub mod uaccess;
 pub mod vma;
 

@@ -24,11 +24,13 @@ use crate::memory::frame_alloc;
 use crate::memory::{PhysAddr, PAGE_SIZE};
 use crate::println;
 
-use super::aspace::KernelTables;
+use crate::memory::aspace::KernelTables;
 /// Re-export PTE flags
-pub use super::mmu::{MT_NORMAL, PTE_ACCESS, PTE_ISH, PTE_NG, PTE_PAGE, PTE_TABLE, PTE_VALID};
-use super::paging;
-pub use super::{USER_CODE_START, USER_HEAP_START, USER_STACK_SIZE, USER_STACK_TOP};
+pub use crate::memory::mmu::{
+    MT_NORMAL, PTE_ACCESS, PTE_ISH, PTE_NG, PTE_PAGE, PTE_TABLE, PTE_VALID,
+};
+use crate::memory::paging;
+pub use crate::memory::{USER_CODE_START, USER_HEAP_START, USER_STACK_SIZE, USER_STACK_TOP};
 
 /// AP[2:1] = 01: EL0 and EL1 read/write.
 const AP_EL0_RW: u64 = 1 << 6;
@@ -44,19 +46,21 @@ const AP_MASK: u64 = 3 << 6;
 const PTE_USER_BASE: u64 = PTE_VALID | PTE_PAGE | PTE_ACCESS | PTE_NG | PTE_ISH | MT_NORMAL;
 
 /// User read-only data: EL0 read, never executable at either level.
-pub const PTE_USER_RO: u64 = PTE_USER_BASE | AP_EL0_RO | super::mmu::PTE_UXN | super::mmu::PTE_PXN;
+pub const PTE_USER_RO: u64 =
+    PTE_USER_BASE | AP_EL0_RO | crate::memory::mmu::PTE_UXN | crate::memory::mmu::PTE_PXN;
 
 /// User read-write data: never executable at either level.
-pub const PTE_USER_RW: u64 = PTE_USER_BASE | AP_EL0_RW | super::mmu::PTE_UXN | super::mmu::PTE_PXN;
+pub const PTE_USER_RW: u64 =
+    PTE_USER_BASE | AP_EL0_RW | crate::memory::mmu::PTE_UXN | crate::memory::mmu::PTE_PXN;
 
 /// User read-execute code: read-only, EL0-executable, never EL1-executable.
-pub const PTE_USER_RX: u64 = PTE_USER_BASE | AP_EL0_RO | super::mmu::PTE_PXN;
+pub const PTE_USER_RX: u64 = PTE_USER_BASE | AP_EL0_RO | crate::memory::mmu::PTE_PXN;
 
 /// EL0 read/write/execute, privileged-never-execute. Only for ELF images whose
 /// linker script emits one RWX PT_LOAD (MicroPython, early test programs):
 /// splitting them is a toolchain change, so the loader keeps them working
 /// while still denying EL1 execution of user pages.
-pub const PTE_USER_RWX: u64 = PTE_USER_BASE | AP_EL0_RW | super::mmu::PTE_PXN;
+pub const PTE_USER_RWX: u64 = PTE_USER_BASE | AP_EL0_RW | crate::memory::mmu::PTE_PXN;
 
 /// COW flag — bit 55 (software-reserved; bit 52 is the hardware Contiguous hint)
 pub const PTE_COW: u64 = 1 << 55;

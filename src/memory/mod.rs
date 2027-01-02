@@ -12,7 +12,6 @@ pub mod mmu;
 pub mod oom;
 pub mod page;
 pub mod paging;
-pub mod process_vmem;
 pub mod ramlist;
 pub mod slab;
 pub mod vmem;

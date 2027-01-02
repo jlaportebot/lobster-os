@@ -427,7 +427,7 @@ pub fn sys_win_close(win_id: u64) -> u64 {
                     if let Some(ttbr0) = current_user_ttbr0() {
                         for i in 0..slot.npages {
                             let va = slot.user_va + (i * PAGE) as u64;
-                            crate::memory::process_vmem::unmap_user_page(ttbr0, va);
+                            crate::mm::space::unmap_user_page(ttbr0, va);
                         }
                     }
                 }
@@ -570,7 +570,7 @@ fn unmap_from_owner(pid: u64, user_va: u64, npages: usize) {
     for i in 0..npages {
         // SAFETY: `ttbr0` is the live tree of the (not yet reaped) owner.
         unsafe {
-            crate::memory::process_vmem::unmap_user_page(ttbr0, user_va + (i * PAGE) as u64);
+            crate::mm::space::unmap_user_page(ttbr0, user_va + (i * PAGE) as u64);
         }
     }
 }

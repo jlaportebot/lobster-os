@@ -10,9 +10,9 @@
 //!   0x0000_0000_8000_0000  End of user address space
 
 use crate::memory::frame_alloc;
-pub use crate::memory::process_vmem::map_user_page;
 use crate::memory::{phys_to_virt, PhysAddr, PAGE_SIZE};
 pub use crate::memory::{USER_CODE_START, USER_HEAP_START, USER_STACK_SIZE, USER_STACK_TOP};
+pub use crate::mm::space::map_user_page;
 use crate::println;
 use crate::sched::uaccess::range_in_user_window;
 
@@ -164,7 +164,7 @@ pub fn verify_header(ehdr: &Elf64Ehdr) -> bool {
     true
 }
 
-use crate::memory::process_vmem::{PTE_USER_RO, PTE_USER_RW, PTE_USER_RWX, PTE_USER_RX};
+use crate::mm::space::{PTE_USER_RO, PTE_USER_RW, PTE_USER_RWX, PTE_USER_RX};
 
 /// AP[2]: the page is read-only for every level.
 const PTE_READ_ONLY_BIT: u64 = 1 << 7;
@@ -193,7 +193,7 @@ fn merge_page_flags(existing: u64, wanted: u64) -> u64 {
 /// The flag says the frame already holds data.
 fn segment_frame(ttbr0: u64, va: u64, flags: u64) -> Result<(PhysAddr, u64, bool), &'static str> {
     // SAFETY: `ttbr0` is the root of the tree being built by the caller.
-    let existing = unsafe { crate::memory::process_vmem::get_user_pte(ttbr0, va) };
+    let existing = unsafe { crate::mm::space::get_user_pte(ttbr0, va) };
     if let Some(pte) = existing.filter(|p| p & crate::memory::vmem::PTE_VALID != 0) {
         let pa = pte & USER_PTE_ADDR_MASK;
         return Ok((PhysAddr::new(pa), merge_page_flags(pte, flags), true));
