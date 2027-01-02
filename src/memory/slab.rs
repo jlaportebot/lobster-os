@@ -291,7 +291,7 @@ unsafe fn is_slot_on_freelist(hdr: *const SlabHeader, obj_size: usize, target: u
     false
 }
 
-unsafe fn release_empty_slab_page(class: &mut SizeClass, hdr: *mut SlabHeader) {
+unsafe fn release_empty_slab_page(class: &mut SlabClass, hdr: *mut SlabHeader) {
     // SAFETY: exclusive access under `SLAB.lock`.
     unsafe {
         unlink_partial(class, hdr);
