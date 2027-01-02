@@ -133,6 +133,16 @@ pub fn poll() {
 }
 
 #[cfg(target_arch = "aarch64")]
+/// Send a raw Ethernet frame through RP1 Cadence GEM when bound.
+#[must_use]
+pub fn send_frame(frame: &[u8]) -> bool {
+    if let Some(bars) = crate::drivers::pi5::devices().rp1_bars {
+        return crate::drivers::pi5::gem::send_frame(bars.gem_base(), frame);
+    }
+    false
+}
+
+#[cfg(target_arch = "aarch64")]
 /// Process a received Ethernet frame
 pub fn process_frame(frame: eth::EthernetFrame, data: &[u8]) {
     match frame.ether_type {

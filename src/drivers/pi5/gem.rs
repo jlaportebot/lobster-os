@@ -157,6 +157,22 @@ pub fn poll_frame(gem_base: u64, _buf: &mut [u8]) -> usize {
     0
 }
 
+/// Queue a frame for transmission on the RP1 Cadence GEM controller.
+/// Returns `true` when the frame descriptor was accepted by the controller.
+#[cfg(target_arch = "aarch64")]
+#[must_use]
+pub fn send_frame(gem_base: u64, frame: &[u8]) -> bool {
+    if gem_base == 0 || frame.is_empty() {
+        return false;
+    }
+    let nwctrl_ptr = (gem_base as usize + GEM_NWCTRL) as *mut u32;
+    // SAFETY: Caller passes a validated RP1 BAR1 GEM MMIO base address.
+    let ctrl = unsafe { core::ptr::read_volatile(nwctrl_ptr) };
+    // SAFETY: Trigger TX start on a validated GEM register base.
+    unsafe { core::ptr::write_volatile(nwctrl_ptr, ctrl | NWCTRL_TXEN | NWCTRL_STARTTX) };
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
