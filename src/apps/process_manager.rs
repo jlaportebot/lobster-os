@@ -76,17 +76,13 @@ impl ProcessManager {
     /// Collect current task info from scheduler
     fn collect_tasks() -> Vec<(u64, TaskState, u64, u8)> {
         let mut result = Vec::new();
-        for i in 0..crate::sched::MAX_TASKS {
-            unsafe {
-                if let Some(ref task) = crate::sched::TASK_TABLE[i] {
-                    let priority = match task.priority {
-                        crate::sched::Priority::Low => 0,
-                        crate::sched::Priority::Normal => 1,
-                        crate::sched::Priority::High => 2,
-                    };
-                    result.push((task.pid, task.state, task.runtime_ticks, priority));
-                }
-            }
+        for task in crate::sched::snapshot() {
+            let priority = match task.priority {
+                crate::sched::Priority::Low => 0,
+                crate::sched::Priority::Normal => 1,
+                crate::sched::Priority::High => 2,
+            };
+            result.push((task.pid, task.state, task.runtime_ticks, priority));
         }
         result
     }

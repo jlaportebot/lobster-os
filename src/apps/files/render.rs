@@ -56,12 +56,45 @@ pub fn frame(ui: &mut Ui, st: &mut State, client: (u32, u32)) {
     items(ui, &l, st);
     ui.set_view(Rect::new(0, 0, client.0, client.1), (0, 0));
     toolbar(ui, &l, st);
+    if st.search.active || !st.search.query().is_empty() {
+        search_bar(ui, &l, st);
+    }
     sidebar(ui, &l, st);
     status(ui, &l, st);
     drop_feedback(ui, &l, st);
     if let Some(panel) = &st.props {
         props_panel(ui, client, panel);
     }
+}
+
+fn search_bar(ui: &mut Ui, l: &Layout, st: &State) {
+    let th = theme::current();
+    let bar_w = l.toolbar.w.saturating_sub(24).min(260);
+    let bar_x = l.toolbar.right() - bar_w as i32 - 12;
+    let bar = Rect::new(
+        bar_x,
+        l.toolbar.y + 6,
+        bar_w,
+        l.toolbar.h.saturating_sub(12),
+    );
+    ui.fill(bar, th.input_bg);
+    ui.outline(bar, th.input_border_focused);
+    let text = if st.search.query().is_empty() {
+        "Search..."
+    } else {
+        st.search.field.text()
+    };
+    let fg = if st.search.query().is_empty() {
+        th.label_text_dim
+    } else {
+        th.input_text
+    };
+    let style = text::TextStyle {
+        face: Face::Ui,
+        size: LABEL_PX,
+        color: fg,
+    };
+    ui.text_fitted(bar.x + 8, bar.y + 6, bar.w.saturating_sub(16), text, &style);
 }
 
 fn toolbar(ui: &mut Ui, l: &Layout, st: &mut State) {
@@ -242,8 +275,15 @@ fn body(ui: &mut Ui, l: &Layout, st: &State) {
         empty_notice(ui, l);
         return;
     }
+    let filtering = !st.search.query().is_empty();
+    let mut row_idx = 0usize;
     for (i, entry) in st.entries.iter().enumerate() {
-        let cell = layout::item_rect(st.view, i, st.cols, l.body.w).offset(l.body.x, l.body.y);
+        if filtering && !st.search.matches(&entry.name) {
+            continue;
+        }
+        let cell =
+            layout::item_rect(st.view, row_idx, st.cols, l.body.w).offset(l.body.x, l.body.y);
+        row_idx += 1;
         if ui.visible(cell).is_none() {
             continue;
         }

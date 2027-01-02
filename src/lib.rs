@@ -21,6 +21,7 @@ pub mod config;
 pub mod console;
 pub mod ipc;
 pub mod klog;
+pub mod kthreads;
 pub mod memory;
 pub mod mm;
 pub mod net;
@@ -67,10 +68,15 @@ pub mod wm;
 #[cfg(target_arch = "x86_64")]
 pub mod sched {
 
+    #[path = "policy.rs"]
+    pub mod policy;
+    #[path = "timerq.rs"]
+    pub mod timerq;
     #[path = "uaccess.rs"]
     pub mod uaccess;
+    #[path = "waitstate.rs"]
+    pub mod waitstate;
 
-    pub const MAX_TASKS: usize = 32;
     pub const TICK_MS: u64 = 10;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -114,14 +120,63 @@ pub mod sched {
         pub group_count: u32,
     }
 
-    pub static mut TASK_TABLE: [Option<Task>; MAX_TASKS] = [None; MAX_TASKS];
+    static TASKS: std::sync::Mutex<Vec<Option<Task>>> = std::sync::Mutex::new(Vec::new());
+
+    pub fn alloc_task_slot(task: Task) -> usize {
+        let mut table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(idx) = table.iter().position(|s| s.is_none()) {
+            table[idx] = Some(task);
+            return idx;
+        }
+        let idx = table.len();
+        table.push(Some(task));
+        idx
+    }
+
+    pub fn remove_task_slot(idx: usize) -> Option<Task> {
+        let mut table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        table.get_mut(idx)?.take()
+    }
+
+    pub fn with_task<R>(idx: usize, f: impl FnOnce(&Task) -> R) -> Option<R> {
+        let table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        let task = table.get(idx)?.as_ref()?;
+        Some(f(task))
+    }
+
+    pub fn with_task_mut<R>(idx: usize, f: impl FnOnce(&mut Task) -> R) -> Option<R> {
+        let mut table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        let task = table.get_mut(idx)?.as_mut()?;
+        Some(f(task))
+    }
+
+    pub fn for_each_task(mut f: impl FnMut(usize, &Task)) {
+        let table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        for (idx, slot) in table.iter().enumerate() {
+            if let Some(ref task) = slot {
+                f(idx, task);
+            }
+        }
+    }
+
+    pub fn for_each_task_mut(mut f: impl FnMut(usize, &mut Task)) {
+        let mut table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        for (idx, slot) in table.iter_mut().enumerate() {
+            if let Some(ref mut task) = slot {
+                f(idx, task);
+            }
+        }
+    }
+
+    pub fn task_table_len() -> usize {
+        TASKS.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
 
     pub fn find_task_index(pid: Pid) -> Option<usize> {
-        unsafe {
-            TASK_TABLE
-                .iter()
-                .position(|t| t.as_ref().map(|task| task.pid == pid).unwrap_or(false))
-        }
+        let table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        table
+            .iter()
+            .position(|t| t.as_ref().map(|task| task.pid == pid).unwrap_or(false))
     }
 
     pub fn current_pid() -> Pid {
@@ -310,6 +365,14 @@ fn usable_ram_of(dtb: u64) -> crate::memory::ramlist::Ram {
     );
     ram
 }
+
+/// Delay of the first timer tick after boot.
+#[cfg(all(
+    feature = "qemu_raspi5b",
+    target_arch = "aarch64",
+    not(feature = "std")
+))]
+const FIRST_TICK_US: u64 = 500_000;
 
 /// MMU, frame allocator and heap. The RAM lists live in this frame, not in
 /// `kernel_main`'s, because there is no heap for them yet.
@@ -720,6 +783,8 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     // 10. Start scheduler and services
     crate::println!("[sched] Starting scheduler...");
     crate::sched::init();
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    crate::sched::thread::init();
 
     // 11. Initialize SMP (bring up secondary cores)
     crate::println!("[smp] Starting secondary cores...");
@@ -953,21 +1018,11 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     }
     #[cfg(feature = "qemu_raspi5b")]
     {
-        // S3: preemptive ticking via the architectural EL1 physical timer
-        // (the only timer QEMU raspi5b implements; bcm2712 wires CNTP to
-        // GIC PPI 29). First tick delayed 500ms so it lands in the idle
-        // main loop, not mid-boot. The frame-backed exception path makes
-        // EL0-taken ticks safe (the old live-register eret raced nested
-        // exceptions AND the coop-exit wrote past its frame via a u64
-        // element-offset bug — fixed).
-        unsafe {
-            crate::arch::gic::Gic::enable_ppi(29);
-            crate::arch::gic::Gic::set_priority(29, 0x00);
-            crate::arch::gic::Gic::set_config(29, 0b10);
-            crate::arch::gic::Gic::set_priority_mask(0xFF);
-            crate::arch::timer::Timer::enable_arch_timer(500);
-        }
-        crate::sched::set_preempt(true);
+        // The tick is one alarm of the thread timer. First one delayed 500ms
+        // so that it lands in the idle main loop, not mid-boot.
+        #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+        crate::sched::thread::start_tick(FIRST_TICK_US);
+        crate::arch::cpu::enable_irqs();
         crate::println!("[boot] QEMU build: PREEMPTIVE ticks via arch timer (PPI 29, 10ms)");
     }
 
@@ -978,94 +1033,16 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // 17. Run kernel main loop — drive WM and scheduler
     crate::println!("[boot] LobsterOS v0.2.0 initialization complete!");
-    crate::println!("[boot] Entering main loop (WM tick + WFE)...");
+    crate::println!("[boot] Starting the desktop and console threads...");
 
     // Final splash progress — boot is done
     crate::display::splash::update_progress(10, "Boot complete");
 
-    let mut watchdog_counter: u64 = 0;
-    #[cfg(feature = "qemu_raspi5b")]
-    let mut last_timer_tick: u64 = crate::arch::timer::Timer::system_time_us();
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    let _unused_tick_guard: () = ();
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    crate::kthreads::start();
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
     loop {
-        // Drive window manager (runs every iteration on QEMU)
-        let loop_start_us = crate::arch::timer::Timer::system_time_us();
-        crate::wm::tick();
-        crate::sched::preempt::note_main_loop_iteration(crate::arch::ArchTimer::uptime_ms());
-
-        // Drive splash screen (handles transition to desktop)
-        crate::display::splash::tick();
-
-        // S2: run one slice of a ready background EL0 task (if any). The
-        // slice ends at the task's next SYS_SLEEP — control returns here
-        // so the shell and desktop stay fully responsive.
-        crate::sched::run_bg_slices();
-        // S6: periodically reap zombie tasks (frees stacks + windows).
-        static REAP_TICK: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-        if REAP_TICK
-            .fetch_add(1, core::sync::atomic::Ordering::Relaxed)
-            .is_multiple_of(64)
-        {
-            crate::sched::reap_zombies();
-        }
-        // S3: slice returns leave IRQs hard-masked (the cooperative-exit
-        // eret window must be atomic vs the arch timer). Re-enable here
-        // each main-loop iteration if preemption is on.
-        #[cfg(feature = "qemu_raspi5b")]
-        crate::sched::reenable_preempt_irqs();
-
-        // Poll shell for input (cooperative scheduling on QEMU)
-        crate::shell::poll();
-
-        // Cooperative timer tick for QEMU (timer interrupts may not fire)
-        #[cfg(feature = "qemu_raspi5b")]
-        {
-            let now = crate::arch::timer::Timer::system_time_us();
-            if now.saturating_sub(last_timer_tick) >= 1000 {
-                // 1ms tick
-                last_timer_tick = now;
-                crate::sched::on_timer_tick();
-                // Also drive SMP per-core timer accounting
-                let core_id = crate::smp::current_core_id() as usize;
-                crate::smp::runqueue::on_core_timer_tick(core_id);
-                // In cooperative mode, just request a schedule.
-                // The actual context switch happens in the timer IRQ handler
-                // or after a syscall returns. Do NOT call schedule() here
-                // — it does eret (noreturn) and never returns to this loop.
-                crate::sched::request_schedule();
-            }
-        }
-
-        // Pet the watchdog every ~100 iterations (prevents hangs)
-        watchdog_counter += 1;
-        if watchdog_counter >= 100 {
-            #[cfg(not(feature = "qemu_raspi5b"))]
-            crate::drivers::power_mgmt::PowerManager::pet_watchdog();
-            watchdog_counter = 0;
-        }
-
-        let work_end_us = crate::arch::timer::Timer::system_time_us();
-        crate::wm::frame_probe::record(loop_start_us, work_end_us);
-
-        // Wait for interrupt
-        #[cfg(not(feature = "qemu_raspi5b"))]
-        crate::arch::cpu::wfe();
-        #[cfg(feature = "qemu_raspi5b")]
-        {
-            // Frame limiter: hold ~33ms between WM ticks (~30fps) — but WAIT for
-            // the arch-timer tick (WFE) instead of busy-spinning. The 10ms PPI 29
-            // ticks wake the core, so the host CPU no longer burns a full core
-            // in the idle loop (audit Q1f/Q2).
-            const FRAME_INTERVAL_US: u64 = 33_000;
-            let frame_start_us = crate::arch::timer::Timer::system_time_us();
-            let mut now_us = frame_start_us;
-            while now_us.saturating_sub(frame_start_us) < FRAME_INTERVAL_US {
-                // WFI (not WFE): IRQ wake is what we need, and TCG yields the vCPU
-                crate::arch::cpu::wfi();
-                now_us = crate::arch::timer::Timer::system_time_us();
-            }
-        }
+        core::hint::spin_loop();
     }
 }
 

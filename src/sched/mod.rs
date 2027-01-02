@@ -12,20 +12,84 @@
 
 use crate::memory::frame_alloc;
 use crate::memory::{phys_to_virt, PhysAddr, VirtAddr, PAGE_SIZE};
-use crate::net::dhcp;
 use crate::println;
 use core::arch::asm;
 
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+mod arming;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod clock;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+mod context;
+pub mod dispatch;
 pub mod elf;
+pub mod foreground;
 pub mod init;
-pub mod preempt;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod kstack;
+pub mod policy;
 pub mod process;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod schedtest;
 pub mod signal;
 pub mod syscall;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod thread;
+pub mod timerq;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod timetest;
 pub mod uaccess;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod wait;
+pub mod waitstate;
 
-/// Maximum number of concurrent tasks
-pub const MAX_TASKS: usize = 32;
+/// Maximum PID / thread limit reported by sysfs.
+pub const PID_MAX: u64 = 32768;
+
+/// Owned read-only row describing a task, for `ps`, `procfs`, Task Manager,
+/// `vmmap`, session teardown, VFS checks, and user-window ownership checks.
+#[derive(Debug, Clone, Copy)]
+pub struct TaskSnapshot {
+    pub pid: Pid,
+    pub state: TaskState,
+    pub priority: Priority,
+    pub runtime_ticks: u64,
+    pub ttbr0_phys: u64,
+    pub is_user: bool,
+    pub uid: u32,
+    pub euid: u32,
+    pub gid: u32,
+    pub egid: u32,
+    pub nice: i8,
+    pub cpu_id: u64,
+}
+
+/// Snapshot all live tasks as owned rows without exposing internal tables.
+pub fn snapshot() -> alloc::vec::Vec<TaskSnapshot> {
+    let mut rows = alloc::vec::Vec::new();
+    for_each_task(|_slot, t| {
+        rows.push(TaskSnapshot {
+            pid: t.pid,
+            state: t.state,
+            priority: t.priority,
+            runtime_ticks: t.runtime_ticks,
+            ttbr0_phys: t.ttbr0_phys,
+            is_user: t.is_user,
+            uid: t.uid,
+            euid: t.euid,
+            gid: t.gid,
+            egid: t.egid,
+            nice: t.nice,
+            cpu_id: t.cpu_id,
+        });
+    });
+    rows
+}
+
+/// Look up a single task's snapshot by PID.
+pub fn snapshot_of(pid: Pid) -> Option<TaskSnapshot> {
+    snapshot().into_iter().find(|t| t.pid == pid)
+}
 
 /// Default kernel stack size (8 pages = 32KB)
 const KERN_STACK_PAGES: usize = 8;
@@ -108,11 +172,11 @@ pub struct TrapFrame {
     pub spsr: u64, // Saved Program Status Register
 }
 
-/// Q3: FP/SIMD register context for a task (v0–v31 as 128-bit + FPCR + FPSR).
+/// Q3: FP/SIMD register context for a task (v0–v31 as 16 pairs = 512 B + FPCR + FPSR).
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct FpContext {
-    pub q: [[u128; 2]; 32],
+    pub q: [[u128; 2]; 16],
     pub fpcr: u32,
     pub fpsr: u32,
 }
@@ -141,7 +205,7 @@ impl FpContext {
 
     pub const fn zeroed() -> Self {
         Self {
-            q: [[0; 2]; 32],
+            q: [[0; 2]; 16],
             fpcr: 0,
             fpsr: 0,
         }
@@ -398,8 +462,66 @@ pub struct Task {
     pub rr_ticket: u64,
 }
 
-/// Global scheduler state
-pub static mut TASK_TABLE: [Option<Task>; MAX_TASKS] = [const { None }; MAX_TASKS];
+/// Dynamic task table protected by a spinlock.
+static TASKS: crate::sync::Spinlock<alloc::vec::Vec<Option<Task>>> =
+    crate::sync::Spinlock::new(alloc::vec::Vec::new());
+
+/// Insert a task into the first free slot, growing the table dynamically if needed.
+pub fn alloc_task_slot(task: Task) -> usize {
+    let mut table = TASKS.lock();
+    if let Some(idx) = table.iter().position(|slot| slot.is_none()) {
+        table[idx] = Some(task);
+        return idx;
+    }
+    let idx = table.len();
+    table.push(Some(task));
+    idx
+}
+
+/// Remove and return the task at `idx`, if present.
+pub fn remove_task_slot(idx: usize) -> Option<Task> {
+    let mut table = TASKS.lock();
+    table.get_mut(idx)?.take()
+}
+
+/// Read-only access to the task at `idx`.
+pub fn with_task<R>(idx: usize, f: impl FnOnce(&Task) -> R) -> Option<R> {
+    let table = TASKS.lock();
+    let task = table.get(idx)?.as_ref()?;
+    Some(f(task))
+}
+
+/// Mutable access to the task at `idx`.
+pub fn with_task_mut<R>(idx: usize, f: impl FnOnce(&mut Task) -> R) -> Option<R> {
+    let mut table = TASKS.lock();
+    let task = table.get_mut(idx)?.as_mut()?;
+    Some(f(task))
+}
+
+/// Iterate over all populated task slots (read-only).
+pub fn for_each_task(mut f: impl FnMut(usize, &Task)) {
+    let table = TASKS.lock();
+    for (idx, slot) in table.iter().enumerate() {
+        if let Some(ref task) = slot {
+            f(idx, task);
+        }
+    }
+}
+
+/// Iterate over all populated task slots (mutable).
+pub fn for_each_task_mut(mut f: impl FnMut(usize, &mut Task)) {
+    let mut table = TASKS.lock();
+    for (idx, slot) in table.iter_mut().enumerate() {
+        if let Some(ref mut task) = slot {
+            f(idx, task);
+        }
+    }
+}
+
+/// Return the current number of allocated slots in the dynamic task table.
+pub fn task_table_len() -> usize {
+    TASKS.lock().len()
+}
 static mut CURRENT_PID: Pid = 0;
 static mut NEXT_PID: Pid = 1;
 static mut SCHEDULER_ENABLED: bool = false;
@@ -414,22 +536,18 @@ pub fn tick_count() -> u64 {
 /// actively Running (vs Ready/Blocked) across the table, scaled to feel
 /// right for the panel graph.
 pub fn current_cpu_load() -> u32 {
-    unsafe {
-        let mut running = 0u32;
-        let mut total = 0u32;
-        for i in 0..MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[i] {
-                total += 1;
-                if task.state == TaskState::Running {
-                    running += 1;
-                }
-            }
+    let mut running = 0u32;
+    let mut total = 0u32;
+    for_each_task(|_i, task| {
+        total += 1;
+        if task.state == TaskState::Running {
+            running += 1;
         }
-        if total == 0 {
-            return 0;
-        }
-        (running * 100 / total).min(100)
+    });
+    if total == 0 {
+        return 0;
     }
+    (running * 100 / total).min(100)
 }
 
 /// Get current PID
@@ -501,10 +619,8 @@ fn alloc_user_stack() -> Option<(u64, u64)> {
 pub fn init() {
     println!("[sched] Initializing preemptive scheduler...");
 
+    TASKS.lock().clear();
     unsafe {
-        for i in 0..MAX_TASKS {
-            TASK_TABLE[i] = None;
-        }
         CURRENT_PID = 0;
         NEXT_PID = 1;
         SCHEDULER_ENABLED = false;
@@ -609,21 +725,12 @@ pub fn create_kernel_task(entry: fn() -> !, priority: Priority) -> Option<Pid> {
         rr_ticket: 0,
     };
 
-    unsafe {
-        for i in 0..MAX_TASKS {
-            if TASK_TABLE[i].is_none() {
-                TASK_TABLE[i] = Some(task);
-                println!(
-                    "[sched] Kernel task PID {} created (entry={:#018x})",
-                    pid, entry as *const () as u64
-                );
-                return Some(pid);
-            }
-        }
-    }
-
-    println!("[sched] No free task slots!");
-    None
+    let _idx = alloc_task_slot(task);
+    println!(
+        "[sched] Kernel task PID {} created (entry={:#018x})",
+        pid, entry as *const () as u64
+    );
+    Some(pid)
 }
 
 /// Create a user-space process (runs at EL0)
@@ -690,25 +797,14 @@ pub fn create_user_process(entry: u64, ttbr0: u64, priority: Priority) -> Option
         rr_ticket: 0,
     };
 
-    unsafe {
-        for i in 0..MAX_TASKS {
-            if TASK_TABLE[i].is_none() {
-                TASK_TABLE[i] = Some(task);
-                // Initialize credentials for this user process
-                crate::security::init_credentials(i, false);
-                // Add to SMP runqueue so pick_next_task can find it
-                let core_id = crate::smp::current_core_id() as usize;
-                crate::smp::runqueue::enqueue_task(core_id, pid);
-                println!(
-                    "[sched] User process PID {} created (entry={:#018x}, ttbr0={:#010x})",
-                    pid, entry, ttbr0
-                );
-                return Some(pid);
-            }
-        }
-    }
-
-    None
+    let idx = alloc_task_slot(task);
+    // Initialize credentials for this user process
+    crate::security::init_credentials(idx, false);
+    println!(
+        "[sched] User process PID {} created (entry={:#018x}, ttbr0={:#010x})",
+        pid, entry, ttbr0
+    );
+    Some(pid)
 }
 
 /// Time slice in ticks based on priority
@@ -785,30 +881,22 @@ pub fn set_task_argv(pid: Pid, args: &[&str]) -> bool {
         Some(i) => i,
         None => return false,
     };
-    unsafe {
-        let (user_sp, ttbr0) = match &TASK_TABLE[idx] {
-            Some(t) if t.is_user => (t.user_sp, t.ttbr0_phys),
-            _ => return false,
-        };
-        if ttbr0 == 0 {
-            return false;
-        }
-        // The block is written through the target's own page tree.
-        let Some((argc, argv_ptr, block_base)) = write_argv_block(ttbr0, user_sp, args) else {
-            return false;
-        };
-        if let Some(ref mut t) = TASK_TABLE[idx] {
-            t.regs.x0 = argc;
-            t.regs.x1 = argv_ptr;
-            // SP above the whole block (strings end); the program's stack
-            // pushes grow down into fresh stack, not over argv.
-            // SP sits BELOW the whole argv block: the program's stack
-            // pushes grow down from SP and can never overwrite argv
-            // (the classic process-entry layout: argv just above SP).
-            t.regs.sp = block_base & !0xF;
-        }
-        true
-    }
+    let (user_sp, ttbr0) = match with_task(idx, |t| (t.is_user, t.user_sp, t.ttbr0_phys)) {
+        Some((true, sp, root)) if root != 0 => (sp, root),
+        _ => return false,
+    };
+    // The block is written through the target's own page tree.
+    let Some((argc, argv_ptr, block_base)) = write_argv_block(ttbr0, user_sp, args) else {
+        return false;
+    };
+    with_task_mut(idx, |t| {
+        t.regs.x0 = argc;
+        t.regs.x1 = argv_ptr;
+        // SP sits BELOW the whole argv block: the program's stack
+        // pushes grow down from SP and can never overwrite argv.
+        t.regs.sp = block_base & !0xF;
+    })
+    .is_some()
 }
 
 /// Spawn a user process from a file path in the VFS with argv.
@@ -874,90 +962,47 @@ pub fn spawn_init() -> Option<Pid> {
 /// On SMP systems, prefers tasks on the current core's runqueue.
 fn pick_next_task() -> Option<usize> {
     let core_id = crate::smp::current_core_id() as usize;
-
-    // First try: pick from the SMP per-core runqueue
-    if let Some(pid) = crate::smp::runqueue::pick_next_task(core_id) {
-        if pid != 0 {
-            if let Some(idx) = find_task_index(pid) {
+    let cur_pid = unsafe { CURRENT_PID };
+    let table = TASKS.lock();
+    let len = table.len();
+    if len == 0 {
+        return None;
+    }
+    let current_idx = table
+        .iter()
+        .position(|s| s.as_ref().is_some_and(|t| t.pid == cur_pid))
+        .unwrap_or(0);
+    let start = (current_idx + 1) % len;
+    for prio in [Priority::High, Priority::Normal, Priority::Low] {
+        for offset in 0..len {
+            let idx = (start + offset) % len;
+            if let Some(ref task) = table[idx] {
+                if task.state == TaskState::Ready
+                    && task.priority == prio
+                    && (task.affinity & (1 << core_id)) != 0
+                {
+                    return Some(idx);
+                }
+            }
+        }
+    }
+    for offset in 0..len {
+        let idx = (start + offset) % len;
+        if let Some(ref task) = table[idx] {
+            if task.state == TaskState::Ready {
                 return Some(idx);
             }
         }
     }
-
-    // Fallback: global task table scan (for core 0 or when runqueue is empty)
-    unsafe {
-        let current_idx = find_task_index(CURRENT_PID).unwrap_or(0);
-        let start = (current_idx + 1) % MAX_TASKS;
-
-        // First pass: high priority (affinity check)
-        let mut idx = start;
-        for _ in 0..MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[idx] {
-                if task.state == TaskState::Ready
-                    && task.priority == Priority::High
-                    && (task.affinity & (1 << core_id)) != 0
-                {
-                    return Some(idx);
-                }
-            }
-            idx = (idx + 1) % MAX_TASKS;
-        }
-
-        // Second pass: normal priority (affinity check)
-        idx = start;
-        for _ in 0..MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[idx] {
-                if task.state == TaskState::Ready
-                    && task.priority == Priority::Normal
-                    && (task.affinity & (1 << core_id)) != 0
-                {
-                    return Some(idx);
-                }
-            }
-            idx = (idx + 1) % MAX_TASKS;
-        }
-
-        // Third pass: low priority (affinity check)
-        idx = start;
-        for _ in 0..MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[idx] {
-                if task.state == TaskState::Ready
-                    && task.priority == Priority::Low
-                    && (task.affinity & (1 << core_id)) != 0
-                {
-                    return Some(idx);
-                }
-            }
-            idx = (idx + 1) % MAX_TASKS;
-        }
-
-        // Final pass: any ready task regardless of affinity (migration)
-        idx = start;
-        for _ in 0..MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[idx] {
-                if task.state == TaskState::Ready {
-                    return Some(idx);
-                }
-            }
-            idx = (idx + 1) % MAX_TASKS;
-        }
-
-        None
-    }
+    None
 }
 
 /// Find task index by PID
 pub fn find_task_index(pid: Pid) -> Option<usize> {
-    unsafe {
-        for i in 0..MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[i] {
-                if task.pid == pid {
-                    return Some(i);
-                }
-            }
-        }
-    }
-    None
+    let table = TASKS.lock();
+    table
+        .iter()
+        .position(|slot| slot.as_ref().is_some_and(|t| t.pid == pid))
 }
 
 /// Perform a context switch from old task to new task
@@ -971,31 +1016,26 @@ pub unsafe fn do_context_switch() {
     // Save current task context
     if CURRENT_PID != 0 {
         if let Some(idx) = find_task_index(CURRENT_PID) {
-            if let Some(ref mut task) = TASK_TABLE[idx] {
-                // Save current register state
-                // (In a full implementation, registers are saved on the kernel stack
-                // by the exception handler. For simplicity, we save key registers.)
+            with_task_mut(idx, |task| {
                 save_current_context(&mut task.regs);
-
                 if task.state == TaskState::Running {
                     task.state = TaskState::Ready;
                 }
-            }
+            });
         }
     }
 
     // Pick next task
     if let Some(next_idx) = pick_next_task() {
-        if let Some(ref mut task) = TASK_TABLE[next_idx] {
-            let _old_pid = CURRENT_PID;
+        let next_regs = with_task_mut(next_idx, |task| {
             CURRENT_PID = task.pid;
             task.state = TaskState::Running;
             task.time_slice = time_slice_for(task.priority);
-
             enter_address_space(task);
-
-            // Restore context of new task
-            restore_context(&task.regs);
+            task.regs
+        });
+        if let Some(regs) = next_regs {
+            restore_context(&regs);
         }
     }
     // If no ready task, current task continues
@@ -1100,42 +1140,26 @@ pub fn on_timer_tick() {
 
     // Decrement time slice of current task
     if let Some(idx) = find_task_index(current_pid()) {
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[idx] {
-                task.runtime_ticks += 1;
-                if task.time_slice > 0 {
-                    task.time_slice -= 1;
-                }
+        with_task_mut(idx, |task| {
+            task.runtime_ticks += 1;
+            if task.time_slice > 0 {
+                task.time_slice -= 1;
             }
-        }
+        });
     }
-    // Check if time slice expired OR if current PID has no task table entry
-    // (e.g. CURRENT_PID=0 before idle task runs) but ready tasks exist
-    let should_switch = unsafe {
-        if let Some(idx) = find_task_index(current_pid()) {
-            // Current task exists in table — check timeslice
-            if let Some(ref task) = TASK_TABLE[idx] {
-                task.time_slice == 0
-            } else {
-                false
+    let should_switch = if let Some(idx) = find_task_index(current_pid()) {
+        with_task(idx, |task| task.time_slice == 0).unwrap_or(false)
+    } else {
+        let mut found_ready = false;
+        for_each_task(|_i, task| {
+            if task.state == TaskState::Ready {
+                found_ready = true;
             }
-        } else {
-            // Current PID not in task table — switch if any ready task exists
-            let mut found_ready = false;
-            for i in 0..MAX_TASKS {
-                if let Some(ref task) = TASK_TABLE[i] {
-                    if task.state == TaskState::Ready {
-                        found_ready = true;
-                        break;
-                    }
-                }
-            }
-            found_ready
-        }
+        });
+        found_ready
     };
 
-    // Check DHCP lease timers for renewal/rebinding
-    dhcp::lease_tick();
+    // DHCP lease timers are driven by the `net` kernel thread, never in IRQ context.
 
     if should_switch {
         // Request a context switch (will happen on exception return)
@@ -1145,27 +1169,16 @@ pub fn on_timer_tick() {
     }
 }
 
-/// Flag to request a schedule on next exception return
-static mut NEED_SCHEDULE: bool = false;
+/// Request a schedule (no-op: thread scheduler picks next thread on yield/block/wake).
+pub fn request_schedule() {}
 
-/// Request a schedule (sets flag)
-pub fn request_schedule() {
-    unsafe {
-        NEED_SCHEDULE = true;
-    }
-}
-
-/// Check if a schedule is pending
+/// Check if a schedule is pending.
 pub fn schedule_pending() -> bool {
-    unsafe { NEED_SCHEDULE }
+    false
 }
 
-/// Clear schedule flag
-pub fn clear_schedule_flag() {
-    unsafe {
-        NEED_SCHEDULE = false;
-    }
-}
+/// Clear schedule flag (no-op).
+pub fn clear_schedule_flag() {}
 
 /// Enable the scheduler and start running tasks
 pub fn enable() {
@@ -1189,12 +1202,10 @@ pub fn schedule() {
 /// Yield the current task (cooperative)
 pub fn yield_task() {
     if let Some(idx) = find_task_index(current_pid()) {
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[idx] {
-                task.time_slice = 0; // Force reschedule
-                task.state = TaskState::Ready;
-            }
-        }
+        with_task_mut(idx, |task| {
+            task.time_slice = 0; // Force reschedule
+            task.state = TaskState::Ready;
+        });
     }
     request_schedule();
 }
@@ -1202,12 +1213,10 @@ pub fn yield_task() {
 /// Block the current task
 pub fn block_current(reason: &'static str) {
     if let Some(idx) = find_task_index(current_pid()) {
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[idx] {
-                task.state = TaskState::Blocked;
-                println!("[sched] PID {} blocked: {}", task.pid, reason);
-            }
-        }
+        with_task_mut(idx, |task| {
+            task.state = TaskState::Blocked;
+            println!("[sched] PID {} blocked: {}", task.pid, reason);
+        });
     }
     request_schedule();
 }
@@ -1215,13 +1224,11 @@ pub fn block_current(reason: &'static str) {
 /// Unblock a task by PID
 pub fn unblock(pid: Pid) {
     if let Some(idx) = find_task_index(pid) {
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[idx] {
-                if task.state == TaskState::Blocked {
-                    task.state = TaskState::Ready;
-                }
+        with_task_mut(idx, |task| {
+            if task.state == TaskState::Blocked {
+                task.state = TaskState::Ready;
             }
-        }
+        });
     }
 }
 
@@ -1230,19 +1237,17 @@ pub fn exit_current(code: i64) -> ! {
     let pid = current_pid();
     if let Some(idx) = find_task_index(pid) {
         // Release IPC namespace refcount
-        let ns_id = unsafe { TASK_TABLE[idx].as_ref().map(|t| t.ipc_ns).unwrap_or(0) };
+        let ns_id = with_task(idx, |t| t.ipc_ns).unwrap_or(0);
         crate::ipc::ipc_ns_release(ns_id);
 
         // Close all fds
         crate::ipc::close_all_fds(idx);
 
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[idx] {
-                task.state = TaskState::Zombie;
-                task.exit_code = code;
-                println!("[sched] PID {} exited with code {}", pid, code);
-            }
-        }
+        with_task_mut(idx, |task| {
+            task.state = TaskState::Zombie;
+            task.exit_code = code;
+            println!("[sched] PID {} exited with code {}", pid, code);
+        });
     }
     // Force immediate schedule — we never return
     loop {
@@ -1250,478 +1255,107 @@ pub fn exit_current(code: i64) -> ! {
     }
 }
 
-/// Set when a user process exits and we want to return to cooperative mode
-/// instead of looping forever in exit_current.
-static mut COOPERATIVE_EXIT_REQUESTED: bool = false;
+/// Global wait queue signalled whenever an EL0 user process exits.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+static EXIT_WAITQ: wait::WaitQueue = wait::WaitQueue::new();
 
-/// Saved kernel return address — when a user process exits in cooperative mode,
-/// the exception handler sets ELR_EL1 to this and SPSR_EL1 to EL1h so eret
-/// returns to the kernel code that called run_user_process().
-static mut KERNEL_RETURN_ADDR: u64 = 0;
-
-/// True while a cooperative run_and_wait trampoline owns the current
-/// task — used by syscalls (e.g. sleep) to run in "blocking" style
-/// while keeping the rest of the system alive.
-pub fn coop_active() -> bool {
-    unsafe { KERNEL_RETURN_ADDR != 0 }
+/// Notify any waiters (e.g. `wait_for_user`) that a user process exited.
+pub fn notify_process_exit() {
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    EXIT_WAITQ.wake_all();
 }
 
-/// Exit code of the most recently cooperatively-exited user process —
-/// the exception handler copies it into the trap frame's x0 so the resume
-/// trampoline returns it to run_and_wait's caller.
-static mut COOP_EXIT_CODE: i64 = 0;
-
-/// Saved kernel SP at the point run_and_wait was entered — the cooperative
-/// exit path restores it so eret resumes the caller with a sane stack.
-static mut KERNEL_SP: u64 = 0;
-
-/// Saved kernel callee-saved registers (x19-x30) at run_and_wait entry.
-/// eret-into-user clobbers all GPRs; the cooperative exit must restore these
-/// before resuming the caller, or the caller branches through garbage.
-/// (Consumed by the run_and_wait trampoline in the function below.)
+/// Spawn a dedicated kernel thread that executes EL0 process `pid` on its own
+/// 32 KiB guarded kernel stack and enters EL0 via `restore_context`.
 ///
-/// Run a user process synchronously in cooperative mode.
-///
-/// This function:
-/// 1. Saves its own return address (so we can come back after the process exits)
-/// 2. Sets CURRENT_PID to the spawned process
-/// 3. Restores the process's trap frame and does eret into EL0
-/// 4. The user process runs, calls syscalls, eventually calls sys_exit
-/// 5. The exception handler sees cooperative_exit_pending, sets SPSR=EL1h
-/// 6. eret returns to the saved kernel return address — this function returns
-///
-/// Returns the exit code of the user process.
-/// Entry trampoline for cooperative run-and-wait.
-///
-/// Saves the caller's callee-saved registers (x19-x30), SP and LR into
-/// statics, then tail-calls the body. When the user process exits, the
-/// exception handler performs eret back to `.Lcoop_resume` with the same
-/// statics restored, so the caller sees a normal function return with the
-/// exit code in x0.
-///
-/// The caller's IRQ mask state is the same on return as on entry.
-///
-/// # Safety
-/// Called from kernel context at EL1h only.
-#[cfg(target_arch = "aarch64")]
-pub unsafe fn run_and_wait(pid: u64) -> i64 {
-    // The body masks IRQs to enter EL0, and the cooperative exit resumes
-    // with everything masked.
-    let daif = crate::arch::cpu::read_daif();
-    // SAFETY: forwarded caller contract.
-    let code = unsafe { run_and_wait_trampoline(pid) };
-    crate::arch::cpu::irq_restore(daif);
-    code
+/// The thread never returns to a cooperative trampoline: syscalls, blocking,
+/// and timer preemption run on the thread's own kernel stack, and `sys_exit`
+/// marks the task zombie, wakes waiters, and exits the thread.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub fn spawn_user_thread(pid: Pid) -> Option<policy::Tid> {
+    thread::spawn("el0-user", policy::Class::Fair, 0, move || {
+        enter_user_process(pid);
+    })
 }
 
-/// Registers the trampoline saves: x19-x30, then SP.
-const CALLEE_SAVE_WORDS: usize = 13;
-
-/// Written by the trampoline on entry and read back on cooperative exit. A
-/// static of its own because kernel text is not writable.
-#[cfg(target_arch = "aarch64")]
-static mut KERNEL_CALLEE_SAVE: [u64; CALLEE_SAVE_WORDS] = [0; CALLEE_SAVE_WORDS];
-
-#[cfg(target_arch = "aarch64")]
-#[unsafe(naked)]
-unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
-    core::arch::naked_asm!(
-        // Stash callee-saved regs + lr into statics.
-        "adrp x18, {save}",
-        "add x18, x18, :lo12:{save}",
-        "stp x19, x20, [x18, #0]",
-        "stp x21, x22, [x18, #16]",
-        "stp x23, x24, [x18, #32]",
-        "stp x25, x26, [x18, #48]",
-        "stp x27, x28, [x18, #64]",
-        "stp x29, x30, [x18, #80]",
-        "mov x1, sp",
-        "str x1, [x18, #96]", // save SP
-        "bl run_and_wait_body",
-        // Normal return path (body found no task etc.): restore and return.
-        "adrp x18, {save}",
-        "add x18, x18, :lo12:{save}",
-        "ldp x19, x20, [x18, #0]",
-        "ldp x21, x22, [x18, #16]",
-        "ldp x23, x24, [x18, #32]",
-        "ldp x25, x26, [x18, #48]",
-        "ldp x27, x28, [x18, #64]",
-        "ldp x29, x30, [x18, #80]",
-        "ret",
-        // Cooperative-exit resume target: exception handler erets here with
-        // exit code in x0. Restore regs/SP and return to the caller.
-        ".global COOP_RESUME_ADDR",
-        "COOP_RESUME_ADDR:",
-        "adrp x18, {save}",
-        "add x18, x18, :lo12:{save}",
-        "ldp x19, x20, [x18, #0]",
-        "ldp x21, x22, [x18, #16]",
-        "ldp x23, x24, [x18, #32]",
-        "ldp x25, x26, [x18, #48]",
-        "ldp x27, x28, [x18, #64]",
-        "ldp x29, x30, [x18, #80]",
-        "ldr x1, [x18, #96]",
-        "mov sp, x1",
-        "ret",
-        save = sym KERNEL_CALLEE_SAVE,
-    )
-}
-
-/// Address of the cooperative-exit resume label (set at link time via
-/// a small init that stores the label — done by `coop_resume_addr()`).
-static mut COOP_RESUME: u64 = 0;
-
-/// Body of run_and_wait: spawns nothing — the caller spawned the task; we
-/// just eret into it and (on exit) the exception handler resumes the
-/// trampoline. Returns -1 if the task vanished before we could enter it.
-#[no_mangle]
-pub unsafe extern "C" fn run_and_wait_body(_pid: u64) -> i64 {
-    let pid = _pid as Pid;
-    let idx = match find_task_index(pid) {
-        Some(i) => i,
-        None => return -1,
-    };
-
-    // Record the resume address for the exception handler once.
-    unsafe {
-        if COOP_RESUME == 0 {
-            COOP_RESUME = coop_resume_label();
-        }
-        KERNEL_RETURN_ADDR = COOP_RESUME;
-        let sp: u64;
-        core::arch::asm!("mov {}, sp", out(reg) sp);
-        KERNEL_SP = sp;
-    }
-
-    unsafe {
-        CURRENT_PID = pid;
-    }
-
-    unsafe {
-        if let Some(ref mut task) = TASK_TABLE[idx] {
-            task.state = TaskState::Running;
-            task.time_slice = time_slice_for(task.priority);
-            // From here to the eret an IRQ would corrupt ELR_EL1/SPSR_EL1.
-            // EL0 gets its own mask from the task's SPSR.
-            crate::arch::cpu::disable_irqs();
-            preempt::begin_slice();
-            enter_address_space(task);
-            let frame = task.regs;
-
-            // Q3: put the task's FP/SIMD state back in the registers right
-            // before the eret — the kernel's NEON zero-init patterns (struct
-            // clears in memset-like paths) must not leak into user code.
-            task.fp.restore();
-
-            // Restore context — this eret's into EL0 and never returns.
-            // When the process exits, the exception handler erets to the
-            // trampoline's resume label with the exit code in x0.
-            restore_context(&frame);
-        }
-    }
-
-    // Unreachable — restore_context does eret (noreturn).
-    -1
-}
-
-/// Resolve the resume label address (asm helper).
-#[cfg(target_arch = "aarch64")]
-fn coop_resume_label() -> u64 {
-    let addr: u64;
-    unsafe {
-        core::arch::asm!(
-            "ldr {0}, =COOP_RESUME_ADDR",
-            out(reg) addr,
-        );
-    }
-    addr
-}
-
-/// Get the saved kernel return address (called from exception handler)
-pub fn kernel_return_address() -> u64 {
-    unsafe { KERNEL_RETURN_ADDR }
-}
-
-/// Get the saved kernel stack pointer (called from exception handler)
-pub fn kernel_sp() -> u64 {
-    unsafe { KERNEL_SP }
-}
-
-/// Restore saved kernel callee-saved registers (x19-x30) — kept for API
-/// compatibility; the naked trampoline restores them in asm now.
-pub unsafe fn restore_kernel_regs(_regs: *mut u64) {}
-
-/// Check if a cooperative exit was requested (called from exception return path)
-pub fn cooperative_exit_pending() -> bool {
-    unsafe { COOPERATIVE_EXIT_REQUESTED }
-}
-
-/// Record the exit code to deliver through the resume trampoline (x0).
-pub fn set_coop_exit_code(code: i64) {
-    unsafe {
-        COOP_EXIT_CODE = code;
-    }
-}
-
-/// Read the recorded exit code.
-pub fn coop_exit_code() -> i64 {
-    unsafe { COOP_EXIT_CODE }
-}
-
-/// Clear the cooperative exit flag
-pub fn clear_cooperative_exit() {
-    unsafe {
-        COOPERATIVE_EXIT_REQUESTED = false;
-    }
-}
-
-/// Mark that we want cooperative exit — the next exception return should
-/// go back to EL1 kernel mode instead of EL0.
-pub fn request_cooperative_exit() {
-    unsafe {
-        COOPERATIVE_EXIT_REQUESTED = true;
-    }
-}
-
-// ── Sliced cooperative multitasking (S2) ─────────────────────────────
-//
-// Background EL0 apps (spawned with `run <path> &`) never own the CPU
-// outright. Each one runs until its next SYS_SLEEP; the sleep records a
-// wake deadline and requests a SLICE YIELD — the exception handler erets
-// back to the main loop exactly like a cooperative exit, but the task
-// stays Ready instead of exiting. The main loop then picks the next
-// ready background task whose wake time has passed and runs it.
-
-/// Marker value returned through the resume trampoline when a slice ends
-/// (as opposed to a process exit). Distinct from any plausible exit code.
-/// 0x5L1CE = 'slice'-ish marker, outside plausible exit-code range.
-pub const SLICE_YIELD_MARKER: i64 = 0x5E5_0000;
-
-/// Set when a background task's slice should end at the next exception.
-static mut SLICE_YIELD_REQUESTED: bool = false;
-
-/// Set when a cooperative exit should ALSO end the slice loop (task exited).
-pub fn request_slice_yield() {
-    unsafe {
-        SLICE_YIELD_REQUESTED = true;
-    }
-}
-
-pub fn slice_yield_pending() -> bool {
-    unsafe { SLICE_YIELD_REQUESTED }
-}
-
-pub fn clear_slice_yield() {
-    unsafe {
-        SLICE_YIELD_REQUESTED = false;
-    }
-}
-
-/// True when the current cooperative run should return to the main loop
-/// (either the task exited or its slice ended). Called by the exception
-/// handler's centralized exit check — SPSR/ELR are already set for EL1
-/// return there; we only decide whether to mark it as a slice vs exit.
-pub fn slice_mode_active() -> bool {
-    // Sliced only while a background task is the current task.
-    let pid = unsafe { CURRENT_PID };
-    match find_task_index(pid) {
-        Some(idx) => unsafe {
-            match &TASK_TABLE[idx] {
-                Some(t) => t.bg,
-                None => false,
-            }
-        },
-        None => false,
-    }
-}
-
-/// Pick the next background EL0 task to run: among tasks whose wake time
-/// has arrived, the one that ran longest ago (round-robin). Returns its PID.
-pub fn pick_bg_task(now_ms: u64) -> Option<Pid> {
-    static mut NEXT_TICKET: u64 = 1;
-    let mut candidates = [preempt::Candidate {
-        index: 0,
-        wake_ms: 0,
-        ticket: 0,
-    }; MAX_TASKS];
-    let mut count = 0;
-    // SAFETY: single core; the main loop is the only caller and no EL0 task
-    // runs while it walks the table.
-    unsafe {
-        for (i, slot) in TASK_TABLE.iter().enumerate() {
-            let Some(t) = slot else { continue };
-            if t.bg && t.is_user && t.state == TaskState::Ready {
-                candidates[count] = preempt::Candidate {
-                    index: i,
-                    wake_ms: t.wake_ms,
-                    ticket: t.rr_ticket,
-                };
-                count += 1;
-            }
-        }
-        let idx = preempt::pick_round_robin(&candidates[..count], now_ms)?;
-        let t = TASK_TABLE[idx].as_mut()?;
-        t.rr_ticket = NEXT_TICKET;
-        NEXT_TICKET += 1;
-        Some(t.pid)
-    }
-}
-
-/// Run one slice of the next runnable background/foreground task (called
-/// from the main loop). Returns true if a task ran. A slice ends at the
-/// task's next SYS_SLEEP, its exit, or the timer IRQ once the slice budget
-/// is spent — all three resume the main loop through the cooperative-exit
-/// path.
-pub fn run_bg_slices() -> bool {
-    let now = crate::arch::ArchTimer::uptime_ms();
-    let Some(pid) = pick_bg_task(now) else {
-        return false;
-    };
-    // SAFETY: called from the main loop at EL1h with no EL0 task live; the
-    // task was just picked from the table, so it exists and is Ready.
-    let code = unsafe { run_and_wait(pid as u64) };
-    if code as u64 == SLICE_YIELD_MARKER as u64 {
-        mark_slice_ended(pid);
-    } else {
-        println!("[sched] bg PID {} exited with code {}", pid, code);
-        preempt::foreground_note_exit(pid, code);
-    }
-    true
-}
-
-/// A slice ended without the task exiting: make it runnable again and park
-/// CURRENT_PID so main-loop work (and tick accounting) is not billed to it.
-fn mark_slice_ended(pid: Pid) {
-    if let Some(idx) = find_task_index(pid) {
-        // SAFETY: single core, main loop context; no other reference to the
-        // table entry is live across this write.
-        unsafe {
-            if let Some(ref mut t) = TASK_TABLE[idx] {
-                if t.state == TaskState::Running {
-                    t.state = TaskState::Ready;
-                }
-            }
-        }
-    }
-    set_current_pid(0);
-}
-
-/// Save the current EL0 trap frame into the task's register context so a
-/// later run_and_wait resumes exactly where the slice ended.
-/// `regs` is the exception-stack save block (x0-x30 at 0..240, SP_EL0 at
-/// 248). `elr`/`spsr` are the exception-time values (SVC ELR already
-/// points past the svc instruction).
-///
-/// `fp` is the FP/SIMD snapshot taken at IRQ entry; `None` means the vector
-/// registers still hold the task's state (syscall path) and are read live.
-pub unsafe fn save_slice_frame(
-    pid: Pid,
-    regs: *const u64,
-    elr: u64,
-    spsr: u64,
-    fp: Option<&FpSnapshot>,
-) {
+/// Enter EL0 for `pid` on the calling thread's kernel stack. Returns only if
+/// the task vanished before entry.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+fn enter_user_process(pid: Pid) {
     let Some(idx) = find_task_index(pid) else {
         return;
     };
-    let Some(ref mut t) = TASK_TABLE[idx] else {
-        return;
-    };
-    if regs.is_null() {
-        return;
-    }
-    // Q3: snapshot the user's FP/SIMD state before the kernel runs any
-    // vector code on the next slice's behalf.
-    match fp {
-        Some(snap) => t.fp.load_snapshot(snap),
-        None => t.fp.save(),
-    }
-    let f = &mut t.regs;
-    f.x0 = *regs.add(0);
-    f.x1 = *regs.add(1);
-    f.x2 = *regs.add(2);
-    f.x3 = *regs.add(3);
-    f.x4 = *regs.add(4);
-    f.x5 = *regs.add(5);
-    f.x6 = *regs.add(6);
-    f.x7 = *regs.add(7);
-    f.x8 = *regs.add(8);
-    f.x9 = *regs.add(9);
-    f.x10 = *regs.add(10);
-    f.x11 = *regs.add(11);
-    f.x12 = *regs.add(12);
-    f.x13 = *regs.add(13);
-    f.x14 = *regs.add(14);
-    f.x15 = *regs.add(15);
-    f.x16 = *regs.add(16);
-    f.x17 = *regs.add(17);
-    f.x18 = *regs.add(18);
-    f.x19 = *regs.add(19);
-    f.x20 = *regs.add(20);
-    f.x21 = *regs.add(21);
-    f.x22 = *regs.add(22);
-    f.x23 = *regs.add(23);
-    f.x24 = *regs.add(24);
-    f.x25 = *regs.add(25);
-    f.x26 = *regs.add(26);
-    f.x27 = *regs.add(27);
-    f.x28 = *regs.add(28);
-    f.x29 = *regs.add(29);
-    f.x30 = *regs.add(30);
-    t.regs.sp = *regs.add(31);
-    t.regs.elr = elr;
-    t.regs.spsr = spsr;
-}
-
-/// Called from the EL0 timer IRQ: true when the interrupted code was EL0
-/// and the current sliced task has used up its slice budget. IRQs taken at
-/// EL1 never end a slice — kernel code is not preemptible.
-pub fn preempt_slice_due(spsr: u64) -> bool {
-    if !preempt::spsr_is_el0(spsr) || !preempt_enabled() {
-        return false;
-    }
-    if !coop_active() || !slice_mode_active() || cooperative_exit_pending() {
-        return false;
-    }
-    preempt::on_el0_tick()
-}
-
-/// S3: true once `preempt on` has enabled the architectural-timer tick.
-static mut PREEMPT_ON: bool = false;
-
-pub fn set_preempt(on: bool) {
-    unsafe {
-        PREEMPT_ON = on;
-    }
-}
-
-pub fn preempt_enabled() -> bool {
-    unsafe { PREEMPT_ON }
-}
-
-/// Re-enable IRQs if the preempt tick is active. Called from the main
-/// loop after every slice/cooperative return (which leave DAIF masked).
-pub fn reenable_preempt_irqs() {
-    if preempt_enabled() {
-        crate::arch::cpu::enable_irqs();
-    }
-}
-
-/// Mark a task as a background (sliced) EL0 task. It runs one slice per
-/// main-loop iteration until its next SYS_SLEEP, then yields.
-pub fn mark_bg(pid: Pid) -> bool {
-    if let Some(idx) = find_task_index(pid) {
+    set_current_pid(pid);
+    let frame_fp = with_task_mut(idx, |task| {
+        task.state = TaskState::Running;
+        task.time_slice = time_slice_for(task.priority);
+        crate::arch::cpu::disable_irqs();
+        enter_address_space(task);
+        (task.regs, task.fp)
+    });
+    if let Some((frame, fp)) = frame_fp {
+        // SAFETY: `frame` and `fp` belong to this process; IRQs are masked
+        // across the FP restore and `restore_context` (`eret` to EL0).
         unsafe {
-            if let Some(ref mut t) = TASK_TABLE[idx] {
-                if t.is_user {
-                    t.bg = true;
-                    t.wake_ms = 0;
-                    return true;
-                }
-            }
+            fp.restore();
+            restore_context(&frame);
         }
     }
-    false
+}
+
+/// Spawn a kernel thread for `pid` and block the calling thread until `pid`
+/// exits, returning its exit code.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub fn wait_for_user(pid: Pid) -> i64 {
+    if spawn_user_thread(pid).is_none() {
+        return -1;
+    }
+    EXIT_WAITQ.wait_until(|| {
+        find_task_index(pid)
+            .and_then(|idx| with_task(idx, |t| t.state == TaskState::Zombie))
+            .unwrap_or(true)
+    });
+    find_task_index(pid)
+        .and_then(|idx| with_task(idx, |t| t.exit_code))
+        .unwrap_or(-1)
+}
+
+#[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+pub fn wait_for_user(_pid: Pid) -> i64 {
+    -1
+}
+
+/// Mark a task as a background EL0 task and launch it on its own kernel thread.
+pub fn mark_bg(pid: Pid) -> bool {
+    let Some(idx) = find_task_index(pid) else {
+        return false;
+    };
+    let ok = with_task_mut(idx, |t| {
+        if t.is_user {
+            t.bg = true;
+            t.wake_ms = 0;
+            true
+        } else {
+            false
+        }
+    })
+    .unwrap_or(false);
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    if ok {
+        let _ = spawn_user_thread(pid);
+    }
+    ok
+}
+
+/// True while a background EL0 user task exists.
+pub fn has_bg_tasks() -> bool {
+    let mut found = false;
+    for_each_task(|_i, t| {
+        if t.bg && t.is_user {
+            found = true;
+        }
+    });
+    found
 }
 
 /// Kill a task by PID (SIGKILL semantics).
@@ -1735,18 +1369,18 @@ fn terminate_task(pid: Pid, sig: u64) -> bool {
     let Some(idx) = find_task_index(pid) else {
         return false;
     };
-    // SAFETY: single core; callers are the main loop / exception path, so
-    // nothing else holds a reference into the table.
-    unsafe {
-        let Some(ref mut task) = TASK_TABLE[idx] else {
-            return false;
-        };
+    let ok = with_task_mut(idx, |task| {
         task.state = TaskState::Zombie;
         task.exit_code = -(sig as i64);
         task.exit_signal = sig;
+    })
+    .is_some();
+    if !ok {
+        return false;
     }
     println!("[sched] PID {} killed (signal {})", pid, sig);
-    preempt::foreground_note_exit(pid, preempt::status_for_signal(sig));
+    foreground::foreground_note_exit(pid, foreground::status_for_signal(sig));
+    notify_process_exit();
     true
 }
 
@@ -1769,20 +1403,20 @@ pub fn signal_task(pid: Pid, sig: u64) -> KillResult {
     let Some(idx) = find_task_index(pid) else {
         return KillResult::NoSuchTask;
     };
-    // SAFETY: single core read of one table entry.
-    let handler = unsafe {
-        TASK_TABLE[idx]
-            .as_ref()
-            .and_then(|t| t.signal_handlers.get(sig as usize).copied())
+    let handler = with_task(idx, |t| {
+        t.signal_handlers
+            .get(sig as usize)
+            .copied()
             .unwrap_or(signal::SIG_DFL)
-    };
-    match preempt::signal_outcome(sig, handler) {
-        preempt::SignalOutcome::Terminate => {
+    })
+    .unwrap_or(signal::SIG_DFL);
+    match foreground::signal_outcome(sig, handler) {
+        foreground::SignalOutcome::Terminate => {
             terminate_task(pid, sig);
             KillResult::Terminated
         }
-        preempt::SignalOutcome::Ignore => KillResult::Ignored,
-        preempt::SignalOutcome::Queue => {
+        foreground::SignalOutcome::Ignore => KillResult::Ignored,
+        foreground::SignalOutcome::Queue => {
             signal::kill(pid, sig);
             KillResult::Queued
         }
@@ -1793,7 +1427,7 @@ pub fn signal_task(pid: Pid, sig: u64) -> KillResult {
 /// running. Reaps right away so the task's memory and windows are freed
 /// before the prompt returns.
 pub fn interrupt_foreground() -> Option<Pid> {
-    let pid = preempt::foreground_pid()?;
+    let pid = foreground::foreground_pid()?;
     signal_task(pid, signal::SIGINT);
     reap_zombies();
     Some(pid)
@@ -1802,16 +1436,13 @@ pub fn interrupt_foreground() -> Option<Pid> {
 /// Reap zombie tasks (free their resources)
 pub fn reap_zombies() -> usize {
     let mut reaped = 0;
-    for i in 0..MAX_TASKS {
-        // SAFETY: single core, main-loop context; the slot is only read.
-        let is_zombie =
-            unsafe { matches!(&TASK_TABLE[i], Some(t) if t.state == TaskState::Zombie) };
+    let len = task_table_len();
+    for i in 0..len {
+        let is_zombie = with_task(i, |t| t.state == TaskState::Zombie).unwrap_or(false);
         if !is_zombie {
             continue;
         }
-        // SAFETY: as above; the zombie is removed from the table here, so
-        // nothing can reach it while its memory is being freed.
-        if let Some(task) = unsafe { TASK_TABLE[i].take() } {
+        if let Some(task) = remove_task_slot(i) {
             release_task_resources(&task);
             reaped += 1;
         }
@@ -1839,21 +1470,21 @@ fn free_user_address_space(task: &Task) {
     crate::memory::aspace::free_user_root(task.ttbr0_phys);
 }
 
-/// Kill the current user process and force return to kernel cooperative mode.
-/// This prevents re-entering EL0 after a fatal exception (kill-loop fix).
+/// Kill the current user process, wake any waiters, and exit its kernel thread.
 pub fn kill_current_and_exit(code: i64) {
     let pid = current_pid();
     if let Some(idx) = find_task_index(pid) {
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[idx] {
-                task.state = TaskState::Zombie;
-                task.exit_code = code;
-                println!("[sched] PID {} killed (exit code {})", pid, code);
-            }
-        }
+        with_task_mut(idx, |task| {
+            task.state = TaskState::Zombie;
+            task.exit_code = code;
+            println!("[sched] PID {} killed (exit code {})", pid, code);
+        });
     }
-    // Request cooperative exit so eret returns to EL1h kernel mode
-    request_cooperative_exit();
+    foreground::foreground_note_exit(pid, code);
+    notify_process_exit();
+    set_current_pid(0);
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    thread::exit();
 }
 
 /// Print scheduler status
@@ -1863,33 +1494,29 @@ pub fn print_status() {
     println!("[sched] Tick count: {}", tick_count());
     println!("[sched] Enabled: {}", is_enabled());
 
-    unsafe {
-        let mut ready = 0u64;
-        let mut running = 0u64;
-        let mut blocked = 0u64;
-        let mut zombie = 0u64;
+    let mut ready = 0u64;
+    let mut running = 0u64;
+    let mut blocked = 0u64;
+    let mut zombie = 0u64;
 
-        for i in 0..MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[i] {
-                match task.state {
-                    TaskState::Ready => ready += 1,
-                    TaskState::Running => running += 1,
-                    TaskState::Blocked => blocked += 1,
-                    TaskState::Zombie => zombie += 1,
-                    _ => {}
-                }
-                let kind = if task.is_user { "EL0" } else { "EL1" };
-                println!(
-                    "[sched]   PID {} | {} | {:?} | {:?} | ticks={} slice={}",
-                    task.pid, kind, task.state, task.priority, task.runtime_ticks, task.time_slice
-                );
-            }
+    for_each_task(|_i, task| {
+        match task.state {
+            TaskState::Ready => ready += 1,
+            TaskState::Running => running += 1,
+            TaskState::Blocked => blocked += 1,
+            TaskState::Zombie => zombie += 1,
+            _ => {}
         }
+        let kind = if task.is_user { "EL0" } else { "EL1" };
         println!(
-            "[sched] Tasks: {} ready, {} running, {} blocked, {} zombie",
-            ready, running, blocked, zombie
+            "[sched]   PID {} | {} | {:?} | {:?} | ticks={} slice={}",
+            task.pid, kind, task.state, task.priority, task.runtime_ticks, task.time_slice
         );
-    }
+    });
+    println!(
+        "[sched] Tasks: {} ready, {} running, {} blocked, {} zombie",
+        ready, running, blocked, zombie
+    );
 }
 
 /// Print scheduler status using a custom output function.
@@ -1903,52 +1530,48 @@ where
     write_line(&alloc::format!("[sched] Tick count: {}", tick_count()));
     write_line(&alloc::format!("[sched] Enabled: {}", is_enabled()));
 
-    unsafe {
-        let mut ready = 0u64;
-        let mut running = 0u64;
-        let mut blocked = 0u64;
-        let mut zombie = 0u64;
+    let mut ready = 0u64;
+    let mut running = 0u64;
+    let mut blocked = 0u64;
+    let mut zombie = 0u64;
 
-        for i in 0..MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[i] {
-                match task.state {
-                    TaskState::Ready => ready += 1,
-                    TaskState::Running => running += 1,
-                    TaskState::Blocked => blocked += 1,
-                    TaskState::Zombie => zombie += 1,
-                    _ => {}
-                }
-                let kind = if task.is_user { "EL0" } else { "EL1" };
-                write_line(&alloc::format!(
-                    "[sched]   PID {} | {} | {:?} | {:?} | ticks={} slice={} | {}",
-                    task.pid,
-                    kind,
-                    task.state,
-                    task.priority,
-                    task.runtime_ticks,
-                    task.time_slice,
-                    task_mode(task)
-                ));
-            }
+    for_each_task(|_i, task| {
+        match task.state {
+            TaskState::Ready => ready += 1,
+            TaskState::Running => running += 1,
+            TaskState::Blocked => blocked += 1,
+            TaskState::Zombie => zombie += 1,
+            _ => {}
         }
+        let kind = if task.is_user { "EL0" } else { "EL1" };
         write_line(&alloc::format!(
-            "[sched] Tasks: {} ready, {} running, {} blocked, {} zombie",
-            ready,
-            running,
-            blocked,
-            zombie
+            "[sched]   PID {} | {} | {:?} | {:?} | ticks={} slice={} | {}",
+            task.pid,
+            kind,
+            task.state,
+            task.priority,
+            task.runtime_ticks,
+            task.time_slice,
+            task_mode(task)
         ));
-    }
+    });
+    write_line(&alloc::format!(
+        "[sched] Tasks: {} ready, {} running, {} blocked, {} zombie",
+        ready,
+        running,
+        blocked,
+        zombie
+    ));
     write_line(&alloc::format!(
         "[sched] Main loop max gap: {} ms (since last ps)",
-        preempt::take_max_loop_gap_ms()
+        foreground::take_max_loop_gap_ms()
     ));
-    preempt::restart_loop_gap_window();
+    foreground::restart_loop_gap_window();
 }
 
 /// `fg` for the foreground job, `bg` for other sliced tasks, `-` for the rest.
 fn task_mode(task: &Task) -> &'static str {
-    if preempt::foreground_pid() == Some(task.pid) {
+    if foreground::foreground_pid() == Some(task.pid) {
         "fg"
     } else if task.bg {
         "bg"
@@ -1959,33 +1582,28 @@ fn task_mode(task: &Task) -> &'static str {
 
 /// Get task count
 pub fn task_count() -> usize {
-    unsafe { TASK_TABLE.iter().filter(|t| t.is_some()).count() }
+    let mut n = 0;
+    for_each_task(|_i, _t| n += 1);
+    n
 }
 
 /// Find OOM victim — task with the most runtime ticks (excluding idle/init)
 pub fn get_oom_victim() -> Option<Pid> {
-    unsafe {
-        let mut victim_pid: Option<Pid> = None;
-        let mut max_ticks: u64 = 0;
-
-        for i in 0..MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[i] {
-                // Skip PID 0 (idle) and PID 1 (init)
-                if task.pid <= 1 {
-                    continue;
-                }
-                // Only consider Running or Ready tasks
-                if task.state != TaskState::Running && task.state != TaskState::Ready {
-                    continue;
-                }
-                if task.runtime_ticks > max_ticks {
-                    max_ticks = task.runtime_ticks;
-                    victim_pid = Some(task.pid);
-                }
-            }
+    let mut victim_pid: Option<Pid> = None;
+    let mut max_ticks: u64 = 0;
+    for_each_task(|_i, task| {
+        if task.pid <= 1 {
+            return;
         }
-        victim_pid
-    }
+        if task.state != TaskState::Running && task.state != TaskState::Ready {
+            return;
+        }
+        if task.runtime_ticks > max_ticks {
+            max_ticks = task.runtime_ticks;
+            victim_pid = Some(task.pid);
+        }
+    });
+    victim_pid
 }
 
 // ── Program break (brk) management ──
@@ -2013,27 +1631,21 @@ pub fn set_user_brk(new_brk: u64) -> bool {
 /// Get the parent PID of the current process
 pub fn get_parent_pid() -> u64 {
     let pid = current_pid();
-    if let Some(idx) = find_task_index(pid) {
-        unsafe {
-            if let Some(ref task) = TASK_TABLE[idx] {
-                return task.parent_pid;
-            }
-        }
-    }
-    0 // No parent (init process)
+    find_task_index(pid)
+        .and_then(|idx| with_task(idx, |t| t.parent_pid))
+        .unwrap_or(0)
 }
 
 /// Create a new session (setsid syscall)
 pub fn create_session() -> u64 {
     let pid = current_pid();
-    if let Some(idx) = find_task_index(pid) {
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[idx] {
-                task.sid = pid;
-                task.pgid = pid;
-                return pid;
-            }
-        }
-    }
-    u64::MAX // Error
+    let Some(idx) = find_task_index(pid) else {
+        return u64::MAX;
+    };
+    with_task_mut(idx, |task| {
+        task.sid = pid;
+        task.pgid = pid;
+        pid
+    })
+    .unwrap_or(u64::MAX)
 }

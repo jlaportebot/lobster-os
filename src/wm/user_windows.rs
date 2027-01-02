@@ -206,15 +206,8 @@ unsafe fn pixel_ptr(slot: &UserWindow, idx: usize) -> *mut u32 {
 
 /// TTBR0 of the calling task if it is an EL0 process with its own address space.
 fn current_user_ttbr0() -> Option<u64> {
-    let idx = crate::sched::find_task_index(crate::sched::current_pid())?;
-    unsafe {
-        let t = crate::sched::TASK_TABLE[idx].as_ref()?;
-        if t.is_user && t.ttbr0_phys != 0 {
-            Some(t.ttbr0_phys)
-        } else {
-            None
-        }
-    }
+    let t = crate::sched::snapshot_of(crate::sched::current_pid())?;
+    (t.is_user && t.ttbr0_phys != 0).then_some(t.ttbr0_phys)
 }
 
 /// Copy a window title: from the calling EL0 process's memory (page-checked),
@@ -570,11 +563,7 @@ fn unmap_from_owner(pid: u64, user_va: u64, npages: usize) {
     if user_va == 0 {
         return;
     }
-    let Some(idx) = crate::sched::find_task_index(pid) else {
-        return;
-    };
-    // SAFETY: single core; the entry is only read.
-    let ttbr0 = unsafe { crate::sched::TASK_TABLE[idx].as_ref().map(|t| t.ttbr0_phys) };
+    let ttbr0 = crate::sched::snapshot_of(pid).map(|t| t.ttbr0_phys);
     let Some(ttbr0) = ttbr0.filter(|&t| t != 0) else {
         return;
     };

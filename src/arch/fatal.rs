@@ -62,18 +62,10 @@ fn overflowed(sp: u64, stack: &Range<u64>) -> bool {
     sp < stack.start + FRAME_BYTES || sp > stack.end
 }
 
-/// The usable part of this core's kernel stack, above its guard page.
+/// The usable part of the stack this core is running on.
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 fn core_stack(core: usize) -> Range<u64> {
-    extern "C" {
-        static __stack_start: u8;
-        static __stack_end: u8;
-    }
-    let start = core::ptr::addr_of!(__stack_start) as u64;
-    let stride = (core::ptr::addr_of!(__stack_end) as u64 - start) / CORE_COUNT as u64;
-    let bottom = start + core as u64 * stride;
-    // The guard is one page (linker.ld).
-    bottom + PAGE_SIZE..bottom + stride
+    crate::sched::kstack::stack_of_core(core)
 }
 
 /// Host builds have no kernel stack.
@@ -159,11 +151,26 @@ fn report(fault: &Fault, what: &str, core: usize) {
         Serial,
         "\nKERNEL FATAL: {what}\n  ELR={elr:#018x} FAR={far:#018x} SP={sp:#018x}\n  \
          ESR={esr:#018x} SPSR={spsr:#018x} LR={lr:#018x}\n  core={core} pid={pid}\n  \
-         backtrace:"
+         "
     );
+    print_thread(core);
+    Uart10::puts("  backtrace:");
     print_backtrace(sp);
     Uart10::puts("\n  halted\n");
 }
+
+/// The thread that was running.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+fn print_thread(core: usize) {
+    let (number, name) = crate::sched::kstack::running(core);
+    let length = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let name = core::str::from_utf8(&name[..length]).unwrap_or("?");
+    let _ = writeln!(Serial, "thread={number} '{name}'");
+}
+
+/// Host builds have no threads.
+#[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+fn print_thread(_core: usize) {}
 
 /// True when the kernel half maps `va`, so reading it cannot fault.
 fn is_readable(va: u64) -> bool {

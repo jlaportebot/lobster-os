@@ -9,7 +9,7 @@
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::drivers::uart::Uart10;
-use crate::sched::preempt;
+use crate::sched::foreground as preempt;
 
 /// The foreground job was started from the Terminal window (not serial).
 static FROM_GUI: AtomicBool = AtomicBool::new(false);

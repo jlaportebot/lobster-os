@@ -389,6 +389,7 @@ mod tabs {
     const SC_BACKSPACE: u8 = 0x0E;
     const SC_TAB: u8 = 0x0F;
     const SC_F: u8 = 0x21;
+    const SC_O: u8 = 0x18;
     const SC_S: u8 = 0x1F;
     const SC_A: u8 = 0x1E;
     const SC_N: u8 = 0x31;
@@ -404,7 +405,6 @@ mod tabs {
 
     #[derive(Clone, Copy, PartialEq)]
     enum PromptKind {
-        SaveAs,
         Find,
     }
 
@@ -418,6 +418,7 @@ mod tabs {
         active: usize,
         /// Some(..) = prompt mode: keys are redirected to the inline prompt
         prompt: Option<Prompt>,
+        dialog: Option<crate::wm::file_dialog::FileDialog>,
         last_find: String,
         /// Highlighted find match in the active buffer: (line, char col, char len)
         hl: Option<(usize, usize, usize)>,
@@ -429,6 +430,7 @@ mod tabs {
         bufs: Vec::new(),
         active: 0,
         prompt: None,
+        dialog: None,
         last_find: String::new(),
         hl: None,
         msg: None,
@@ -494,7 +496,6 @@ mod tabs {
 
         fn open_prompt(&mut self, kind: PromptKind) {
             let text = match kind {
-                PromptKind::SaveAs => self.bufs[self.active].filename.clone().unwrap_or_default(),
                 PromptKind::Find => self.last_find.clone(),
             };
             self.prompt = Some(Prompt { kind, text });
@@ -574,11 +575,6 @@ mod tabs {
                 SC_ENTER => {
                     let Some(p) = self.prompt.take() else { return };
                     match p.kind {
-                        PromptKind::SaveAs => {
-                            if !p.text.is_empty() {
-                                self.save_active(Some(&p.text));
-                            }
-                        }
                         PromptKind::Find => {
                             if !p.text.is_empty() {
                                 let repeat = self.hl.is_some() && p.text == self.last_find;
@@ -635,11 +631,44 @@ mod tabs {
     }
 
     impl App {
+        fn open_dialog(&mut self, mode: crate::wm::file_dialog::DialogMode, initial_name: &str) {
+            let dir = crate::users::home_path();
+            let mut dlg = crate::wm::file_dialog::FileDialog::new(mode, &dir, initial_name);
+            dlg.populate_from_vfs(&dir);
+            self.dialog = Some(dlg);
+            self.prompt = None;
+            self.msg = None;
+        }
+
+        fn dialog_key(&mut self, scancode: u8, shift: bool) {
+            use crate::wm::file_dialog::DialogAction;
+            let Some(dlg) = self.dialog.as_mut() else {
+                return;
+            };
+            let action = dlg.handle_key(scancode, shift);
+            match action {
+                DialogAction::None => {}
+                DialogAction::Cancel => self.dialog = None,
+                DialogAction::NavigateDir(dir) => dlg.populate_from_vfs(&dir),
+                DialogAction::OpenFile(path) => {
+                    self.dialog = None;
+                    let _ = open_file(&path);
+                }
+                DialogAction::SaveFile(path) => {
+                    self.dialog = None;
+                    self.save_active(Some(&path));
+                }
+            }
+        }
+
         /// Route one key press; false leaves it to the window manager.
         fn route_key(&mut self, scancode: u8) -> bool {
             use crate::usb::hid;
             let shift = hid::shift_held();
-            if self.prompt.is_some() {
+            if self.dialog.is_some() {
+                self.dialog_key(scancode, shift);
+                true
+            } else if self.prompt.is_some() {
                 // Prompt mode: every key goes to the inline prompt
                 self.prompt_key(scancode, shift);
                 true
@@ -671,10 +700,11 @@ mod tabs {
                 SC_N => {
                     self.add();
                 }
-                SC_A => self.open_prompt(PromptKind::SaveAs),
+                SC_O => self.open_dialog(crate::wm::file_dialog::DialogMode::Open, ""),
+                SC_A => self.open_dialog(crate::wm::file_dialog::DialogMode::Save, "untitled.txt"),
                 SC_F => self.open_prompt(PromptKind::Find),
                 SC_S if self.bufs[self.active].filename.is_some() => self.save_active(None),
-                SC_S => self.open_prompt(PromptKind::SaveAs),
+                SC_S => self.open_dialog(crate::wm::file_dialog::DialogMode::Save, "untitled.txt"),
                 SC_C => self.bufs[self.active].copy_current_line(),
                 SC_X => self.bufs[self.active].cut_current_line(),
                 SC_V => self.bufs[self.active].paste_clipboard(),
@@ -1022,7 +1052,6 @@ mod tabs {
             g::draw_rect(fb, cx, py, cw, ROW_H, theme.title_bar_unfocused);
             g::draw_rect(fb, cx, py, cw, 1, theme.menu_border);
             let label = match p.kind {
-                PromptKind::SaveAs => "save as: ",
                 PromptKind::Find => "find: ",
             };
             let avail = max_chars.saturating_sub(label.len() + 1);
@@ -1067,6 +1096,15 @@ mod tabs {
             theme.label_text_dim,
             theme.menu_bg,
         );
+        if let Some(dlg) = a.dialog.as_ref() {
+            if dlg.visible {
+                let dw = cw.min(480);
+                let dh = ch.min(320);
+                let dx = cx + (cw.saturating_sub(dw)) / 2;
+                let dy = cy + (ch.saturating_sub(dh)) / 2;
+                crate::wm::file_dialog_draw::draw(fb, dlg, dx, dy, dw, dh);
+            }
+        }
     }
 
     /// Wheel: scroll the active buffer by `WHEEL_STEP_LINES` lines per
