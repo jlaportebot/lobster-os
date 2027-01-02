@@ -275,8 +275,15 @@ fn body(ui: &mut Ui, l: &Layout, st: &State) {
         empty_notice(ui, l);
         return;
     }
+    let filtering = !st.search.query().is_empty();
+    let mut row_idx = 0usize;
     for (i, entry) in st.entries.iter().enumerate() {
-        let cell = layout::item_rect(st.view, i, st.cols, l.body.w).offset(l.body.x, l.body.y);
+        if filtering && !st.search.matches(&entry.name) {
+            continue;
+        }
+        let cell =
+            layout::item_rect(st.view, row_idx, st.cols, l.body.w).offset(l.body.x, l.body.y);
+        row_idx += 1;
         if ui.visible(cell).is_none() {
             continue;
         }

@@ -35,7 +35,9 @@ pub fn open_index(st: &mut State, i: usize) {
         }
         AssociatedApp::Browser => {
             let url = alloc::format!("file://{path}");
-            let _ = crate::apps::browser::open(&url);
+            if crate::apps::browser::open(&url) == 0 {
+                crate::wm::notifications::error("Browser", "failed to open file in Browser");
+            }
         }
         AssociatedApp::Terminal | AssociatedApp::Unknown => {
             crate::wm::desktop_files::open_path(&path, false);
