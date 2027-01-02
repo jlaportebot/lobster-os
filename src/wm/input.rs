@@ -331,7 +331,7 @@ const SC_LEFT_GUI: u8 = 0x5B;
 const SC_RIGHT_GUI: u8 = 0x5C;
 
 /// Handle a key press event
-fn handle_key_press(scancode: u8, _extended: bool) {
+fn handle_key_press(scancode: u8, extended: bool) {
     // Super+L: lock the session before any other shortcut sees the key.
     if crate::wm::lock::is_lock_chord(scancode, hid::gui_held()) {
         crate::wm::lock::lock();
@@ -435,7 +435,7 @@ fn handle_key_press(scancode: u8, _extended: bool) {
     }
 
     // WM keyboard shortcuts (Super+arrow, Super+D, Alt+F4, Alt+1-4)
-    crate::wm::handle_shortcut(scancode);
+    crate::wm::handle_shortcut_ext(scancode, extended);
 
     // GUI shell: capture typing when the Terminal window is focused.
     // Echoed chars + command output mirror into the window's VT.
