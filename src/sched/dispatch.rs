@@ -279,6 +279,12 @@ impl Dispatch {
         self.run.has_work(now)
     }
 
+    /// Nanosecond end of the throttled realtime budget window, if any.
+    #[must_use]
+    pub fn rt_window_end(&self) -> Option<u64> {
+        self.run.rt_window_end()
+    }
+
     /// Set a deadline.
     pub fn arm(&mut self, deadline: u64, alarm: Alarm) {
         self.alarms.arm(deadline, alarm);

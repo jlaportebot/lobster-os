@@ -183,7 +183,18 @@ pub(super) extern "C" fn thread_start(thread: u64) -> ! {
 
 /// Choose the next thread and hand over what `switch_to` needs.
 fn hand_over(state: &mut State) -> Option<(*mut Context, *const Context)> {
-    let switch = state.dispatch.switch(clock::nanos())?;
+    let now_ns = clock::nanos();
+    let switch = state.dispatch.switch(now_ns)?;
+    // `Dispatch::switch` arms `Alarm::RtBudget` in nanoseconds; convert it to
+    // CNTPCT ticks so it shares the same unit as `Wake`/`Tick` alarms.
+    if let Some(end_ns) = state.dispatch.rt_window_end() {
+        let wait_ns = end_ns.saturating_sub(now_ns);
+        let wait_ticks = clock::ticks_in_us(wait_ns.div_ceil(1_000));
+        state.dispatch.disarm(Alarm::RtBudget);
+        state
+            .dispatch
+            .arm(clock::ticks().saturating_add(wait_ticks), Alarm::RtBudget);
+    }
     state.departed = Some(switch.prev);
     // The reaper frees an entry only after its thread has left the CPU.
     let entry = |tid: Tid| state.threads[tid.slot()].as_ref();

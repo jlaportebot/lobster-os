@@ -80,6 +80,10 @@ mod run {
         let left = frame_sleep(Timer::system_time_us().saturating_sub(started)).0;
         if left > 0 && earliest > 0 {
             let _ = wait::sleep(Duration::from_micros(left));
+        } else {
+            // Never monopolize core 0 when a frame overruns (e.g. under TCG
+            // or heavy drag) and DAMAGE was re-set during the frame.
+            thread::yield_now();
         }
     }
 
