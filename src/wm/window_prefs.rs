@@ -192,6 +192,36 @@ pub fn save_to_disk(prefs: &WindowPrefs) -> Result<(), &'static str> {
         .map_err(|_| "write failed")
 }
 
+/// Process-wide cached preferences (lazily loaded from [`PREFS_PATH`]).
+static CACHE: spin::Mutex<Option<WindowPrefs>> = spin::Mutex::new(None);
+
+/// Look up a remembered window preference, loading from disk on first access.
+#[must_use]
+pub fn lookup_clamped(
+    app_key: &str,
+    screen_w: u32,
+    screen_h: u32,
+    panel_h: u32,
+) -> Option<WindowPref> {
+    let mut guard = CACHE.lock();
+    let prefs = guard.get_or_insert_with(load_from_disk);
+    prefs.get_clamped(app_key, screen_w, screen_h, panel_h)
+}
+
+/// Record `pref` for `app_key` in the cache and persist best-effort to disk.
+pub fn record_and_save(app_key: &str, pref: WindowPref) {
+    if app_key.is_empty() {
+        return;
+    }
+    let snapshot = {
+        let mut guard = CACHE.lock();
+        let prefs = guard.get_or_insert_with(load_from_disk);
+        prefs.set(app_key, pref);
+        prefs.clone()
+    };
+    let _ = save_to_disk(&snapshot);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

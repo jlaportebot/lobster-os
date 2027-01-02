@@ -321,6 +321,21 @@ pub fn init() {
 
 /// Create a new window and return its ID
 pub fn create(x: u32, y: u32, w: u32, h: u32, title: &str) -> Option<u32> {
+    let screen = crate::display::fb::get_info();
+    let (x, y, w, h) = if !title.is_empty() && screen.width > 0 && screen.height > 0 {
+        if let Some(pref) = crate::wm::window_prefs::lookup_clamped(
+            title,
+            screen.width,
+            screen.height,
+            crate::wm::window_prefs::DEFAULT_PANEL_H,
+        ) {
+            (pref.x.max(0) as u32, pref.y.max(0) as u32, pref.w, pref.h)
+        } else {
+            (x, y, w, h)
+        }
+    } else {
+        (x, y, w, h)
+    };
     let mut windows = WINDOWS.lock();
     let mut win_count = WIN_COUNT.lock();
     let mut next_win_id = NEXT_WIN_ID.lock();
@@ -390,6 +405,24 @@ pub fn destroy(id: u32) {
     };
 
     let Some(i) = win_idx else { return };
+
+    // Persist remembered geometry before removing the window.
+    {
+        let windows = WINDOWS.lock();
+        let win = &windows[i];
+        let title_str = core::str::from_utf8(&win.title[..win.title_len]).unwrap_or("");
+        if !title_str.is_empty() {
+            let pref = crate::wm::window_prefs::WindowPref {
+                w: win.w,
+                h: win.h,
+                x: win.x as i32,
+                y: win.y as i32,
+                maximized: win.state == WinState::Maximized,
+            };
+            drop(windows);
+            crate::wm::window_prefs::record_and_save(title_str, pref);
+        }
+    }
 
     // Remove from compositor
     compositor::remove_layer(id);
