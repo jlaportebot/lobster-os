@@ -343,6 +343,12 @@ fn handle_key_press(scancode: u8, _extended: bool) {
     let shift = hid::shift_held();
     let ch = hid::scancode_to_ascii(scancode, shift);
 
+    // Area selection cancel on Escape
+    if scancode == crate::wm::shortcuts::SC_ESC && crate::wm::area_select::cancel() {
+        crate::wm::dirty::mark();
+        return;
+    }
+
     // Modal dialog: consumes all keys when open
     if crate::wm::dialog::is_open() && crate::wm::dialog::handle_key(scancode) {
         crate::wm::dirty::mark();
@@ -494,8 +500,13 @@ fn handle_mouse_move(dx: i16, dy: i16) {
     compositor::set_hardware_cursor_pos(unsafe { CURSOR_X }, unsafe { CURSOR_Y });
     update_cursor_shape();
 
-    // Handle quick settings slider drag
+    // Handle area selection drag
     let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+    if crate::wm::area_select::on_move(cx, cy) {
+        crate::wm::dirty::mark();
+        return;
+    }
+    // Handle quick settings slider drag
     if crate::wm::controls::drag::on_pointer_move(cx, cy) {
         return;
     }
@@ -580,6 +591,13 @@ fn handle_mouse_button(left: bool, right: bool, middle: bool) {
     // pending state stuck.
     if !left && prev_left {
         let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+        if crate::wm::area_select::is_active() {
+            if let Some(rect) = crate::wm::area_select::on_release(cx, cy) {
+                crate::wm::save_screenshot(Some(rect));
+            }
+            crate::wm::dirty::mark();
+            return;
+        }
         // Ends a quick-settings slider drag; a no-op unless that popup is open.
         tray_popups::handle_release(cx, cy);
         crate::wm::controls::drag::end();
@@ -587,6 +605,11 @@ fn handle_mouse_button(left: bool, right: bool, middle: bool) {
     }
 
     let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+
+    if left && !prev_left && crate::wm::area_select::on_press(cx, cy) {
+        crate::wm::dirty::mark();
+        return;
+    }
 
     // Right-click gesture: handled ahead of the routing table.
     if right && !prev_right {

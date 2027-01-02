@@ -351,6 +351,7 @@ fn draw_overlays(target: &FramebufferInfo) {
     crate::wm::popup_list::draw(target);
     crate::wm::context_menu::draw(target);
     crate::wm::dialog::draw(target);
+    crate::wm::area_select::draw(target);
 }
 
 /// Copy a finished rectangle of the back buffer to the device.

@@ -4,6 +4,8 @@
 //! Files app, lock screen and terminal already use. The table lives here as a
 //! pure function so the mapping is host-testable.
 
+/// Set-1 scancode of `Escape`.
+pub(crate) const SC_ESC: u8 = 0x01;
 /// Set-1 scancode of the `1` key (workspaces 1-4 are `0x02..=0x05`).
 pub(crate) const SC_DIGIT_1: u8 = 0x02;
 /// Set-1 scancode of the `4` key.

@@ -145,6 +145,25 @@ pub fn current_rect() -> Option<Rect> {
     STATE.lock().current_rect()
 }
 
+/// Alpha for the subtle translucent fill inside the rubber-band box.
+const SELECTION_FILL_ALPHA: u8 = 48;
+
+/// Draw the rubber-band selection outline over the desktop when dragging.
+pub fn draw(target: &crate::display::fb::FramebufferInfo) {
+    let Some((x, y, w, h)) = current_rect() else {
+        return;
+    };
+    if w == 0 || h == 0 {
+        return;
+    }
+    let accent = crate::wm::theme::accent_color();
+    crate::display::graphics::blend_rect(target, x, y, w, h, accent, SELECTION_FILL_ALPHA);
+    crate::display::graphics::draw_rect_outline(target, x, y, w, h, accent);
+    if w > 2 && h > 2 {
+        crate::display::graphics::draw_rect_outline(target, x + 1, y + 1, w - 2, h - 2, accent);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
