@@ -49,6 +49,7 @@ pub mod dtb;
 pub mod fs;
 #[cfg(target_arch = "aarch64")]
 pub mod pkg;
+pub mod platform;
 #[cfg(target_arch = "aarch64")]
 pub mod sched;
 #[cfg(target_arch = "aarch64")]
@@ -660,6 +661,20 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     // Firmware hands over a physical address.
     let dtb = crate::memory::phys_to_virt(PhysAddr::new(dtb_ptr as u64));
     crate::dtb::parse(dtb.0);
+    let _ = crate::dtb::with_fdt(|fdt| {
+        crate::platform::init_from_fdt(fdt);
+        let b = crate::platform::board();
+        crate::println!(
+            "[platform] kind={:?} uart={:#x} gicd={:#x} cpus={} mem={}MB virtio={} fw_cfg={}",
+            b.kind,
+            b.uart_base,
+            b.gicd_base,
+            b.cpu_count,
+            b.memory_size / (1024 * 1024),
+            b.has_virtio_mmio,
+            b.has_fw_cfg
+        );
+    });
 
     // 3. GIC
     crate::println!("[gic] Initializing GIC-400...");
