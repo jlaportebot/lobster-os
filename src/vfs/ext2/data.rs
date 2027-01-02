@@ -43,7 +43,7 @@ pub(super) fn has_block_map(raw: &RawInode, block_size: usize) -> Result<bool> {
 }
 
 impl Volume {
-    fn split(&mut self, ino: u32) -> Result<(&mut super::alloc::Disk, &mut Node)> {
+    pub(super) fn split(&mut self, ino: u32) -> Result<(&mut super::alloc::Disk, &mut Node)> {
         self.node(ino)?;
         let node = self.nodes.get_mut(&ino).ok_or(Errno::EIO)?;
         Ok((&mut self.disk, node))
@@ -213,7 +213,7 @@ impl Volume {
     }
 
     /// Return blocks whose pointers have been written as gone.
-    fn free_after_barrier(&mut self, freed: &[u32]) -> Result<()> {
+    pub(super) fn free_after_barrier(&mut self, freed: &[u32]) -> Result<()> {
         if freed.is_empty() {
             return Ok(());
         }
