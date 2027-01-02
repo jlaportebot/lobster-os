@@ -258,8 +258,7 @@ pub fn user_cstr_with<M: PhysMem>(
 pub fn current_root() -> Option<u64> {
     let pid = crate::sched::current_pid();
     let idx = crate::sched::find_task_index(pid)?;
-    // SAFETY: the entry is read once by value while the task is running.
-    let root = unsafe { crate::sched::TASK_TABLE[idx].as_ref().map(|t| t.ttbr0_phys) }?;
+    let root = crate::sched::with_task(idx, |t| t.ttbr0_phys)?;
     (root != 0).then_some(root)
 }
 

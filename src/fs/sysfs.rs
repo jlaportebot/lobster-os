@@ -100,12 +100,12 @@ pub fn read_sysfs_entry(entry: SysEntry, param: u64, buf: &mut [u8]) -> usize {
             off
         }
         SysEntry::KernelPidMax => {
-            let mut off = write_u64(buf, 0, sched::MAX_TASKS as u64);
+            let mut off = write_u64(buf, 0, sched::PID_MAX);
             off += write_str(buf, off, "\n");
             off
         }
         SysEntry::KernelThreadsMax => {
-            let mut off = write_u64(buf, 0, sched::MAX_TASKS as u64);
+            let mut off = write_u64(buf, 0, sched::PID_MAX);
             off += write_str(buf, off, "\n");
             off
         }

@@ -158,9 +158,7 @@ pub fn report() -> String {
 fn low_half_roots() -> Vec<(String, u64)> {
     let mut roots = Vec::new();
     roots.push((String::from("loaded"), super::aspace::loaded_root()));
-    // SAFETY: the table is read by value from the running kernel thread.
-    let tasks = unsafe { &*core::ptr::addr_of!(crate::sched::TASK_TABLE) };
-    for task in tasks.iter().flatten() {
+    for task in crate::sched::snapshot() {
         if task.ttbr0_phys != 0 {
             roots.push((format!("pid {}", task.pid), task.ttbr0_phys));
         }

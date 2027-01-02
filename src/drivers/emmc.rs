@@ -34,7 +34,7 @@ use crate::memory::{PhysAddr, VirtAddr};
 const EMMC2_VIRT_BASE: u64 = mmio(EMMC2_PHYS);
 
 /// GIC SPI number for eMMC2 on BCM2712
-const EMMC2_IRQ: u32 = 62;
+const EMMC2_IRQ: crate::arch::gic::SpiId = crate::arch::gic::SpiId(62);
 
 // ─── Clock frequencies ──────────────────────────────────────────────
 const EXTFREQ: u32 = 200_000_000; // Base clock (200 MHz on Pi 5)
@@ -946,7 +946,7 @@ pub unsafe fn handle_interrupt() {
     let irpts = reg_read(INTERRUPT);
     EMMC.interrupt_flags |= irpts;
     reg_write(INTERRUPT, irpts);
-    Gic::end_of_interrupt(EMMC2_IRQ);
+    Gic::end_of_interrupt(EMMC2_IRQ.intid().0);
 }
 
 // ─── BlockDevice implementation ─────────────────────────────────────
@@ -1024,11 +1024,11 @@ pub unsafe fn init() -> Result<SdCardInfo, EmmcError> {
     configure_gpio_pins();
 
     // 2. Register GIC interrupt handler
-    Gic::set_config(EMMC2_IRQ, 0b10); // Edge-triggered
-    Gic::set_priority(EMMC2_IRQ, 0xB0); // Medium priority
-    Gic::set_target(EMMC2_IRQ, 0x01); // Route to core 0
+    Gic::set_config(EMMC2_IRQ.intid(), 0b10); // Edge-triggered
+    Gic::set_priority(EMMC2_IRQ.intid(), 0xB0); // Medium priority
+    Gic::set_target(EMMC2_IRQ.intid(), 0x01); // Route to core 0
     Gic::enable_spi(EMMC2_IRQ);
-    crate::println!("[emmc] GIC SPI {} registered", EMMC2_IRQ);
+    crate::println!("[emmc] GIC SPI {} registered", EMMC2_IRQ.0);
 
     // 3. Reset the eMMC controller
     controller_reset();

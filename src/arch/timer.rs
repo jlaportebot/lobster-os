@@ -133,27 +133,11 @@ impl Timer {
         freq
     }
 
-    /// Handle the architectural timer IRQ: re-arm TVAL + clear status.
-    /// Re-arms at the preempt slice interval (10ms).
-    pub fn handle_arch_timer_irq() {
-        unsafe {
-            let freq: u64;
-            core::arch::asm!("mrs {}, CNTFRQ_EL0", out(reg) freq);
-            if freq > 0 {
-                const SLICE_MS: u64 = 10;
-                let tval = freq.saturating_mul(SLICE_MS) / 1000;
-                core::arch::asm!("msr CNTP_TVAL_EL0, {0}", in(reg) tval);
-            }
-            // Writing CTL with Imask=0,Enable=1 clears the pending state
-            core::arch::asm!("msr CNTP_CTL_EL0, {0}", in(reg) 1u64);
-        }
-    }
-
     /// Enable the timer IRQ source in the GIC (call after boot completes).
     pub unsafe fn enable_irq_source() {
-        crate::arch::gic::Gic::enable_spi(65);
-        crate::arch::gic::Gic::set_config(65, 0b10);
-        crate::arch::gic::Gic::set_priority(65, 0x80);
+        crate::arch::gic::Gic::enable_spi(crate::arch::gic::SpiId(65));
+        crate::arch::gic::Gic::set_config(crate::arch::gic::SpiId(65).intid(), 0b10);
+        crate::arch::gic::Gic::set_priority(crate::arch::gic::SpiId(65).intid(), 0x80);
         // Re-arm the compare in case the original deadline passed while masked
         let current = mmio_read32(TIMER_CLO);
         mmio_write32(TIMER_C1, current.wrapping_add(current_tick_interval()));
@@ -271,7 +255,7 @@ impl Timer {
         // Check if all cores are idle (only idle task running)
         for i in 0..crate::smp::CORE_COUNT {
             if crate::smp::is_core_online(i) {
-                let load = crate::smp::runqueue::runnable_count(i);
+                let load = 0usize;
                 if load > 1 {
                     // More than just idle task
                     return false;

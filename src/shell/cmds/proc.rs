@@ -39,7 +39,72 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: bi_runlevel,
         io: Io::Console,
     },
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    Builtin {
+        names: &["schedtest"],
+        run: bi_schedtest,
+        io: Io::Writes,
+    },
+    Builtin {
+        names: &["frametimes"],
+        run: bi_frametimes,
+        io: Io::Writes,
+    },
 ];
+
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+fn bi_schedtest(ctx: &Ctx) -> i32 {
+    use crate::sched::{schedtest, timetest::Limits};
+    if ctx.args.len() >= 2 && ctx.args[1] == "overflow" {
+        schedtest::overflow();
+        return 1;
+    }
+    let limit = |at: usize, default: u64| {
+        if ctx.args.len() > at {
+            ctx.args[at].parse().ok()
+        } else {
+            Some(default)
+        }
+    };
+    let (Some(late_us), Some(wake_p99_us)) = (limit(1, 2000), limit(2, 200)) else {
+        ctx.out
+            .puts("usage: schedtest [late_us [wake_p99_us] | overflow]\r\n");
+        return 1;
+    };
+    let limits = Limits {
+        late_us,
+        wake_p99_us,
+    };
+    let passed = schedtest::run(limits, &mut |line| {
+        ctx.out.puts(line);
+        ctx.out.puts("\r\n");
+    });
+    let status = i32::from(!passed);
+    ctx.out
+        .puts(&alloc::format!("schedtest: exit status {status}\r\n"));
+    status
+}
+
+fn bi_frametimes(ctx: &Ctx) -> i32 {
+    use crate::wm::frame_probe;
+    if ctx.args.len() >= 2 && ctx.args[1] == "reset" {
+        frame_probe::reset();
+        return 0;
+    }
+    let report = frame_probe::report();
+    let (interval, work) = (report.interval, report.work);
+    ctx.out.puts(&alloc::format!(
+        "frametimes: n={} interval_us p50={} p95={} max={} work_us p50={} p95={} max={}\r\n",
+        report.frames,
+        interval.p50,
+        interval.p95,
+        interval.max,
+        work.p50,
+        work.p95,
+        work.max
+    ));
+    0
+}
 
 pub(in crate::shell) fn cmd_ps(out: &ShellOut) {
     // Use the scheduler's built-in print_status which dumps all tasks
@@ -98,19 +163,18 @@ pub(in crate::shell) fn cmd_preempt(args: &[&str], argc: usize) -> i32 {
                     // bcm2712 wiring: CNTP (EL1 physical timer) → PPI 29.
                     // Enable + priority + edge config.
                     crate::arch::gic::Gic::enable_ppi(29);
-                    crate::arch::gic::Gic::set_priority(29, 0x00);
-                    crate::arch::gic::Gic::set_config(29, 0b10);
+                    crate::arch::gic::Gic::set_priority(crate::arch::gic::IntId(29), 0x00);
+                    crate::arch::gic::Gic::set_config(crate::arch::gic::IntId(29), 0b10);
                     // CRITICAL: QEMU's GIC resets PMR=0 which blocks ALL
                     // delivery (prio < PMR required). Allow all.
                     crate::arch::gic::Gic::set_priority_mask(0xFF);
                     if argc >= 3 && args[2] == "virt" {
                         // Virtual timer (CNTV, PPI 30) — Linux's choice.
                         crate::arch::gic::Gic::enable_ppi(30);
-                        crate::arch::gic::Gic::set_priority(30, 0x00);
-                        crate::arch::gic::Gic::set_config(30, 0b10);
+                        crate::arch::gic::Gic::set_priority(crate::arch::gic::IntId(30), 0x00);
+                        crate::arch::gic::Gic::set_config(crate::arch::gic::IntId(30), 0b10);
                         crate::arch::gic::Gic::set_priority_mask(0xFF);
                         crate::arch::timer::Timer::enable_virt_timer(10);
-                        crate::sched::set_preempt(true);
                         crate::arch::cpu::enable_irqs();
                         Uart10::puts("preempt: VIRTUAL timer ON (PPI 30, 10ms)\r\n");
                     } else if argc >= 3 && args[2] == "notimer" {
@@ -126,14 +190,12 @@ pub(in crate::shell) fn cmd_preempt(args: &[&str], argc: usize) -> i32 {
                         crate::arch::timer::Timer::enable_arch_timer(500);
                         Uart10::puts("preempt: architectural timer ON (PPI 29, 10ms slice)\r\n");
                     }
-                    // Unmask IRQs + record mode for the main loop
-                    crate::sched::set_preempt(true);
+                    // Unmask IRQs for the thread scheduler.
                     crate::arch::cpu::enable_irqs();
                 }
                 "off" => {
                     // Mask the timer IRQ source: CTL Imask=1, Enable=0
                     core::arch::asm!("msr CNTP_CTL_EL0, xzr");
-                    crate::sched::set_preempt(false);
                     Uart10::puts("preempt: architectural timer OFF\r\n");
                 }
                 _ => {
@@ -174,7 +236,7 @@ pub(in crate::shell) fn cmd_python(args: &[&str], argc: usize) -> i32 {
                 crate::println!("python: arguments are ignored; {} is not run", args[1]);
             }
             crate::println!("python: MicroPython REPL spawned as PID {}", pid);
-            let exit_code = unsafe { crate::sched::run_and_wait(pid as u64) };
+            let exit_code = crate::sched::wait_for_user(pid);
             crate::println!("python: interpreter exited with code {}", exit_code);
             0
         }
@@ -203,7 +265,7 @@ pub(in crate::shell) fn cmd_run(args: &[&str], argc: usize) -> i32 {
     let bg = bg || BG_PENDING.swap(false, core::sync::atomic::Ordering::Relaxed);
 
     if !bg {
-        if let Some(busy) = crate::sched::preempt::foreground_pid() {
+        if let Some(busy) = crate::sched::foreground::foreground_pid() {
             crate::println!(
                 "run: foreground job PID {} is still running (Ctrl+C or kill it, or use &)",
                 busy
