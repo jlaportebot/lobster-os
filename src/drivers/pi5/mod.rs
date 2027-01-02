@@ -6,13 +6,17 @@
 
 use crate::sync::spinlock::Spinlock;
 
+pub mod audio;
+pub mod edid;
 pub mod gem;
+pub mod hvs;
 pub mod mip;
 pub mod pcie;
 pub mod rp1;
 pub mod rtc;
 pub mod sdhci;
 pub mod thermal;
+pub mod xhci;
 
 /// Summary of Raspberry Pi 5 hardware blocks discovered at boot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +27,11 @@ pub struct Pi5Devices {
     pub sdhci_base: Option<u64>,
     pub avs_tmon_base: Option<u64>,
     pub rtc_unix_secs: Option<u32>,
+    pub hvs_base: Option<u64>,
+    pub hdmi0_base: Option<u64>,
+    pub iommu_base: Option<u64>,
+    pub xhci0_base: Option<u64>,
+    pub xhci1_base: Option<u64>,
 }
 
 impl Pi5Devices {
@@ -34,6 +43,11 @@ impl Pi5Devices {
         sdhci_base: None,
         avs_tmon_base: None,
         rtc_unix_secs: None,
+        hvs_base: None,
+        hdmi0_base: None,
+        iommu_base: None,
+        xhci0_base: None,
+        xhci1_base: None,
     };
 }
 
@@ -69,12 +83,17 @@ pub fn probe_from_fdt(fdt: &crate::dtb::Fdt<'_>) -> Pi5Devices {
     let mip_base = mip::discover_base(fdt);
     let sdhci_base = sdhci::discover_base(fdt);
     let avs_tmon_base = thermal::discover_base(fdt);
+    let hvs_base = hvs::discover_hvs_base(fdt);
+    let hdmi0_base = hvs::discover_hdmi0_base(fdt);
+    let iommu_base = hvs::discover_iommu_base(fdt);
     let is_compat = crate::platform::board().is_qemu_compat();
     let rp1_bars = if is_compat {
         None
     } else {
         pcie_base.and_then(rp1::probe_bars_mmio)
     };
+    let xhci0_base = rp1_bars.map(|b| b.xhci0_base());
+    let xhci1_base = rp1_bars.map(|b| b.xhci1_base());
     let rtc_unix_secs = if is_compat {
         None
     } else {
@@ -87,6 +106,11 @@ pub fn probe_from_fdt(fdt: &crate::dtb::Fdt<'_>) -> Pi5Devices {
         sdhci_base,
         avs_tmon_base,
         rtc_unix_secs,
+        hvs_base,
+        hdmi0_base,
+        iommu_base,
+        xhci0_base,
+        xhci1_base,
     }
 }
 

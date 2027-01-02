@@ -38,6 +38,12 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: bi_play,
         io: Io::Console,
     },
+    #[cfg(target_arch = "aarch64")]
+    Builtin {
+        names: &["sensors"],
+        run: bi_sensors,
+        io: Io::Console,
+    },
 ];
 
 pub(in crate::shell) fn cmd_audio(args: &[&str], argc: usize, out: &ShellOut) {
@@ -306,6 +312,20 @@ fn bi_play(ctx: &Ctx) -> i32 {
                 e
             )),
         }
+    }
+    0
+}
+
+#[cfg(target_arch = "aarch64")]
+fn bi_sensors(ctx: &Ctx) -> i32 {
+    let out = ctx.out;
+    match crate::drivers::pi5::read_temp_mc() {
+        Some(mc) => out.puts(&alloc::format!("temp: {}.{:03} C\r\n", mc / 1000, (mc % 1000).unsigned_abs())),
+        None => out.puts("temp: unavailable\r\n"),
+    }
+    match crate::drivers::pi5::boot_rtc_secs() {
+        Some(secs) => out.puts(&alloc::format!("rtc_boot_secs: {}\r\n", secs)),
+        None => out.puts("rtc_boot_secs: unavailable\r\n"),
     }
     0
 }

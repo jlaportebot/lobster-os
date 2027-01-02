@@ -211,6 +211,24 @@ impl GemRings {
         self.rx_tail = if is_wrap { 0 } else { idx + 1 };
         Some((idx, len))
     }
+
+    /// Programs `GEM_RXQBASE` and `GEM_TXQBASE` with DMA32 ring addresses and resets indices.
+    ///
+    /// # Safety
+    /// `gem_base` must be a valid mapped RP1 GEM MMIO base and ring addresses must be DMA32 RAM.
+    #[cfg(target_arch = "aarch64")]
+    pub unsafe fn init_rings(&mut self, gem_base: u64, rx_phys: u32, tx_phys: u32) {
+        if gem_base == 0 || rx_phys == 0 || tx_phys == 0 {
+            return;
+        }
+        self.tx_head = 0;
+        self.rx_tail = 0;
+        // SAFETY: Caller guarantees valid mapped RP1 GEM MMIO and DMA32 ring addresses.
+        unsafe {
+            core::ptr::write_volatile((gem_base as usize + GEM_RXQBASE) as *mut u32, rx_phys);
+            core::ptr::write_volatile((gem_base as usize + GEM_TXQBASE) as *mut u32, tx_phys);
+        }
+    }
 }
 
 /// Poll the RP1 Cadence GEM controller for a received Ethernet frame.
