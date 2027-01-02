@@ -6,6 +6,7 @@ use crate::vfs::cache::PageCache;
 use crate::vfs::file::Whence;
 use crate::vfs::fileops::FileOps;
 use crate::vfs::inode::{next_dev, Backing, DirEntry, FileSystem, Inode, InodeOps, FIRST_COOKIE};
+use crate::vfs::page::PageCounts;
 use crate::vfs::types::{Attr, Errno, FileKind, Result, Stat, StatFs};
 use alloc::boxed::Box;
 use alloc::collections::BTreeMap;
@@ -25,14 +26,14 @@ const DEVFS_MAGIC: u64 = 0x0102_1994;
 pub trait DevNode: Send + Sync + 'static {
     fn open(&self) -> Result<Box<dyn FileOps>>;
     fn kind(&self) -> FileKind {
-        FileKind::CharDev
+        FileKind::CharDevice
     }
     fn rdev(&self) -> u64 {
         0
     }
     fn mode(&self) -> u32 {
         match self.kind() {
-            FileKind::BlockDev => DEV_BLOCK_MODE,
+            FileKind::BlockDevice => DEV_BLOCK_MODE,
             _ => DEV_CHAR_MODE,
         }
     }
@@ -66,22 +67,19 @@ impl DevFs {
             by_name: BTreeMap::new(),
             next_ino: ROOT_INO + 1,
         }));
-        let root_ops = Arc::new(DevRootOps {
+        let root_ops = Box::new(DevRootOps {
             inner: inner.clone(),
         });
-        let root_attr = Attr {
-            mode: DEV_DIR_MODE,
-            nlink: 2,
-            ..Attr::default()
-        };
+        let root_attr = Attr::new(FileKind::Directory, DEV_DIR_MODE, 0, 0, 0);
         let root = Inode::new(
-            dev,
-            ROOT_INO,
-            FileKind::Dir,
+            (dev, ROOT_INO),
             root_attr,
             root_ops,
-            Backing::None,
-            &cache,
+            cache.clone(),
+            Backing::Memory {
+                counts: Arc::new(PageCounts::default()),
+                max_pages: 0,
+            },
         );
         let fs = Arc::new(DevFs {
             dev,
@@ -107,14 +105,19 @@ impl DevFs {
         inner.next_ino += 1;
         let cookie = FIRST_COOKIE + ino;
         let kind = node.kind();
-        let attr = Attr {
-            mode: node.mode(),
-            nlink: 1,
-            rdev: node.rdev(),
-            ..Attr::default()
-        };
-        let ops = Arc::new(DevFileInodeOps { node: node.clone() });
-        let inode = Inode::new(self.dev, ino, kind, attr, ops, Backing::None, &self.cache);
+        let mut attr = Attr::new(kind, node.mode(), 0, 0, 0);
+        attr.rdev = node.rdev();
+        let ops = Box::new(DevFileInodeOps { node: node.clone() });
+        let inode = Inode::new(
+            (self.dev, ino),
+            attr,
+            ops,
+            self.cache.clone(),
+            Backing::Memory {
+                counts: Arc::new(PageCounts::default()),
+                max_pages: 0,
+            },
+        );
         inner.by_name.insert(
             String::from(name),
             RegisteredDev {
@@ -146,14 +149,14 @@ impl FileSystem for DevFs {
 
     fn statfs(&self) -> Result<StatFs> {
         Ok(StatFs {
-            kind: DEVFS_MAGIC,
-            block_size: 4096,
+            magic: DEVFS_MAGIC,
+            bsize: 4096,
             blocks: 0,
-            blocks_free: 0,
-            blocks_avail: 0,
+            bfree: 0,
+            bavail: 0,
             files: self.device_count() as u64,
-            files_free: 0,
-            name_max: 255,
+            ffree: 0,
+            namelen: 255,
         })
     }
 

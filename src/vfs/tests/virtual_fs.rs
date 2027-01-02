@@ -6,11 +6,11 @@ use crate::vfs::devfs::{DevFs, DevNode};
 use crate::vfs::fileops::FileOps;
 use crate::vfs::inode::{FileSystem, FIRST_COOKIE};
 use crate::vfs::mount::MountFlags;
-use crate::vfs::page::HostFrames;
+use crate::vfs::page::HeapFrames;
 use crate::vfs::procfs::{ProcEntry, ProcFs, ProcProvider};
 use crate::vfs::sysfs::{SysAttr, SysFs};
 use crate::vfs::tmpfs::TmpFs;
-use crate::vfs::types::{Errno, FileKind, Result};
+use crate::vfs::types::{Clock, Errno, FileKind, Result};
 use crate::vfs::Vfs;
 use crate::vfs::DEFAULT_DENTRY_LIMIT;
 use alloc::boxed::Box;
@@ -23,8 +23,19 @@ use core::sync::atomic::{AtomicU64, Ordering};
 
 const TEST_CACHE_BYTES: usize = 64 * 4096;
 
+struct ZeroClock;
+
+impl Clock for ZeroClock {
+    fn now_ns(&self) -> u64 {
+        0
+    }
+}
+
 fn make_vfs() -> (Vfs, Arc<PageCache>) {
-    let cache = Arc::new(PageCache::new(Box::new(HostFrames), TEST_CACHE_BYTES));
+    let cache = PageCache::new(
+        Box::new(HeapFrames::new(TEST_CACHE_BYTES / 4096)),
+        Arc::new(ZeroClock),
+    );
     let root = TmpFs::new(cache.clone(), None);
     let vfs = Vfs::new(
         cache.clone(),
@@ -45,7 +56,7 @@ impl ProcProvider for CounterProc {
         vec![ProcEntry {
             name: String::from("counter"),
             ino: 2,
-            kind: FileKind::File,
+            kind: FileKind::Regular,
         }]
     }
 

@@ -5,6 +5,7 @@ use crate::sync::spinlock::Spinlock;
 use crate::vfs::cache::PageCache;
 use crate::vfs::fileops::FileOps;
 use crate::vfs::inode::{next_dev, Backing, DirEntry, FileSystem, Inode, InodeOps, FIRST_COOKIE};
+use crate::vfs::page::PageCounts;
 use crate::vfs::procfs::ProcFileOps;
 use crate::vfs::types::{Attr, Errno, FileKind, Result, StatFs};
 use alloc::boxed::Box;
@@ -51,8 +52,8 @@ impl SysNode {
 
     fn kind(&self) -> FileKind {
         match self {
-            SysNode::Dir { .. } => FileKind::Dir,
-            SysNode::Attr { .. } => FileKind::File,
+            SysNode::Dir { .. } => FileKind::Directory,
+            SysNode::Attr { .. } => FileKind::Regular,
         }
     }
 }
@@ -80,25 +81,22 @@ impl SysFs {
             },
             next_ino: ROOT_INO + 1,
         }));
-        let root_ops = Arc::new(SysDirOps {
+        let root_ops = Box::new(SysDirOps {
             dev,
             cache: cache.clone(),
             inner: inner.clone(),
             path: Vec::new(),
         });
-        let root_attr = Attr {
-            mode: SYS_DIR_MODE,
-            nlink: 2,
-            ..Attr::default()
-        };
+        let root_attr = Attr::new(FileKind::Directory, SYS_DIR_MODE, 0, 0, 0);
         let root = Inode::new(
-            dev,
-            ROOT_INO,
-            FileKind::Dir,
+            (dev, ROOT_INO),
             root_attr,
             root_ops,
-            Backing::None,
-            &cache,
+            cache.clone(),
+            Backing::Memory {
+                counts: Arc::new(PageCounts::default()),
+                max_pages: 0,
+            },
         );
         Arc::new(SysFs {
             dev,
@@ -172,14 +170,14 @@ impl FileSystem for SysFs {
 
     fn statfs(&self) -> Result<StatFs> {
         Ok(StatFs {
-            kind: SYSFS_MAGIC,
-            block_size: 4096,
+            magic: SYSFS_MAGIC,
+            bsize: 4096,
             blocks: 0,
-            blocks_free: 0,
-            blocks_avail: 0,
+            bfree: 0,
+            bavail: 0,
             files: 0,
-            files_free: 0,
-            name_max: 255,
+            ffree: 0,
+            namelen: 255,
         })
     }
 
@@ -221,43 +219,37 @@ impl InodeOps for SysDirOps {
             } else {
                 SYS_FILE_MODE
             };
-            let ops = Arc::new(SysAttrInodeOps { attr });
-            let meta = Attr {
-                mode,
-                nlink: 1,
-                ..Attr::default()
-            };
+            let ops = Box::new(SysAttrInodeOps { attr });
+            let meta = Attr::new(FileKind::Regular, mode, 0, 0, 0);
             Ok(Inode::new(
-                self.dev,
-                ino,
-                FileKind::File,
+                (self.dev, ino),
                 meta,
                 ops,
-                Backing::None,
-                &self.cache,
+                self.cache.clone(),
+                Backing::Memory {
+                    counts: Arc::new(PageCounts::default()),
+                    max_pages: 0,
+                },
             ))
         } else {
             let mut next_path = self.path.clone();
             next_path.push(String::from(name));
-            let ops = Arc::new(SysDirOps {
+            let ops = Box::new(SysDirOps {
                 dev: self.dev,
                 cache: self.cache.clone(),
                 inner: self.inner.clone(),
                 path: next_path,
             });
-            let meta = Attr {
-                mode: SYS_DIR_MODE,
-                nlink: 2,
-                ..Attr::default()
-            };
+            let meta = Attr::new(FileKind::Directory, SYS_DIR_MODE, 0, 0, 0);
             Ok(Inode::new(
-                self.dev,
-                ino,
-                FileKind::Dir,
+                (self.dev, ino),
                 meta,
                 ops,
-                Backing::None,
-                &self.cache,
+                self.cache.clone(),
+                Backing::Memory {
+                    counts: Arc::new(PageCounts::default()),
+                    max_pages: 0,
+                },
             ))
         }
     }

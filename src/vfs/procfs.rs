@@ -7,6 +7,7 @@ use crate::vfs::dentry::Dentry;
 use crate::vfs::file::Whence;
 use crate::vfs::fileops::FileOps;
 use crate::vfs::inode::{next_dev, Backing, DirEntry, FileSystem, Inode, InodeOps, FIRST_COOKIE};
+use crate::vfs::page::PageCounts;
 use crate::vfs::types::{Attr, Errno, FileKind, Result, Stat, StatFs};
 use alloc::boxed::Box;
 use alloc::string::String;
@@ -44,24 +45,21 @@ pub struct ProcFs {
 impl ProcFs {
     pub fn new(cache: Arc<PageCache>, provider: Arc<dyn ProcProvider>) -> Arc<Self> {
         let dev = next_dev();
-        let root_ops = Arc::new(ProcRootOps {
+        let root_ops = Box::new(ProcRootOps {
             dev,
             cache: cache.clone(),
             provider,
         });
-        let root_attr = Attr {
-            mode: PROC_DIR_MODE,
-            nlink: 2,
-            ..Attr::default()
-        };
+        let root_attr = Attr::new(FileKind::Directory, PROC_DIR_MODE, 0, 0, 0);
         let root = Inode::new(
-            dev,
-            ROOT_INO,
-            FileKind::Dir,
+            (dev, ROOT_INO),
             root_attr,
             root_ops,
-            Backing::None,
-            &cache,
+            cache.clone(),
+            Backing::Memory {
+                counts: Arc::new(PageCounts::default()),
+                max_pages: 0,
+            },
         );
         Arc::new(ProcFs { root })
     }
@@ -74,14 +72,14 @@ impl FileSystem for ProcFs {
 
     fn statfs(&self) -> Result<StatFs> {
         Ok(StatFs {
-            kind: PROC_SUPER_MAGIC,
-            block_size: 4096,
+            magic: PROC_SUPER_MAGIC,
+            bsize: 4096,
             blocks: 0,
-            blocks_free: 0,
-            blocks_avail: 0,
+            bfree: 0,
+            bavail: 0,
             files: 0,
-            files_free: 0,
-            name_max: 255,
+            ffree: 0,
+            namelen: 255,
         })
     }
 
@@ -108,28 +106,26 @@ impl InodeOps for ProcRootOps {
     fn lookup(&self, _dir: &Inode, name: &[u8]) -> Result<Arc<Inode>> {
         let name = core::str::from_utf8(name).map_err(|_| Errno::ENOENT)?;
         let entry = self.provider.lookup(name).ok_or(Errno::ENOENT)?;
-        let attr = Attr {
-            mode: if entry.kind == FileKind::Dir {
-                PROC_DIR_MODE
-            } else {
-                PROC_FILE_MODE
-            },
-            nlink: if entry.kind == FileKind::Dir { 2 } else { 1 },
-            ..Attr::default()
+        let mode = if entry.kind == FileKind::Directory {
+            PROC_DIR_MODE
+        } else {
+            PROC_FILE_MODE
         };
-        let ops = Arc::new(ProcFileInodeOps {
+        let attr = Attr::new(entry.kind, mode, 0, 0, 0);
+        let ops = Box::new(ProcFileInodeOps {
             name: entry.name,
             ino: entry.ino,
             provider: self.provider.clone(),
         });
         Ok(Inode::new(
-            self.dev,
-            entry.ino,
-            entry.kind,
+            (self.dev, entry.ino),
             attr,
             ops,
-            Backing::None,
-            &self.cache,
+            self.cache.clone(),
+            Backing::Memory {
+                counts: Arc::new(PageCounts::default()),
+                max_pages: 0,
+            },
         ))
     }
 
