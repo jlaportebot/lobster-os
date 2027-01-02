@@ -291,6 +291,21 @@ unsafe fn is_slot_on_freelist(hdr: *const SlabHeader, obj_size: usize, target: u
     false
 }
 
+unsafe fn release_empty_slab_page(class: &mut SizeClass, hdr: *mut SlabHeader) {
+    // SAFETY: exclusive access under `SLAB.lock`.
+    unsafe {
+        unlink_partial(class, hdr);
+        (*hdr).magic = 0;
+    }
+    class.active_pages -= 1;
+    if let Some(pa) = virt_to_phys(VirtAddr::new(hdr as u64)) {
+        if let Some(desc) = page::desc_for_phys(pa) {
+            desc.clear_flag(FLAG_SLAB);
+        }
+        buddy::free_frames(pa, 0);
+    }
+}
+
 unsafe fn free_to_slab(state: &mut SlabState, hdr: *mut SlabHeader, ptr: *mut u8) {
     // SAFETY: caller holds `SLAB.lock` and validated `FLAG_SLAB` + `SLAB_MAGIC`.
     let class_idx = unsafe { (*hdr).class_idx as usize };
@@ -317,28 +332,15 @@ unsafe fn free_to_slab(state: &mut SlabState, hdr: *mut SlabHeader, ptr: *mut u8
         (*hdr).freelist = slot_idx;
         (*hdr).in_use -= 1;
     }
-
     let class = &mut state.classes[class_idx];
     class.in_use_objs -= 1;
     SLAB_BYTES_IN_USE.fetch_sub(obj_size, Ordering::Relaxed);
-
     if was_full {
         // SAFETY: `hdr` transitioned from full to partial.
         unsafe { push_partial(class, hdr) };
     }
-    // SAFETY: exclusive access under `SLAB.lock`.
     if unsafe { (*hdr).in_use == 0 } && class.active_pages > 1 {
-        unsafe {
-            unlink_partial(class, hdr);
-            (*hdr).magic = 0;
-        }
-        class.active_pages -= 1;
-        if let Some(pa) = virt_to_phys(VirtAddr::new(hdr as u64)) {
-            if let Some(desc) = page::desc_for_phys(pa) {
-                desc.clear_flag(FLAG_SLAB);
-            }
-            buddy::free_frames(pa, 0);
-        }
+        unsafe { release_empty_slab_page(class, hdr) };
     }
 }
 
@@ -422,6 +424,26 @@ pub unsafe fn alloc(layout: Layout) -> *mut u8 {
 }
 
 /// Free memory previously returned by [`alloc`]. O(1) for slab and buddy paths.
+unsafe fn dealloc_slab_ptr(ptr: *mut u8) {
+    let page_base = (ptr as usize) & !(PAGE_SIZE as usize - 1);
+    let hdr = page_base as *mut SlabHeader;
+    let is_slab = virt_to_phys(VirtAddr::new(page_base as u64))
+        .and_then(page::desc_for_phys)
+        .is_some_and(|d| d.has_flag(FLAG_SLAB));
+    // SAFETY: `is_slab` guarantees `hdr` is a valid linear-mapped slab page.
+    if is_slab && unsafe { (*hdr).magic == SLAB_MAGIC } {
+        let daif = SLAB.lock.lock();
+        // SAFETY: protected by `SLAB.lock`.
+        unsafe { free_to_slab(&mut *SLAB.state.get(), hdr, ptr) };
+        SLAB.lock.unlock(daif);
+        TOTAL_FREES.fetch_add(1, Ordering::Relaxed);
+        return;
+    }
+    debug_assert!(false, "[slab] invalid slab free of {ptr:p}");
+    println!("[slab] refused invalid slab free of {ptr:p}");
+}
+
+/// Free a previously allocated block back to the slab, buddy, or vmalloc pool.
 ///
 /// # Safety
 /// `ptr` must be null or a live pointer returned by [`alloc`] with matching `layout`.
@@ -430,22 +452,7 @@ pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
         return;
     }
     if class_for_layout(layout).is_some() {
-        let page_base = (ptr as usize) & !(PAGE_SIZE as usize - 1);
-        let hdr = page_base as *mut SlabHeader;
-        let is_slab = virt_to_phys(VirtAddr::new(page_base as u64))
-            .and_then(page::desc_for_phys)
-            .is_some_and(|d| d.has_flag(FLAG_SLAB));
-        // SAFETY: `is_slab` guarantees `hdr` is a valid linear-mapped slab page.
-        if is_slab && unsafe { (*hdr).magic == SLAB_MAGIC } {
-            let daif = SLAB.lock.lock();
-            // SAFETY: protected by `SLAB.lock`.
-            unsafe { free_to_slab(&mut *SLAB.state.get(), hdr, ptr) };
-            SLAB.lock.unlock(daif);
-            TOTAL_FREES.fetch_add(1, Ordering::Relaxed);
-            return;
-        }
-        debug_assert!(false, "[slab] invalid slab free of {ptr:p}");
-        println!("[slab] refused invalid slab free of {ptr:p}");
+        unsafe { dealloc_slab_ptr(ptr) };
         return;
     }
     let need = layout.size().max(layout.align());

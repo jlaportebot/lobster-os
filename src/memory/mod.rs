@@ -121,9 +121,8 @@ pub const fn virt_to_phys(vaddr: VirtAddr) -> Option<PhysAddr> {
 /// Kernel image virtual addresses (identity-mapped at first, then switched)
 pub const KERNEL_IMAGE_START: u64 = 0xFFFF_8000_0008_0000;
 
-/// Heap area: 256MB starting after kernel image area
+/// Virtual address base for dynamically mapped kernel vmalloc spans.
 pub const HEAP_START: u64 = 0xFFFF_9000_0000_0000;
-pub const HEAP_SIZE: u64 = 256 * 1024 * 1024; // 256 MB
 
 /// Device memory (MMIO) is mapped at a fixed high address
 pub const DEVICE_MAP_START: u64 = 0xFFFF_C000_0000_0000;

@@ -255,38 +255,55 @@ fn flush_page(va: u64) {
     crate::arch::cpu::isb();
 }
 
+static KERNEL_PT_LOCK: crate::memory::buddy::IrqSpinLock = crate::memory::buddy::IrqSpinLock::new();
+
 /// Write the descriptor of one kernel page, splitting a block if needed.
-fn set_kernel_page(va: u64, descriptor: u64) {
+/// Caller must hold `KERNEL_PT_LOCK`.
+fn set_kernel_page_locked(va: u64, descriptor: u64) {
     if paging::set_page(&mut KernelPool, kernel_root_phys(), va, descriptor).is_none() {
         println!("[mmu] cannot map {va:#x}");
     }
     flush_page(va);
 }
 
+/// Software page table walk without acquiring `KERNEL_PT_LOCK`.
+fn translate_locked(va: u64) -> Option<u64> {
+    let (entry, level) = paging::lookup(&KernelPool, kernel_root_phys(), va)?;
+    let offset_mask = paging::level_size(level) - 1;
+    Some((entry & OUT_MASK & !offset_mask) | (va & offset_mask))
+}
+
 /// Map a page after MMU is enabled
 pub unsafe fn map_page_virt(va: u64, pa: u64, flags: u64) {
-    set_kernel_page(va, pa | flags);
+    let irq = KERNEL_PT_LOCK.lock();
+    set_kernel_page_locked(va, pa | flags);
+    KERNEL_PT_LOCK.unlock(irq);
 }
 
 /// Unmap a page after MMU is enabled
 pub unsafe fn unmap_page_virt(va: u64) {
-    if translate(va).is_some() {
-        set_kernel_page(va, 0);
+    let irq = KERNEL_PT_LOCK.lock();
+    if translate_locked(va).is_some() {
+        set_kernel_page_locked(va, 0);
     }
+    KERNEL_PT_LOCK.unlock(irq);
 }
 
 /// Change protection flags on a mapped page
 pub unsafe fn protect_page_virt(va: u64, flags: u64) {
-    if let Some(pa) = translate(va) {
-        set_kernel_page(va, (pa & OUT_MASK) | flags);
+    let irq = KERNEL_PT_LOCK.lock();
+    if let Some(pa) = translate_locked(va) {
+        set_kernel_page_locked(va, (pa & OUT_MASK) | flags);
     }
+    KERNEL_PT_LOCK.unlock(irq);
 }
 
 /// Software page table walk — translate VA → PA
 pub unsafe fn translate(va: u64) -> Option<u64> {
-    let (entry, level) = paging::lookup(&KernelPool, kernel_root_phys(), va)?;
-    let offset_mask = paging::level_size(level) - 1;
-    Some((entry & OUT_MASK & !offset_mask) | (va & offset_mask))
+    let irq = KERNEL_PT_LOCK.lock();
+    let res = translate_locked(va);
+    KERNEL_PT_LOCK.unlock(irq);
+    res
 }
 
 /// Remap `[pa, pa + size)` of the linear map as Normal Non-cacheable.

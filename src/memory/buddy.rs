@@ -619,6 +619,23 @@ fn try_push_cached_frame(paddr: PhysAddr, desc: &PageDesc) -> Result<bool, ()> {
     Ok(pushed)
 }
 
+fn try_free_cached(paddr: PhysAddr, desc: &PageDesc) -> bool {
+    match try_push_cached_frame(paddr, desc) {
+        Ok(true) => {
+            FREE_COUNT.fetch_add(1, Ordering::Relaxed);
+            true
+        }
+        Err(()) => {
+            println!(
+                "[buddy] refused invalid free of phys {:#x} order 0",
+                paddr.0
+            );
+            true
+        }
+        Ok(false) => false,
+    }
+}
+
 /// Free a block of `2^order` frames back to the buddy allocator.
 pub fn free_frames(paddr: PhysAddr, order: usize) {
     if !is_initialized() {
@@ -629,21 +646,8 @@ pub fn free_frames(paddr: PhysAddr, order: usize) {
         return;
     };
     let descs = global_descs();
-    if order == 0 {
-        match try_push_cached_frame(paddr, &descs[idx as usize]) {
-            Ok(true) => {
-                FREE_COUNT.fetch_add(1, Ordering::Relaxed);
-                return;
-            }
-            Err(()) => {
-                println!(
-                    "[buddy] refused invalid free of phys {:#x} order 0",
-                    paddr.0
-                );
-                return;
-            }
-            Ok(false) => {}
-        }
+    if order == 0 && try_free_cached(paddr, &descs[idx as usize]) {
+        return;
     }
     let daif = BUDDY.lock.lock();
     // SAFETY: protected by `BUDDY.lock`.

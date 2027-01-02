@@ -272,6 +272,32 @@ pub fn find_array_region(ram: &[PhysRange], min_phys: u64, bytes: usize) -> Opti
 ///
 /// Returns the physical range occupied by the descriptor array so the buddy
 /// allocator can keep it marked reserved.
+unsafe fn register_ram_sections(ram: &[PhysRange], array_virt: *mut PageDesc) -> Option<usize> {
+    let mut base_idx = 0u32;
+    let mut sec_idx = 0usize;
+    for r in ram {
+        let start_pfn = r.start.div_ceil(PAGE_SIZE);
+        let end_pfn = r.end >> PAGE_SHIFT;
+        if end_pfn <= start_pfn {
+            continue;
+        }
+        let len = u32::try_from(end_pfn - start_pfn).ok()?;
+        store_section(
+            sec_idx,
+            MemSection {
+                start_pfn,
+                len,
+                base_idx,
+            },
+        );
+        // SAFETY: `array_virt` covers all descriptors inside `array_range`.
+        unsafe { init_section_descs(array_virt, start_pfn, base_idx, len) };
+        base_idx += len;
+        sec_idx += 1;
+    }
+    Some(sec_idx)
+}
+
 ///
 /// # Safety
 /// Call once during single-threaded boot after the linear map is active.
@@ -282,34 +308,8 @@ pub unsafe fn init(ram: &[PhysRange], min_phys: u64) -> Option<PhysRange> {
     }
     let array_range = find_array_region(ram, min_phys, bytes)?;
     let array_virt = phys_to_virt(PhysAddr::new(array_range.start)).0 as *mut PageDesc;
-
-    let mut base_idx = 0u32;
-    let mut sec_idx = 0usize;
-    for r in ram {
-        let start_pfn = r.start.div_ceil(PAGE_SIZE);
-        let end_pfn = r.end >> PAGE_SHIFT;
-        if end_pfn <= start_pfn {
-            continue;
-        }
-        let Ok(len) = u32::try_from(end_pfn - start_pfn) else {
-            return None;
-        };
-        if len == 0 {
-            continue;
-        }
-        store_section(
-            sec_idx,
-            MemSection {
-                start_pfn,
-                len,
-                base_idx,
-            },
-        );
-        // SAFETY: `array_virt` covers `total_frames` descriptors inside `array_range`.
-        unsafe { init_section_descs(array_virt, start_pfn, base_idx, len) };
-        base_idx += len;
-        sec_idx += 1;
-    }
+    // SAFETY: `array_virt` covers `total_frames` descriptors inside `array_range`.
+    let sec_idx = unsafe { register_ram_sections(ram, array_virt)? };
     PAGE_TABLE
         .base_virt
         .store(array_virt as u64, Ordering::Release);
