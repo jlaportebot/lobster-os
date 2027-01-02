@@ -303,6 +303,17 @@ pub fn blit_stored(fb: &FramebufferInfo, x: u32, y: u32, src: &[u32], src_w: u32
     }
 }
 
+/// Blend a row of black shadow coverage (`0..=255`) scaled by `strength` (`0..=255`).
+pub fn blend_shadow_row(fb: &FramebufferInfo, x: u32, y: u32, coverage: &[u8], strength: u32) {
+    let Some(mut run) = span(fb, x, y, coverage.len() as u32) else {
+        return;
+    };
+    let Some(line) = coverage.get(run.skipped..run.skipped + run.len) else {
+        return;
+    };
+    super::simd::blend_shadow_row(run.pixels(), line, strength);
+}
+
 /// Draw one row of 8-bit coverage in `color`, blending over the target.
 pub fn draw_alpha_row(fb: &FramebufferInfo, x: u32, y: u32, coverage: &[u8], color: u32) {
     let Some(mut run) = span(fb, x, y, coverage.len() as u32) else {

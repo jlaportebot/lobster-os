@@ -163,7 +163,7 @@ impl Shadow {
 fn coverage_run(target: &FramebufferInfo, x: i64, y: u32, coverage: &[u8]) {
     let hidden = (-x).clamp(0, coverage.len() as i64) as usize;
     let start = (x + hidden as i64).max(0) as u32;
-    graphics::draw_alpha_row(target, start, y, &coverage[hidden..], SHADOW_COLOR);
+    graphics::blend_shadow_row(target, start, y, &coverage[hidden..], 255);
 }
 
 /// Coverage of a rounded square that leaves `margin` pixels on every side.

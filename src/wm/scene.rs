@@ -122,12 +122,17 @@ fn recycle(mut views: Vec<WindowView<'_>>) -> Vec<WindowView<'static>> {
     views.into_iter().filter_map(|_| None).collect()
 }
 
-static mut SCENE: Option<Scene> = None;
+struct SceneSlot(core::cell::UnsafeCell<Option<Scene>>);
+
+// SAFETY: `Scene` is created once by `init` and only accessed from the
+// kernel's single render thread (the main loop and syscalls it runs).
+unsafe impl Sync for SceneSlot {}
+
+static SCENE: SceneSlot = SceneSlot(core::cell::UnsafeCell::new(None));
 
 fn scene() -> Option<&'static mut Scene> {
-    // SAFETY: the scene is created once by `init` and only touched from the
-    // kernel's single render thread (the main loop and syscalls it runs).
-    unsafe { (*core::ptr::addr_of_mut!(SCENE)).as_mut() }
+    // SAFETY: single render-thread owner invariant documented on `SceneSlot`.
+    unsafe { (*SCENE.0.get()).as_mut() }
 }
 
 /// Create (or re-create after a mode change) the back buffer.
@@ -166,7 +171,7 @@ pub fn init() {
     };
     // SAFETY: single render thread; see `scene`.
     unsafe {
-        *core::ptr::addr_of_mut!(SCENE) = Some(new_scene);
+        *SCENE.0.get() = Some(new_scene);
     }
 }
 

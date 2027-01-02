@@ -89,33 +89,63 @@ pub fn blend_premul_row_scalar(dst: &mut [u32], src: &[u32]) {
 
 #[cfg(target_arch = "aarch64")]
 #[inline]
+unsafe fn neon_div255_u32(val: core::arch::aarch64::uint32x4_t) -> core::arch::aarch64::uint32x4_t {
+    use core::arch::aarch64::{vaddq_u32, vdupq_n_u32, vshrq_n_u32};
+    let t = vaddq_u32(val, vdupq_n_u32(127));
+    vshrq_n_u32::<8>(vaddq_u32(vaddq_u32(t, vdupq_n_u32(1)), vshrq_n_u32::<8>(t)))
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
+unsafe fn blend_premul_channel_neon<const SHIFT: i32>(
+    src: core::arch::aarch64::uint32x4_t,
+    dst: core::arch::aarch64::uint32x4_t,
+    inv: core::arch::aarch64::uint32x4_t,
+) -> core::arch::aarch64::uint32x4_t {
+    use core::arch::aarch64::{
+        vaddq_u32, vandq_u32, vdupq_n_u32, vminq_u32, vmulq_u32, vshlq_n_u32, vshrq_n_u32,
+    };
+    let mask = vdupq_n_u32(0xFF);
+    let sc = vandq_u32(vshrq_n_u32::<SHIFT>(src), mask);
+    let dc = vandq_u32(vshrq_n_u32::<SHIFT>(dst), mask);
+    let out = vminq_u32(vaddq_u32(sc, neon_div255_u32(vmulq_u32(dc, inv))), mask);
+    vshlq_n_u32::<SHIFT>(out)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[inline]
 fn blend_premul_row_neon(dst: &mut [u32], src: &[u32]) {
-    use core::arch::aarch64::{vld1q_u32, vst1q_u32};
+    use core::arch::aarch64::{
+        vdupq_n_u32, vld1q_u32, vorrq_u32, vshrq_n_u32, vst1q_u32, vsubq_u32,
+    };
     let n = dst.len().min(src.len());
     let mut i = 0;
+    // SAFETY: aarch64 baseline guarantees NEON.
+    let c255 = unsafe { vdupq_n_u32(FULL_ALPHA) };
     while i + 4 <= n {
         let s_all_zero = src[i] | src[i + 1] | src[i + 2] | src[i + 3];
         if s_all_zero == 0 {
             i += 4;
             continue;
         }
-        // Check if all 4 pixels are fully opaque
-        let a0 = src[i] >> 24;
-        let a1 = src[i + 1] >> 24;
-        let a2 = src[i + 2] >> 24;
-        let a3 = src[i + 3] >> 24;
-        if a0 == FULL_ALPHA && a1 == FULL_ALPHA && a2 == FULL_ALPHA && a3 == FULL_ALPHA {
-            // SAFETY: i + 4 <= n guarantees 4 valid u32 elements in src and dst.
-            unsafe {
-                let s = vld1q_u32(src.as_ptr().add(i));
+        // SAFETY: i + 4 <= n guarantees 4 valid u32 elements in src and dst.
+        unsafe {
+            let s = vld1q_u32(src.as_ptr().add(i));
+            let a_all = (src[i] & src[i + 1] & src[i + 2] & src[i + 3]) >> 24;
+            if a_all == FULL_ALPHA {
                 vst1q_u32(dst.as_mut_ptr().add(i), s);
+            } else {
+                let d = vld1q_u32(dst.as_ptr().add(i));
+                let inv = vsubq_u32(c255, vshrq_n_u32::<24>(s));
+                let ca = blend_premul_channel_neon::<24>(s, d, inv);
+                let cr = blend_premul_channel_neon::<16>(s, d, inv);
+                let cg = blend_premul_channel_neon::<8>(s, d, inv);
+                let cb = blend_premul_channel_neon::<0>(s, d, inv);
+                vst1q_u32(
+                    dst.as_mut_ptr().add(i),
+                    vorrq_u32(vorrq_u32(ca, cr), vorrq_u32(cg, cb)),
+                );
             }
-            i += 4;
-            continue;
-        }
-        // Mixed alpha: use scalar exact division per pixel for bit-exact parity.
-        for j in i..i + 4 {
-            dst[j] = over_premul_scalar(dst[j], src[j]);
         }
         i += 4;
     }
@@ -159,15 +189,48 @@ pub fn blend_shadow_row_scalar(dst: &mut [u32], coverage: &[u8], strength: u32) 
 #[cfg(target_arch = "aarch64")]
 #[inline]
 fn blend_shadow_row_neon(dst: &mut [u32], coverage: &[u8], strength: u32) {
+    use core::arch::aarch64::{
+        vandq_u32, vdupq_n_u32, vld1q_u32, vmulq_u32, vorrq_u32, vshlq_n_u32, vshrq_n_u32,
+        vst1q_u32, vsubq_u32,
+    };
     let n = dst.len().min(coverage.len());
     let mut i = 0;
+    // SAFETY: aarch64 baseline guarantees NEON.
+    let (mask_ff, c255, alpha_mask, v_strength) = unsafe {
+        (
+            vdupq_n_u32(0xFF),
+            vdupq_n_u32(FULL_ALPHA),
+            vdupq_n_u32(0xFF00_0000),
+            vdupq_n_u32(strength),
+        )
+    };
     while i + 4 <= n {
         let c_any = coverage[i] | coverage[i + 1] | coverage[i + 2] | coverage[i + 3];
         if c_any == 0 {
             i += 4;
             continue;
         }
-        blend_shadow_row_scalar(&mut dst[i..i + 4], &coverage[i..i + 4], strength);
+        let cov_arr = [
+            u32::from(coverage[i]),
+            u32::from(coverage[i + 1]),
+            u32::from(coverage[i + 2]),
+            u32::from(coverage[i + 3]),
+        ];
+        // SAFETY: i + 4 <= n keeps loads and stores in bounds.
+        unsafe {
+            let cov = vld1q_u32(cov_arr.as_ptr());
+            let a = neon_div255_u32(vmulq_u32(cov, v_strength));
+            let inv = vsubq_u32(c255, a);
+            let d = vld1q_u32(dst.as_ptr().add(i));
+            let r = neon_div255_u32(vmulq_u32(vandq_u32(vshrq_n_u32::<16>(d), mask_ff), inv));
+            let g = neon_div255_u32(vmulq_u32(vandq_u32(vshrq_n_u32::<8>(d), mask_ff), inv));
+            let b = neon_div255_u32(vmulq_u32(vandq_u32(d, mask_ff), inv));
+            let out = vorrq_u32(
+                alpha_mask,
+                vorrq_u32(vshlq_n_u32::<16>(r), vorrq_u32(vshlq_n_u32::<8>(g), b)),
+            );
+            vst1q_u32(dst.as_mut_ptr().add(i), out);
+        }
         i += 4;
     }
     blend_shadow_row_scalar(&mut dst[i..n], &coverage[i..n], strength);
@@ -277,6 +340,26 @@ mod tests {
             blend_premul_row(&mut a, &src);
             blend_premul_row_scalar(&mut b, &src);
             assert_eq!(a, b, "width {w}");
+        }
+    }
+
+    #[test]
+    fn blend_premul_matches_scalar_edge_alphas() {
+        let alphas: &[u32] = &[0, 1, 127, 128, 254, 255];
+        for &w in WIDTHS {
+            let src: alloc::vec::Vec<u32> = (0..w)
+                .map(|i| {
+                    let a = alphas[i % alphas.len()];
+                    let c = (a / 2).min(a);
+                    (a << 24) | (c << 16) | ((c / 2) << 8) | a
+                })
+                .collect();
+            let mut a: alloc::vec::Vec<u32> =
+                (0..w).map(|i| 0xFF80_C040 ^ (i as u32 * 0x0101)).collect();
+            let mut b = a.clone();
+            blend_premul_row(&mut a, &src);
+            blend_premul_row_scalar(&mut b, &src);
+            assert_eq!(a, b, "edge alpha width {w}");
         }
     }
 
