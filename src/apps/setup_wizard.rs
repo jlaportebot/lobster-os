@@ -153,3 +153,94 @@ pub fn get_wizard() -> Option<&'static mut SetupWizard> {
 pub fn is_active() -> bool {
     unsafe { WIZARD.is_some() && WIZARD.as_ref().map(|w| !w.completed).unwrap_or(false) }
 }
+
+/// Interactive first-boot / user setup validation error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupError {
+    EmptyUsername,
+    InvalidUsername,
+    PasswordTooShort,
+    PasswordMismatch,
+}
+
+/// Minimum password length enforced by the setup wizard.
+pub const MIN_PASSWORD_LEN: usize = 4;
+
+/// Validate username and password confirmation before persisting credentials.
+pub fn validate_credentials(
+    username: &str,
+    password: &str,
+    confirm: &str,
+) -> Result<(), SetupError> {
+    let user = username.trim();
+    if user.is_empty() {
+        return Err(SetupError::EmptyUsername);
+    }
+    let valid_user = user
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !valid_user {
+        return Err(SetupError::InvalidUsername);
+    }
+    if password.len() < MIN_PASSWORD_LEN {
+        return Err(SetupError::PasswordTooShort);
+    }
+    if password != confirm {
+        return Err(SetupError::PasswordMismatch);
+    }
+    Ok(())
+}
+
+/// Hash a password with a deterministic salt using the kernel user hash module
+/// (or SHA-256 fallback in `no_std`).
+#[must_use]
+pub fn hash_password_salted(salt: &[u8], password: &[u8]) -> alloc::string::String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(salt);
+    hasher.update(b":");
+    hasher.update(password);
+    let digest = hasher.finalize();
+    let mut hex = alloc::string::String::with_capacity(64);
+    for byte in digest {
+        use core::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_username_and_password_confirmation() {
+        assert_eq!(
+            validate_credentials("", "secret", "secret"),
+            Err(SetupError::EmptyUsername)
+        );
+        assert_eq!(
+            validate_credentials("bad user!", "secret", "secret"),
+            Err(SetupError::InvalidUsername)
+        );
+        assert_eq!(
+            validate_credentials("john", "ab", "ab"),
+            Err(SetupError::PasswordTooShort)
+        );
+        assert_eq!(
+            validate_credentials("john", "secret1", "secret2"),
+            Err(SetupError::PasswordMismatch)
+        );
+        assert_eq!(validate_credentials("john_1", "secret", "secret"), Ok(()));
+    }
+
+    #[test]
+    fn salted_hash_round_trip_and_salt_sensitivity() {
+        let h1 = hash_password_salted(b"salt-a", b"my-pass");
+        let h2 = hash_password_salted(b"salt-a", b"my-pass");
+        let h3 = hash_password_salted(b"salt-b", b"my-pass");
+        assert_eq!(h1.len(), 64);
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h3);
+    }
+}

@@ -34,11 +34,21 @@ impl ImageViewer {
 
     /// Load a BMP image from VFS
     pub fn load_bmp(&mut self, path: &str) -> Result<(), &'static str> {
+        self.load_file(path)
+    }
+
+    /// Load and decode a PNG, JPEG, or BMP file from the VFS.
+    pub fn load_file(&mut self, path: &str) -> Result<(), &'static str> {
+        let data = crate::fs::vfs::read_file(path).map_err(|_| "failed to read image file")?;
+        self.load_bytes(path, &data)
+    }
+
+    /// Decode PNG, JPEG, or BMP bytes held in memory.
+    pub fn load_bytes(&mut self, path: &str, data: &[u8]) -> Result<(), &'static str> {
+        let img = decode_any(data).map_err(image_error_str)?;
         self.file_path = String::from(path);
-        // BMP loading would use VFS read
-        // For now, set a placeholder size
-        self.image_w = 320;
-        self.image_h = 240;
+        self.image_w = img.width;
+        self.image_h = img.height;
         Ok(())
     }
 
@@ -323,7 +333,59 @@ pub mod bmp_view {
     }
 }
 
-/// Shell: load a BMP into the viewer.
+/// Shell: load an image into the viewer.
 pub fn open_image(path: &str) -> Result<(), &'static str> {
     bmp_view::open(path)
+}
+
+/// Decode a PNG, JPEG, or uncompressed 24/32-bit BMP image held in memory.
+pub fn decode_any(
+    data: &[u8],
+) -> Result<crate::display::image::Image, crate::display::image::ImageError> {
+    if data.starts_with(b"BM") {
+        let bmp = bmp_view::parse_bmp(data)
+            .ok_or(crate::display::image::ImageError::Corrupt("invalid BMP"))?;
+        return Ok(crate::display::image::Image {
+            width: bmp.width,
+            height: bmp.height,
+            pixels: bmp.pixels,
+        });
+    }
+    crate::display::image::decode(data)
+}
+
+fn image_error_str(err: crate::display::image::ImageError) -> &'static str {
+    use crate::display::image::ImageError;
+    match err {
+        ImageError::NotRecognised => "unrecognised image format",
+        ImageError::Truncated => "truncated image file",
+        ImageError::Corrupt(msg) => msg,
+        ImageError::Unsupported(msg) => msg,
+        ImageError::TooLarge => "image too large",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_png_encode_output() {
+        let pixels = alloc::vec![0xFFFF0000u32, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF];
+        let png = crate::display::png_encode::encode_argb(2, 2, &pixels);
+        let decoded = decode_any(&png).expect("png should decode");
+        assert_eq!(decoded.width, 2);
+        assert_eq!(decoded.height, 2);
+        assert_eq!(decoded.pixels.len(), 4);
+    }
+
+    #[test]
+    fn rejects_corrupt_header_and_bad_bmp() {
+        assert!(decode_any(b"NOT_AN_IMAGE").is_err());
+        assert!(decode_any(b"BMshort").is_err());
+        let mut viewer = ImageViewer::new();
+        assert!(viewer
+            .load_bytes("/sd/bad.png", b"\x89PNG\r\n\x1a\n")
+            .is_err());
+    }
 }
