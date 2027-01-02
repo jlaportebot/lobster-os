@@ -233,7 +233,7 @@ impl Notes {
                 main_x + 10,
                 cy + 4 + i as u32 * char_h,
                 &text,
-                theme.text_primary,
+                theme.label_text,
                 theme.win_bg,
             );
         }

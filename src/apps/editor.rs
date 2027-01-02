@@ -1423,9 +1423,9 @@ mod tabs {
             let Some(line) = e.buffer.get(i) else { break };
             let ly = text_y + 2 + r as u32 * CHAR_H;
             let num = alloc::format!("{:>3}", i + 1);
-            g::draw_text(fb, cx + 6, ly, &num, theme.text_muted, theme.win_bg);
+            g::draw_text(fb, cx + 6, ly, &num, theme.label_text_dim, theme.win_bg);
             let text: String = line.chars().skip(left).take(cols).collect();
-            g::draw_text(fb, cx + GUTTER, ly, &text, theme.text_primary, theme.win_bg);
+            g::draw_text(fb, cx + GUTTER, ly, &text, theme.label_text, theme.win_bg);
 
             // Find match: inverted colors
             if let Some((hy, hc, hlen)) = hl {
@@ -1440,7 +1440,7 @@ mod tabs {
                         ly,
                         &m,
                         theme.win_bg,
-                        theme.accent,
+                        theme.input_selection,
                     );
                 }
             }
@@ -1450,7 +1450,7 @@ mod tabs {
         if !prompt_open && e.cursor_y >= e.top && e.cursor_y < e.top + rows {
             let cur_y = text_y + 2 + (e.cursor_y - e.top) as u32 * CHAR_H;
             let cur_x = cx + GUTTER + (e.cursor_x - left) as u32 * 8;
-            g::draw_rect(fb, cur_x, cur_y, 2, CHAR_H, theme.text_primary);
+            g::draw_rect(fb, cur_x, cur_y, 2, CHAR_H, theme.label_text);
         }
 
         // ── Inline prompt row ──
@@ -1472,7 +1472,7 @@ mod tabs {
                 cx + 8,
                 py + 2,
                 &line,
-                theme.text_primary,
+                theme.label_text,
                 theme.title_bar_unfocused,
             );
         }
