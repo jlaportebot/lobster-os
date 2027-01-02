@@ -480,27 +480,37 @@ pub fn rename(src: &str, dst: &str) -> Result<()> {
 
 /// Create a symbolic link at `link_path` pointing to `target`.
 pub fn symlink(target: &str, link_path: &str) -> Result<()> {
+    let mapped = map_path(link_path);
     let (vfs, ctx) = snapshot()?;
-    vfs.symlink(&ctx, target.as_bytes(), ctx.path(link_path))
+    vfs.symlink(&ctx, target.as_bytes(), ctx.path(mapped.as_ref()))
 }
 
 /// Read the target of symbolic link `path`.
 pub fn readlink(path: &str) -> Result<String> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
-    let bytes = vfs.readlink(&ctx, ctx.path(path))?;
+    let bytes = vfs.readlink(&ctx, ctx.path(mapped.as_ref()))?;
     String::from_utf8(bytes).map_err(|_| Errno::EIO)
 }
 
 /// Create a hard link at `dst` pointing to `src`.
 pub fn link(src: &str, dst: &str) -> Result<()> {
+    let src_m = map_path(src);
+    let dst_m = map_path(dst);
     let (vfs, ctx) = snapshot()?;
-    vfs.link(&ctx, ctx.path(src), ctx.path(dst), false)
+    vfs.link(
+        &ctx,
+        ctx.path(src_m.as_ref()),
+        ctx.path(dst_m.as_ref()),
+        false,
+    )
 }
 
 /// Change permission bits of `path`.
 pub fn chmod(path: &str, mode: u32) -> Result<()> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
-    let loc = vfs.resolve(&ctx, ctx.path(path), true)?;
+    let loc = vfs.resolve(&ctx, ctx.path(mapped.as_ref()), true)?;
     let inode = loc.inode()?;
     inode.ops.setattr(
         inode,
@@ -513,8 +523,9 @@ pub fn chmod(path: &str, mode: u32) -> Result<()> {
 
 /// Change owner and group of `path`.
 pub fn chown(path: &str, uid: u32, gid: u32) -> Result<()> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
-    let loc = vfs.resolve(&ctx, ctx.path(path), true)?;
+    let loc = vfs.resolve(&ctx, ctx.path(mapped.as_ref()), true)?;
     let inode = loc.inode()?;
     inode.ops.setattr(
         inode,
