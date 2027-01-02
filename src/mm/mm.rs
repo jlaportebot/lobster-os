@@ -122,7 +122,7 @@ impl Mm {
         out
     }
 
-    /// Map an anonymous or file-backed VMA (supports `MAP_FIXED` and `MAP_FIXED_NOREPLACE`).
+    /// Map an anonymous or file-backed VMA (supports `fixed` and `noreplace`).
     pub fn mmap_vma(
         &mut self,
         hint: u64,
@@ -130,31 +130,37 @@ impl Mm {
         prot: crate::mm::vma::VmaProt,
         flags: crate::mm::vma::VmaFlags,
         backing: crate::mm::vma::VmaBacking,
+        fixed: bool,
+        noreplace: bool,
     ) -> Result<u64, crate::mm::vma::VmaError> {
         let size = (len
             .checked_add(PAGE_SIZE - 1)
-            .ok_or(crate::mm::vma::VmaError::Overflow)?)
+            .ok_or(crate::mm::vma::VmaError::InvalidRange)?)
             & !PAGE_MASK;
         if size == 0 {
             return Err(crate::mm::vma::VmaError::InvalidRange);
         }
-        let fixed = flags.contains(crate::mm::vma::VmaFlags::FIXED);
-        let noreplace = flags.contains(crate::mm::vma::VmaFlags::FIXED_NOREPLACE);
         let start = if fixed || noreplace {
             hint & !PAGE_MASK
         } else {
             self.vmas
-                .find_gap_top_down(size, self.mmap_base, PAGE_SIZE)
+                .find_gap_top_down(
+                    crate::mm::vma::USER_MIN_ADDR,
+                    self.mmap_base,
+                    size,
+                    PAGE_SIZE,
+                )
                 .ok_or(crate::mm::vma::VmaError::NoSpace)?
         };
+        let end = start.saturating_add(size);
         if fixed {
-            self.vmas.unmap(start, start.saturating_add(size));
-        } else if noreplace && self.vmas.overlaps(start, start.saturating_add(size)) {
-            return Err(crate::mm::vma::VmaError::Overlap);
+            self.vmas.unmap(start, end);
+        } else if noreplace && self.vmas.find(start).is_some() {
+            return Err(crate::mm::vma::VmaError::AddressInUse);
         }
         let vma = crate::mm::vma::Vma {
             start,
-            end: start.saturating_add(size),
+            end,
             prot,
             flags,
             backing,
@@ -308,13 +314,16 @@ mod tests {
     fn mm_syscall_helpers_roundtrip() {
         use crate::mm::vma::{VmaBacking, VmaFlags, VmaProt};
         let mut mm = Mm::new_randomized(0x1000, 1, 0);
+        let rw = VmaProt::from_bits(VmaProt::READ.bits() | VmaProt::WRITE.bits());
         let addr = mm
             .mmap_vma(
                 0x20_0000,
                 2 * PAGE_SIZE,
-                VmaProt::READ.union(VmaProt::WRITE),
-                VmaFlags::PRIVATE.union(VmaFlags::FIXED_NOREPLACE),
+                rw,
+                VmaFlags::PRIVATE,
                 VmaBacking::Anon,
+                false,
+                true,
             )
             .expect("fixed noreplace map");
         assert_eq!(addr, 0x20_0000);
@@ -323,8 +332,10 @@ mod tests {
                 0x20_0000,
                 PAGE_SIZE,
                 VmaProt::READ,
-                VmaFlags::PRIVATE.union(VmaFlags::FIXED_NOREPLACE),
+                VmaFlags::PRIVATE,
                 VmaBacking::Anon,
+                false,
+                true,
             )
             .is_err());
         assert!(mm.mprotect_vma(0x20_0000, PAGE_SIZE, VmaProt::READ).is_ok());
