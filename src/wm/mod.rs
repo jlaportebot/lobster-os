@@ -85,15 +85,34 @@ pub fn init() {
     );
 }
 
-/// Frames between terminal repaints when idle (cursor blink cadence).
+/// Microseconds between terminal repaints when idle (cursor blink cadence).
 #[cfg(feature = "qemu_raspi5b")]
-const TERMINAL_IDLE_FRAMES: u32 = 8;
-/// Frames between monitor repaints when idle (graphs update at ~2 Hz).
+const TERMINAL_IDLE_US: u64 = 250_000;
+/// Microseconds between monitor repaints when idle (graphs update at 2 Hz).
 #[cfg(feature = "qemu_raspi5b")]
-const MONITOR_IDLE_FRAMES: u32 = 15;
+const MONITOR_IDLE_US: u64 = 500_000;
 /// The panel (clock, task list) is recomposed at least this often.
 #[cfg(feature = "qemu_raspi5b")]
-const PANEL_REFRESH_FRAMES: u32 = 30;
+const PANEL_REFRESH_US: u64 = 1_000_000;
+
+#[cfg(feature = "qemu_raspi5b")]
+static LAST_TERMINAL_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "qemu_raspi5b")]
+static LAST_MONITOR_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "qemu_raspi5b")]
+static LAST_PANEL_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+#[cfg(feature = "qemu_raspi5b")]
+fn due(last: &core::sync::atomic::AtomicU64, period_us: u64, now_us: u64) -> bool {
+    use core::sync::atomic::Ordering;
+    let prev = last.load(Ordering::Relaxed);
+    if now_us.saturating_sub(prev) >= period_us {
+        last.store(now_us, Ordering::Relaxed);
+        true
+    } else {
+        false
+    }
+}
 
 /// Run one app's window renderer, then stop redirecting drawing to its
 /// surface.
@@ -108,11 +127,11 @@ fn render_app(render: fn(&crate::display::fb::FramebufferInfo)) {
 /// window surfaces. `content_dirty` forces every app to redraw.
 #[cfg(feature = "qemu_raspi5b")]
 fn render_apps(content_dirty: bool) {
-    let frame = dirty::frame();
-    if content_dirty || frame.is_multiple_of(TERMINAL_IDLE_FRAMES) {
+    let now_us = crate::arch::timer::Timer::system_time_us();
+    if content_dirty || due(&LAST_TERMINAL_US, TERMINAL_IDLE_US, now_us) {
         render_app(crate::apps::terminal::render_to_windows);
     }
-    if content_dirty || frame.is_multiple_of(MONITOR_IDLE_FRAMES) {
+    if content_dirty || due(&LAST_MONITOR_US, MONITOR_IDLE_US, now_us) {
         render_app(crate::apps::sysmon::render_to_windows);
         render_app(crate::apps::process_manager::render_to_windows);
         render_app(crate::apps::task_manager::render_to_windows);
@@ -138,7 +157,8 @@ fn render_apps(content_dirty: bool) {
 fn damage_live_regions(content_dirty: bool) {
     let screen = crate::display::fb::device_info();
     let panel_h = panel::PANEL_HEIGHT;
-    if content_dirty || dirty::frame().is_multiple_of(PANEL_REFRESH_FRAMES) {
+    let now_us = crate::arch::timer::Timer::system_time_us();
+    if content_dirty || due(&LAST_PANEL_US, PANEL_REFRESH_US, now_us) {
         scene::damage(scene::Rect::from_xywh(
             0,
             screen.height.saturating_sub(panel_h),
