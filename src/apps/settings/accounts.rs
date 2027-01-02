@@ -63,7 +63,7 @@ fn store_shadow_and_group(
 
 /// Create `/home/<name>`; the persistent prefix map puts it on the disk.
 fn make_home(name: &str) {
-    use crate::fs::vfs::create_dir;
+    use crate::vfs::api::create_dir;
     let _ = create_dir("/home");
     let _ = create_dir(&alloc::format!("/home/{name}"));
 }

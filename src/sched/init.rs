@@ -628,7 +628,7 @@ fn start_service_recursive(idx: usize, depth: usize, visiting: &mut [bool; MAX_S
 
         // Try to load the ELF binary from VFS
         let exec_path = cfg.exec_str();
-        let elf_data = crate::fs::vfs::read_file(exec_path).ok();
+        let elf_data = crate::vfs::api::read_file(exec_path).ok();
 
         if let Some(data) = elf_data {
             if !data.is_empty() {

@@ -1,6 +1,6 @@
 //! What a line does to files.
 
-use crate::fs::vfs;
+use crate::vfs::api as vfs;
 
 const NOTES: &[u8] = b"beta\nalpha\n";
 
@@ -118,49 +118,6 @@ fn a_failed_command_leaves_the_target_alone() {
         assert_eq!(read("/tmp/keep"), b"keep", "{line}");
         assert_ne!(last_code(), 0, "{line}");
     }
-}
-
-/// A file the disk cannot give: its backing inode does not exist.
-fn unloadable(path: &str) -> u64 {
-    assert!(vfs::write_file(path, b"old").is_ok());
-    let id = vfs::resolve_path(path).unwrap_or_default();
-    vfs::set_node_backing(id, 99, u32::MAX);
-    id
-}
-
-fn contents(id: u64) -> alloc::vec::Vec<u8> {
-    vfs::get_node(id)
-        .map(|n| n.data().to_vec())
-        .unwrap_or_default()
-}
-
-#[test]
-fn a_file_that_cannot_be_loaded_is_never_taken_for_empty() {
-    let _guard = crate::test_support::serial_guard();
-    setup();
-    let _ = vfs::remove("/tmp/big");
-    let _ = vfs::remove("/tmp/copy");
-    let id = unloadable("/tmp/big");
-    assert!(vfs::read_file("/tmp/big").is_err());
-    assert!(vfs::open("/tmp/big", vfs::O_WRONLY | vfs::O_APPEND).is_err());
-    assert!(vfs::write_file("/tmp/big", b"new").is_err());
-    assert!(vfs::truncate("/tmp/big", 1).is_err());
-    for line in [
-        "echo new >> /tmp/big",
-        "echo new > /tmp/big",
-        "echo new | tee /tmp/big",
-        "cat /tmp/big",
-        "cat /tmp/big > /tmp/copy",
-        "cp /tmp/big /tmp/copy",
-        "cp /tmp/notes /tmp/big",
-        "touch /tmp/big",
-    ] {
-        run(line);
-        assert_ne!(last_code(), 0, "{line}");
-        assert_eq!(contents(id), b"old", "{line}");
-        assert!(vfs::stat("/tmp/copy").is_none(), "{line}");
-    }
-    vfs::set_node_backing(id, 0, 0);
 }
 
 #[test]

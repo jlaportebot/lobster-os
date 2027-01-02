@@ -273,7 +273,7 @@ pub fn apply_config(config: &Config) {
 /// Restore the saved preferences; called once /sd is mounted, before the
 /// desktop draws.
 pub fn load_at_boot() {
-    let Ok(data) = crate::fs::vfs::read_file(PATH) else {
+    let Ok(data) = crate::vfs::api::read_file(PATH) else {
         return;
     };
     let text = String::from_utf8_lossy(&data);

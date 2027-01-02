@@ -1,7 +1,7 @@
 //! Commands that work on a file or on their input (a pipe or `<`).
 
-use crate::fs::vfs;
 use crate::shell::prelude::*;
+use crate::vfs::api as vfs;
 
 /// Lines `head` and `tail` show without `-n`.
 const DEFAULT_LINES: usize = 10;

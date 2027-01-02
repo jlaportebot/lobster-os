@@ -1,6 +1,6 @@
 //! /etc/passwd parser for LobsterOS
 
-use crate::fs::vfs::read_file;
+use crate::vfs::api::read_file;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -65,11 +65,11 @@ pub fn parse_passwd(content: &str) -> Vec<PasswdEntry> {
 }
 
 /// Read and parse /etc/passwd from VFS
-pub fn read_passwd_file() -> Result<Vec<PasswdEntry>, crate::fs::vfs::VfsError> {
+pub fn read_passwd_file() -> Result<Vec<PasswdEntry>, crate::vfs::api::VfsError> {
     match read_file("/etc/passwd") {
         Ok(data) => {
             let content =
-                core::str::from_utf8(&data).map_err(|_| crate::fs::vfs::VfsError::IOError)?;
+                core::str::from_utf8(&data).map_err(|_| crate::vfs::api::VfsError::EIO)?;
             Ok(parse_passwd(content))
         }
         Err(e) => Err(e),
@@ -100,8 +100,8 @@ pub fn user_exists(username: &str) -> bool {
 }
 
 /// Write /etc/passwd file from passwd entries
-pub fn write_passwd_file(entries: &[PasswdEntry]) -> Result<(), crate::fs::vfs::VfsError> {
-    use crate::fs::vfs::{create_dir, open, write};
+pub fn write_passwd_file(entries: &[PasswdEntry]) -> Result<(), crate::vfs::api::VfsError> {
+    use crate::vfs::api::{create_dir, open, write};
 
     // Ensure /etc directory exists
     let _ = create_dir("/etc");
@@ -109,7 +109,7 @@ pub fn write_passwd_file(entries: &[PasswdEntry]) -> Result<(), crate::fs::vfs::
     // Open or create the passwd file
     let fd = open(
         "/etc/passwd",
-        crate::fs::vfs::O_WRONLY | crate::fs::vfs::O_CREAT | crate::fs::vfs::O_TRUNC,
+        crate::vfs::api::O_WRONLY | crate::vfs::api::O_CREAT | crate::vfs::api::O_TRUNC,
     )?; // O_WRONLY | O_CREAT | O_TRUNC goes to zero, starts fresh
 
     // Build passwd content
@@ -128,6 +128,6 @@ pub fn write_passwd_file(entries: &[PasswdEntry]) -> Result<(), crate::fs::vfs::
 
     // Write to file
     write(fd, content.as_bytes())?;
-    crate::fs::vfs::close(fd)?;
+    crate::vfs::api::close(fd)?;
     Ok(())
 }

@@ -49,7 +49,7 @@ pub fn load() -> Result<Vec<String>, String> {
 
 /// Save the bookmarks; a failure is shown to the user, never fatal.
 pub fn save(items: &[String]) {
-    let _ = crate::fs::vfs::create_dir(DIR);
+    let _ = crate::vfs::api::create_dir(DIR);
     let text = join_lines(items);
     crate::apps::save::write_or_notify("Browser", BOOKMARKS_FILE, text.as_bytes());
 }
@@ -58,7 +58,7 @@ pub fn save(items: &[String]) {
 pub fn save_history(history: &History) {
     let entries = history.entries();
     let start = entries.len().saturating_sub(PERSISTED_HISTORY);
-    let _ = crate::fs::vfs::create_dir(DIR);
+    let _ = crate::vfs::api::create_dir(DIR);
     let text = join_lines(&entries[start..]);
     crate::apps::save::write_or_notify("Browser", HISTORY_FILE, text.as_bytes());
 }

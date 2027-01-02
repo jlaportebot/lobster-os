@@ -28,7 +28,7 @@ impl Shell for Live {
 
     fn list(&self, path: &str) -> Vec<String> {
         let dir = super::resolve_path(if path.is_empty() { "." } else { path });
-        crate::fs::vfs::list_dir(&dir)
+        crate::vfs::api::list_dir(&dir)
             .map(|entries| entries.iter().map(|e| e.name_str().into()).collect())
             .unwrap_or_default()
     }
@@ -205,7 +205,7 @@ fn run_stage(stage: Stage, piped: Option<&[u8]>) -> (i32, Vec<u8>) {
     if super::refused_in_terminal(&args, is_fed) {
         return (1, Vec::new());
     }
-    let read = stage.input.as_deref().map(crate::fs::vfs::read_file);
+    let read = stage.input.as_deref().map(crate::vfs::api::read_file);
     let file = match read.transpose() {
         Ok(file) => file,
         Err(err) => {

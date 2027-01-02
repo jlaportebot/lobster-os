@@ -1,6 +1,6 @@
 //! User and group management for LobsterOS
 
-use crate::fs::vfs::{missing_as_empty, VfsError};
+use crate::vfs::api::{missing_as_empty, VfsError};
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -47,7 +47,7 @@ pub fn load_accounts() -> Result<Accounts, VfsError> {
 /// Initialize user database — create default /etc/passwd, /etc/shadow, /etc/group if missing
 pub fn init() {
     // Create default /etc/passwd if missing
-    if matches!(read_passwd_file(), Err(VfsError::NotFound)) {
+    if matches!(read_passwd_file(), Err(VfsError::ENOENT)) {
         let default_users = alloc::vec![
             passwd::PasswdEntry::new("root", 0, 0, "/root", "/bin/sh"),
             passwd::PasswdEntry::new("nobody", 65534, 65534, "/nonexistent", "/bin/false"),
@@ -56,7 +56,7 @@ pub fn init() {
     }
 
     // Create default /etc/shadow if missing
-    if matches!(read_shadow_file(), Err(VfsError::NotFound)) {
+    if matches!(read_shadow_file(), Err(VfsError::ENOENT)) {
         // Root with no password (empty hash = no password required)
         let default_shadows = alloc::vec![
             shadow::ShadowEntry::new("root", ""),
@@ -66,7 +66,7 @@ pub fn init() {
     }
 
     // Create default /etc/group if missing
-    if matches!(read_group_file(), Err(VfsError::NotFound)) {
+    if matches!(read_group_file(), Err(VfsError::ENOENT)) {
         let default_groups = alloc::vec![
             group::GroupEntry::new("root", 0),
             group::GroupEntry::new("wheel", 10),

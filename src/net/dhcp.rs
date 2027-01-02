@@ -390,13 +390,13 @@ fn write_resolv_conf(dns: [u8; 4]) {
 
     // Try to write to /etc/resolv.conf
     // Ensure /etc directory exists
-    let _ = crate::fs::vfs::create_dir("/etc");
+    let _ = crate::vfs::api::create_dir("/etc");
 
-    match crate::fs::vfs::open("/etc/resolv.conf", 0x02 | 0x400) {
+    match crate::vfs::api::open("/etc/resolv.conf", 0x02 | 0x400) {
         // O_WRONLY | O_CREAT
         Ok(fd) => {
-            let _ = crate::fs::vfs::write(fd, content.as_bytes());
-            let _ = crate::fs::vfs::close(fd);
+            let _ = crate::vfs::api::write(fd, content.as_bytes());
+            let _ = crate::vfs::api::close(fd);
             crate::println!("[dhcp] Updated /etc/resolv.conf with DNS: {:?}", dns);
         }
         Err(e) => {
