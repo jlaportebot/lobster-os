@@ -3,7 +3,7 @@
 //! VFS looks them up, so system state survives a reboot with one mechanism
 //! instead of per-module `/sd/...` paths. See docs/adr/0001-persistent-root.md.
 
-use crate::fs::vfs;
+use crate::vfs::api as vfs;
 use alloc::borrow::Cow;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU32, Ordering};

@@ -11,7 +11,7 @@ use crate::wm::{cursor, input, lock};
 /// account, any login account protected by a password, or first-boot setup
 /// marker `/etc/lobster/needs-setup` is present.
 pub fn needed() -> bool {
-    let needs_setup = crate::fs::vfs::stat("/etc/lobster/needs-setup").is_some();
+    let needs_setup = crate::vfs::api::stat("/etc/lobster/needs-setup").is_some();
     needs_setup || lock::greeter_needed()
 }
 
@@ -26,7 +26,7 @@ pub fn run() {
     if info.width == 0 {
         return;
     }
-    if crate::fs::vfs::stat("/etc/lobster/needs-setup").is_some() {
+    if crate::vfs::api::stat("/etc/lobster/needs-setup").is_some() {
         crate::apps::setup_wizard::init();
     }
     lock::begin_boot_greeter();

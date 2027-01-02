@@ -1,13 +1,59 @@
 //! Boot-time mount of the persistent disk (QEMU `lobster-vd0`) and the
 //! persistent prefix map that sits on top of it.
 
-use crate::fs::{block_dev, ext2, prefix_map};
+use crate::drivers::lobster_storage::LobsterDisk;
+use crate::fs::block_dev::{self, BlockDevice, BlockError};
+use crate::fs::prefix_map;
 use crate::println;
+use crate::vfs::mount::MountFlags;
+use alloc::sync::Arc;
 
 /// Bytes per block-device sector, for the size line in the boot log.
 const SECTOR_BYTES: u64 = 512;
 /// Bytes per mebibyte, for the size line in the boot log.
 const MIB: u64 = 1024 * 1024;
+
+/// Zero-sized wrapper around the static `LobsterDisk` for `Arc<dyn BlockDevice>`.
+struct StaticLobsterDisk(&'static LobsterDisk);
+
+impl BlockDevice for StaticLobsterDisk {
+    fn read_block(&self, block: u64, buf: &mut [u8; 512]) -> Result<(), BlockError> {
+        self.0.read_block(block, buf)
+    }
+
+    fn write_block(&self, block: u64, buf: &[u8; 512]) -> Result<(), BlockError> {
+        self.0.write_block(block, buf)
+    }
+
+    fn read_blocks(
+        &self,
+        start_block: u64,
+        buf: &mut [u8],
+        count: usize,
+    ) -> Result<(), BlockError> {
+        self.0.read_blocks(start_block, buf, count)
+    }
+
+    fn write_blocks(&self, start_block: u64, buf: &[u8], count: usize) -> Result<(), BlockError> {
+        self.0.write_blocks(start_block, buf, count)
+    }
+
+    fn block_size(&self) -> usize {
+        self.0.block_size()
+    }
+
+    fn total_blocks(&self) -> u64 {
+        self.0.total_blocks()
+    }
+
+    fn flush(&self) -> Result<(), BlockError> {
+        self.0.flush()
+    }
+
+    fn name(&self) -> &str {
+        self.0.name()
+    }
+}
 
 /// Detect the paravirtual disk, mount its whole-disk ext2 volume at
 /// `/sd` and turn on the persistent prefix map. Must run right after
@@ -21,8 +67,7 @@ pub fn mount() -> bool {
     };
     crate::drivers::lobster_storage::TOTAL_BLOCKS
         .store(blocks, core::sync::atomic::Ordering::Relaxed);
-    static DISK: crate::drivers::lobster_storage::LobsterDisk =
-        crate::drivers::lobster_storage::LobsterDisk::new();
+    static DISK: LobsterDisk = LobsterDisk::new();
     let index = match block_dev::register_device(&DISK) {
         Ok(index) => index,
         Err(e) => {
@@ -36,8 +81,22 @@ pub fn mount() -> bool {
         blocks * SECTOR_BYTES / MIB,
         index
     );
-    if let Err(e) = ext2::mount(index, 0, prefix_map::BACKING_ROOT) {
-        println!("[ext2] /sd mount failed: {:?}", e);
+    let Some(cache) = crate::vfs::api::page_cache() else {
+        println!("[ext2] /sd mount failed: VFS not initialized");
+        return false;
+    };
+    let dev = Arc::new(StaticLobsterDisk(&DISK));
+    let ext2_fs = match crate::vfs::ext2::Ext2Fs::mount(dev, 0, cache) {
+        Ok(fs) => fs,
+        Err(e) => {
+            println!("[ext2] /sd mount failed: {:?}", e);
+            return false;
+        }
+    };
+    if let Err(e) =
+        crate::vfs::api::mount_fs(prefix_map::BACKING_ROOT, ext2_fs, MountFlags::default())
+    {
+        println!("[ext2] /sd mount attach failed: {:?}", e);
         return false;
     }
     let active = prefix_map::enable();

@@ -39,7 +39,7 @@ impl ImageViewer {
 
     /// Load and decode a PNG, JPEG, or BMP file from the VFS.
     pub fn load_file(&mut self, path: &str) -> Result<(), &'static str> {
-        let data = crate::fs::vfs::read_file(path).map_err(|_| "failed to read image file")?;
+        let data = crate::vfs::api::read_file(path).map_err(|_| "failed to read image file")?;
         self.load_bytes(path, &data)
     }
 
@@ -267,7 +267,7 @@ pub mod bmp_view {
             dir,
             "",
         );
-        if let Ok(entries) = crate::fs::vfs::list_dir(dir) {
+        if let Ok(entries) = crate::vfs::api::list_dir(dir) {
             let items = entries
                 .iter()
                 .map(|e| crate::wm::file_dialog::DialogEntry {
@@ -284,7 +284,7 @@ pub mod bmp_view {
 
     /// Load a PNG, JPEG, or BMP from disk into the viewer (creates the window if needed).
     pub fn open(path: &str) -> Result<(), &'static str> {
-        let data = crate::fs::vfs::read_file(path).map_err(|_| "cannot read file")?;
+        let data = crate::vfs::api::read_file(path).map_err(|_| "cannot read file")?;
         let decoded = super::decode_any(&data).map_err(super::image_error_str)?;
         let img = BmpImage {
             width: decoded.width,

@@ -470,7 +470,7 @@ pub fn init() {
     // /dev/pts directory (created by devpts filesystem)
     // Individual PTY slave devices (pts/0, pts/1, ...) are created dynamically
     // when PTY pairs are allocated via /dev/ptmx
-    crate::fs::vfs::create_dir("/dev/pts").ok();
+    crate::vfs::api::create_dir("/dev/pts").ok();
     println!("[devfs] Created /dev/pts directory");
 
     println!(

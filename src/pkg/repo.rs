@@ -129,7 +129,7 @@ impl RepositoryManager {
 
     /// Save repository configuration to VFS
     pub fn save_config(&self) -> Result<(), RepoError> {
-        let _ = crate::fs::vfs::create_dir("/etc/pkg");
+        let _ = crate::vfs::api::create_dir("/etc/pkg");
 
         // Build config content
         let mut content = String::new();
@@ -149,18 +149,18 @@ impl RepositoryManager {
         }
 
         // write_file truncates and writes through to the disk.
-        crate::fs::vfs::write_file("/etc/pkg/repos.conf", content.as_bytes())
+        crate::vfs::api::write_file("/etc/pkg/repos.conf", content.as_bytes())
             .map(|_| ())
             .map_err(|_| RepoError::IoError)
     }
 
     /// Load repository configuration from VFS
     pub fn load_config(&mut self) -> Result<(), RepoError> {
-        use crate::fs::vfs::read_file;
+        use crate::vfs::api::read_file;
 
         let data = match read_file("/etc/pkg/repos.conf") {
             Ok(d) => d,
-            Err(crate::fs::vfs::VfsError::NotFound) => return Ok(()),
+            Err(crate::vfs::api::VfsError::ENOENT) => return Ok(()),
             Err(_) => return Err(RepoError::IoError),
         };
 

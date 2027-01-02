@@ -7,7 +7,7 @@
 
 use super::table::Io;
 use crate::drivers::uart::Uart10;
-use crate::fs::vfs::{self, VfsError};
+use crate::vfs::api::{self as vfs, VfsError};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;
@@ -135,8 +135,7 @@ fn overwritten_input(stages: &[Stage]) -> Option<String> {
 /// Whether two paths name one existing file.
 fn is_same_file(a: &str, b: &str) -> bool {
     let full = |path: &str| super::normalize_path(&super::resolve_path(path));
-    let inode =
-        |path: &str| vfs::stat(&crate::fs::prefix_map::rewrite(path)).map(|meta| meta.inode_id);
+    let inode = |path: &str| vfs::stat(&crate::fs::prefix_map::rewrite(path)).map(|meta| meta.ino);
     let (a, b) = (full(a), full(b));
     a == b || inode(&a).is_some_and(|a| inode(&b) == Some(a))
 }

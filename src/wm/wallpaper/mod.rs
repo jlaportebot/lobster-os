@@ -13,7 +13,7 @@ use crate::arch::ArchTimer;
 use crate::display::fb::device_info;
 use crate::display::graphics;
 use crate::display::image;
-use crate::fs::vfs;
+use crate::vfs::api as vfs;
 use crate::wm::scene::damage_all;
 use crate::wm::wallpaper::gradient::row_color as gradient_row_color;
 pub use crate::wm::wallpaper::scale::FitMode;

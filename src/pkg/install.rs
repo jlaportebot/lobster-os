@@ -90,7 +90,7 @@ impl PackageDatabase {
 
     /// Load database from disk
     pub fn load() -> Result<Self, InstallError> {
-        use crate::fs::vfs::read_file;
+        use crate::vfs::api::read_file;
 
         let mut db = Self::new();
 
@@ -98,7 +98,7 @@ impl PackageDatabase {
         // No database yet is an empty one; an unreadable one must not be
         // overwritten as if it were.
         let data: Vec<u8> = read_file(PKG_DB_PATH)
-            .or_else(crate::fs::vfs::missing_as_empty)
+            .or_else(crate::vfs::api::missing_as_empty)
             .map_err(|_| InstallError::IoError)?;
 
         // Parse database using from_db_string format
@@ -126,7 +126,7 @@ impl PackageDatabase {
 
     /// Save database to disk
     pub fn save(&self) -> Result<(), InstallError> {
-        use crate::fs::vfs::create_dir;
+        use crate::vfs::api::create_dir;
 
         // Ensure the full parent chain exists (VFS mkdir is
         // non-recursive; /var and /var/lib are not guaranteed).
@@ -145,7 +145,7 @@ impl PackageDatabase {
 
         // write_file truncates: a shorter database must not keep stale
         // entries from the previous, longer one.
-        crate::fs::vfs::write_file(PKG_DB_PATH, content.as_bytes()).map_err(|e| {
+        crate::vfs::api::write_file(PKG_DB_PATH, content.as_bytes()).map_err(|e| {
             crate::println!("[pkg] Failed to write database: {:?}", e);
             InstallError::IoError
         })?;
@@ -872,7 +872,7 @@ fn read_metadata(data: &[u8]) -> Result<(usize, PackageMetadata), InstallError> 
 
 /// Extract package files to filesystem
 fn extract_package(pkg: &Package) -> Result<(), InstallError> {
-    use crate::fs::vfs::create_dir;
+    use crate::vfs::api::create_dir;
 
     // Track created directories to avoid redundant mkdir calls
     let mut created_dirs = alloc::collections::BTreeSet::new();
@@ -908,7 +908,7 @@ fn extract_package(pkg: &Package) -> Result<(), InstallError> {
         let file_size = file.size as usize;
         if data_offset + file_size <= pkg.file_data.len() {
             let file_data = &pkg.file_data[data_offset..data_offset + file_size];
-            match crate::fs::vfs::write_file(path, file_data) {
+            match crate::vfs::api::write_file(path, file_data) {
                 Ok(_) => {}
                 Err(e) => {
                     crate::println!("[pkg] Failed to write file {}: {:?}", path, e);
@@ -921,11 +921,11 @@ fn extract_package(pkg: &Package) -> Result<(), InstallError> {
                 "[pkg] Warning: file_data too short for {}, writing empty",
                 path
             );
-            let _ = crate::fs::vfs::write_file(path, &[]);
+            let _ = crate::vfs::api::write_file(path, &[]);
         }
 
         // Set permissions (would use chmod syscall when available)
-        // let _ = crate::fs::vfs::chmod(path, file.mode);
+        // let _ = crate::vfs::api::chmod(path, file.mode);
     }
 
     Ok(())
@@ -933,7 +933,7 @@ fn extract_package(pkg: &Package) -> Result<(), InstallError> {
 
 /// Remove package files from filesystem
 fn remove_package_files(pkg: &InstalledPackage) -> Result<(), InstallError> {
-    use crate::fs::vfs::remove;
+    use crate::vfs::api::remove;
 
     // Remove files listed in package
     for file in &pkg.files {
@@ -977,12 +977,12 @@ fn run_script(script: &str) -> Result<(), InstallError> {
             match args[0] {
                 "mkdir" => {
                     if argc >= 2 {
-                        let _ = crate::fs::vfs::create_dir(args[1]);
+                        let _ = crate::vfs::api::create_dir(args[1]);
                     }
                 }
                 "rm" => {
                     if argc >= 2 {
-                        let _ = crate::fs::vfs::remove(args[1]);
+                        let _ = crate::vfs::api::remove(args[1]);
                     }
                 }
                 "chmod" | "chown" => {

@@ -80,7 +80,7 @@ pub(in crate::shell) fn cmd_chmod(args: &[&str], argc: usize) -> i32 {
         }
     };
     let full_path = resolve_path(args[2]);
-    match crate::fs::vfs::chmod(&full_path, mode) {
+    match crate::vfs::api::chmod(&full_path, mode) {
         Ok(_) => 0,
         Err(e) => {
             crate::println!("chmod: {}: error {}", full_path, e);
@@ -105,7 +105,7 @@ pub(in crate::shell) fn cmd_chown(args: &[&str], argc: usize) -> i32 {
         gid = 0;
     }
     let full_path = resolve_path(args[2]);
-    match crate::fs::vfs::chown(&full_path, uid, gid) {
+    match crate::vfs::api::chown(&full_path, uid, gid) {
         Ok(_) => 0,
         Err(e) => {
             crate::println!("chown: {}: error {}", full_path, e);
@@ -121,7 +121,7 @@ pub(in crate::shell) fn cmd_du(args: &[&str], argc: usize) -> i32 {
     } else {
         alloc::string::String::from(cwd())
     };
-    match crate::fs::vfs::list_dir(&path) {
+    match crate::vfs::api::list_dir(&path) {
         Ok(entries) => {
             let mut total: u64 = 0;
             for entry in &entries {
@@ -171,19 +171,20 @@ pub(in crate::shell) fn cmd_stat(args: &[&str], argc: usize) -> i32 {
         return 1;
     }
     let path = resolve_path(args[1]);
-    match crate::fs::vfs::stat(&path) {
+    match crate::vfs::api::stat(&path) {
         Some(meta) => {
             crate::println!("  File: {}", path);
-            let type_str = match meta.file_type {
-                crate::fs::vfs::FileType::RegularFile => "regular file",
-                crate::fs::vfs::FileType::Directory => "directory",
-                crate::fs::vfs::FileType::Symlink => "symlink",
-                crate::fs::vfs::FileType::Device => "device",
+            let type_str = match meta.mode & 0o170000 {
+                0o100000 => "regular file",
+                0o040000 => "directory",
+                0o120000 => "symlink",
+                0o020000 | 0o060000 => "device",
+                _ => "other",
             };
             crate::println!("  Type: {}", type_str);
             crate::println!("  Size: {} bytes", meta.size);
-            crate::println!("  Inode: {}", meta.inode_id);
-            crate::println!("  Perm: {:#o}", meta.permissions);
+            crate::println!("  Inode: {}", meta.ino);
+            crate::println!("  Perm: {:#o}", meta.mode & 0o7777);
             crate::println!("  UID: {}  GID: {}", meta.uid, meta.gid);
             0
         }
@@ -202,7 +203,7 @@ pub(in crate::shell) fn cmd_file(args: &[&str], argc: usize) -> i32 {
     }
     let path = resolve_path(args[1]);
 
-    match crate::fs::vfs::read_file(&path) {
+    match crate::vfs::api::read_file(&path) {
         Ok(data) => {
             // Check magic bytes
             let ftype = if data.len() >= 4 {
@@ -232,7 +233,7 @@ pub(in crate::shell) fn cmd_file(args: &[&str], argc: usize) -> i32 {
         }
         Err(_) => {
             // Check if it's a directory
-            match crate::fs::vfs::list_dir(&path) {
+            match crate::vfs::api::list_dir(&path) {
                 Ok(_) => crate::println!("{}: directory", path),
                 Err(_) => crate::println!("{}: not found", path),
             }
@@ -250,9 +251,9 @@ pub(in crate::shell) fn cmd_ln(args: &[&str], argc: usize) -> i32 {
     let src = resolve_path(args[1]);
     let dst = resolve_path(args[2]);
 
-    match crate::fs::vfs::read_file(&src) {
+    match crate::vfs::api::read_file(&src) {
         Ok(data) => {
-            match crate::fs::vfs::write_file(&dst, &data) {
+            match crate::vfs::api::write_file(&dst, &data) {
                 Ok(n) => crate::println!("ln: linked {} -> {} ({} bytes)", src, dst, n),
                 Err(e) => crate::println!("ln: {:?}", e),
             }
@@ -341,7 +342,7 @@ fn bi_share(ctx: &Ctx) -> i32 {
             let (from, to) = (args[2], args[3]);
             match crate::drivers::lobster_share::read_file(from) {
                 Some(data) => {
-                    use crate::fs::vfs;
+                    use crate::vfs::api as vfs;
                     let fd = match vfs::open(to, vfs::O_WRONLY | vfs::O_CREAT | vfs::O_TRUNC) {
                         Ok(fd) => fd,
                         Err(e) => {

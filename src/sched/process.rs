@@ -193,7 +193,7 @@ pub fn exec(path: &str) -> i64 {
     println!("[process] exec: PID {} loading {:?}", pid, path);
 
     // 1. Read the ELF binary from VFS
-    let elf_data = match crate::fs::vfs::read_file(path) {
+    let elf_data = match crate::vfs::api::read_file(path) {
         Ok(data) => data,
         Err(e) => {
             println!("[process] exec: failed to open {:?}: {:?}", path, e);
@@ -258,12 +258,9 @@ pub fn exec(path: &str) -> i64 {
 
             // 6. Credential transformation on exec (setuid/setgid binaries)
             {
-                let (file_uid, file_gid, file_mode) = match crate::fs::vfs::resolve_path(path) {
-                    Ok(id) => crate::fs::vfs::get_node(id)
-                        .map(|n| (n.metadata.uid, n.metadata.gid, n.metadata.permissions))
-                        .unwrap_or((0, 0, 0)),
-                    Err(_) => (0, 0, 0),
-                };
+                let (file_uid, file_gid, file_mode) = crate::vfs::api::stat(path)
+                    .map(|s| (s.uid, s.gid, s.mode & 0o7777))
+                    .unwrap_or((0, 0, 0));
                 crate::security::execve_credential_transform(
                     task_idx, file_uid, file_gid, file_mode,
                 );

@@ -358,17 +358,16 @@ fn status_text(st: &State) -> String {
 }
 
 fn free_text() -> String {
-    match crate::fs::ext2::usage() {
-        Some(u) => {
-            let block = u64::from(u.block_size);
-            let (free, total) = (u.blocks_free * block, u.blocks_total * block);
+    match crate::vfs::api::statfs("/sd") {
+        Ok(u) => {
+            let (free, total) = (u.bfree * u.bsize, u.blocks * u.bsize);
             alloc::format!(
                 "Disk: {} free of {}",
                 model::size_text(free),
                 model::size_text(total)
             )
         }
-        None => String::from("No disk mounted"),
+        Err(_) => String::from("No disk mounted"),
     }
 }
 

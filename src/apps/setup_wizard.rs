@@ -116,7 +116,7 @@ impl SetupWizard {
         if crate::apps::save::write_or_notify("Setup", path, config.as_bytes()) {
             println!("[setup] Config written to {}", path);
         }
-        let _ = crate::fs::vfs::unlink("/etc/lobster/needs-setup");
+        let _ = crate::vfs::api::unlink("/etc/lobster/needs-setup");
     }
 }
 
@@ -129,32 +129,25 @@ impl Default for SetupWizard {
 /// Check if first-run setup is needed
 pub fn is_first_run() -> bool {
     // Check if /etc/lobsteros.conf exists
-    crate::fs::vfs::stat("/etc/lobsteros.conf").is_none()
+    crate::vfs::api::stat("/etc/lobsteros.conf").is_none()
 }
 
 /// Global wizard instance
-static mut WIZARD: Option<SetupWizard> = None;
+static WIZARD: crate::sync::Spinlock<Option<SetupWizard>> = crate::sync::Spinlock::new(None);
 
 /// Initialize and start the setup wizard (if first run)
 pub fn init() {
     if is_first_run() {
         println!("[setup] First boot detected — starting setup wizard");
-        unsafe {
-            WIZARD = Some(SetupWizard::new());
-        }
+        *WIZARD.lock() = Some(SetupWizard::new());
     } else {
         println!("[setup] Config found — skipping first-run setup");
     }
 }
 
-/// Get the wizard instance (if active)
-pub fn get_wizard() -> Option<&'static mut SetupWizard> {
-    unsafe { WIZARD.as_mut() }
-}
-
 /// Check if wizard is active
 pub fn is_active() -> bool {
-    unsafe { WIZARD.is_some() && WIZARD.as_ref().map(|w| !w.completed).unwrap_or(false) }
+    WIZARD.lock().as_ref().is_some_and(|w| !w.completed)
 }
 
 /// Interactive first-boot / user setup validation error.

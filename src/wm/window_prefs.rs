@@ -175,7 +175,7 @@ fn parse_line(line: &str) -> Option<(String, WindowPref)> {
 /// Load preferences from [`PREFS_PATH`], returning an empty table on error.
 #[must_use]
 pub fn load_from_disk() -> WindowPrefs {
-    match crate::fs::vfs::read_file(PREFS_PATH) {
+    match crate::vfs::api::read_file(PREFS_PATH) {
         Ok(bytes) => match core::str::from_utf8(&bytes) {
             Ok(text) => WindowPrefs::parse(text),
             Err(_) => WindowPrefs::new(),
@@ -187,7 +187,7 @@ pub fn load_from_disk() -> WindowPrefs {
 /// Save preferences to [`PREFS_PATH`].
 pub fn save_to_disk(prefs: &WindowPrefs) -> Result<(), &'static str> {
     let text = prefs.serialize();
-    crate::fs::vfs::write_file(PREFS_PATH, text.as_bytes())
+    crate::vfs::api::write_file(PREFS_PATH, text.as_bytes())
         .map(|_| ())
         .map_err(|_| "write failed")
 }

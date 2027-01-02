@@ -16,9 +16,9 @@ const PAD: i32 = 16;
 
 pub fn draw(ui: &mut Ui, flow: &mut Flow) {
     heading(ui, flow, "PERSISTENT DISK  (/sd)");
-    match crate::fs::ext2::usage() {
-        Some(usage) => disk_card(ui, flow, &usage),
-        None => info_card(
+    match crate::vfs::api::statfs("/sd") {
+        Ok(usage) => disk_card(ui, flow, &usage),
+        Err(_) => info_card(
             ui,
             flow,
             &[("Status", String::from("No persistent disk is mounted"))],
@@ -44,17 +44,16 @@ pub fn draw(ui: &mut Ui, flow: &mut Flow) {
     usage_bar(ui, flow, "RAM", used, total);
 }
 
-fn disk_card(ui: &mut Ui, flow: &mut Flow, usage: &crate::fs::ext2::Ext2Usage) {
-    let block = u64::from(usage.block_size);
-    let total = usage.blocks_total * block;
-    let free = usage.blocks_free * block;
+fn disk_card(ui: &mut Ui, flow: &mut Flow, usage: &crate::vfs::types::StatFs) {
+    let total = usage.blocks * usage.bsize;
+    let free = usage.bfree * usage.bsize;
     usage_bar(ui, flow, "Space", total - free, total);
-    let inodes_used = usage.inodes_total - usage.inodes_free;
+    let inodes_used = usage.files.saturating_sub(usage.ffree);
     let inode_text = alloc::format!(
         "{} of {} used ({}%)",
         inodes_used,
-        usage.inodes_total,
-        percent(u64::from(inodes_used), u64::from(usage.inodes_total))
+        usage.files,
+        percent(inodes_used, usage.files)
     );
     info_card(
         ui,
