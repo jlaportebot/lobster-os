@@ -13,10 +13,8 @@
 
 use crate::ipc::{pty_ioctl, pty_master_read, pty_master_write};
 use crate::println;
-#[cfg(feature = "qemu_raspi5b")]
 use crate::terminal::NlFilter;
 use crate::terminal::{parser::Parser, screen::ScreenBuffer, COLS, ROWS};
-#[cfg(feature = "qemu_raspi5b")]
 use crate::wm::hit_region::{self, HitKind};
 use crate::wm::widget::{WidgetId, WidgetTable};
 use alloc::boxed::Box;
@@ -39,7 +37,6 @@ fn shell_task_entry() -> ! {
     }
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Greeting shown at the top of a fresh Terminal.
 const TERMINAL_BANNER: &str = "LobsterOS Terminal\r\nType 'help' for commands.\r\n";
 
@@ -53,9 +50,12 @@ pub const MAX_TABS: usize = 4;
 pub const TAB_BAR_H: u32 = 22;
 const TAB_BTN_W: u32 = 24;
 const TAB_BTN_GAP: u32 = 4;
+/// Inner margin between the terminal window edge and the text grid.
+const TERM_PAD_X: u32 = 10;
+const TERM_PAD_Y: u32 = 8;
 /// Window frame chrome (matches wm::window_frame: 2px border + 24px title)
 const FRAME_BORDER: u32 = 2;
-const FRAME_TITLE: u32 = 24;
+const FRAME_TITLE: u32 = crate::wm::window_frame::TITLE_H;
 
 /// Terminal emulator state
 pub struct Terminal {
@@ -89,7 +89,6 @@ pub struct Terminal {
     saved: [Option<Box<(ScreenBuffer, Parser)>>; MAX_TABS],
     /// Font scale: 1 = 8x16 glyphs, 2 = 16x32
     font_scale: u32,
-    #[cfg(feature = "qemu_raspi5b")]
     /// Turns the bare LF of kernel `println!` output into CR LF.
     nl_filter: NlFilter,
 }
@@ -114,14 +113,12 @@ impl Terminal {
             saved: [None, None, None, None],
             shown_input: Default::default(),
             font_scale: 1,
-            #[cfg(feature = "qemu_raspi5b")]
             nl_filter: NlFilter::new(),
         }
     }
 
     /// Reset the active tab's screen and print the greeting plus a prompt,
     /// through the VT parser so the cursor ends up after the prompt.
-    #[cfg(feature = "qemu_raspi5b")]
     fn print_banner(&mut self) {
         self.screen = ScreenBuffer::new();
         self.parser = Parser::new();
@@ -493,7 +490,6 @@ pub fn create_terminal_window(
     // Initialize terminal PTY if not already done
     // On QEMU, PTY may fail (no scheduler task context) — still create the window
     if term.pty_master_fd.is_none() && term.init().is_err() {
-        #[cfg(feature = "qemu_raspi5b")]
         {
             println!("[terminal] PTY unavailable on QEMU — creating window without PTY");
         }
@@ -513,7 +509,6 @@ pub fn create_terminal_window(
     // Initialize the terminal widget inside the window
     term.init_widget(registry, x, y, w, h);
 
-    #[cfg(feature = "qemu_raspi5b")]
     term.print_banner();
 
     // Register the widget_id with the window for keyboard routing
@@ -536,7 +531,6 @@ pub fn get_terminal() -> &'static mut Terminal {
 }
 
 /// The terminal, if something has created it.
-#[cfg(feature = "qemu_raspi5b")]
 fn existing_terminal() -> Option<&'static mut Terminal> {
     // SAFETY: the same single-core access as `get_terminal`.
     unsafe { (*core::ptr::addr_of_mut!(TERMINAL)).as_mut() }
@@ -544,7 +538,6 @@ fn existing_terminal() -> Option<&'static mut Terminal> {
 
 /// Mirror a byte from serial output to the terminal screen buffer.
 /// Called from Uart10::putc on QEMU so the graphical terminal shows live shell output.
-#[cfg(feature = "qemu_raspi5b")]
 pub fn mirror_serial_byte(byte: u8) {
     // Never creates the terminal: this runs under every print, also in
     // interrupt handlers and the panic path, which must not allocate.
@@ -592,14 +585,12 @@ pub fn font_scale_down() {
     set_font_scale(font_scale().saturating_sub(1));
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Router entry point: the strip region already matched, so the app's own
 /// geometry in `handle_click` picks the button.
 fn on_tab_strip_hit(hit: &hit_region::Hit) -> bool {
     handle_click(hit.screen_x, hit.screen_y)
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// Re-register the tab strip after `window_target` cleared the regions.
 fn register_tab_strip(win_id: u32, client_w: u32) {
     hit_region::set_handler(win_id, on_tab_strip_hit);
@@ -652,7 +643,6 @@ pub fn handle_click(cx: u32, cy: u32) -> bool {
 
 /// Draw one glyph on the scaled cell grid (`scale` 2 selects the 16x32
 /// atlas) with a transparent background.
-#[cfg(feature = "qemu_raspi5b")]
 fn draw_glyph_scaled(
     fb: &crate::display::fb::FramebufferInfo,
     x: u32,
@@ -673,7 +663,6 @@ fn draw_glyph_scaled(
 
 /// Render terminal screen buffer directly to the framebuffer in each terminal window.
 /// Called from the WM tick on QEMU (direct-to-framebuffer mode).
-#[cfg(feature = "qemu_raspi5b")]
 pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
     use crate::display::graphics;
     use crate::wm::window;
@@ -763,9 +752,9 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
         }
 
         let body_y = client_y + TAB_BAR_H;
-        let body_h = client_h.saturating_sub(TAB_BAR_H + 4);
+        let body_h = client_h.saturating_sub(TAB_BAR_H + TERM_PAD_Y * 2);
         let visible_rows = (body_h / line_height) as usize;
-        let visible_cols = (client_w.saturating_sub(4) / char_width) as usize;
+        let visible_cols = (client_w.saturating_sub(TERM_PAD_X * 2) / char_width) as usize;
         let scrollback = term.scrollback_offset;
 
         // Draw each visible cell
@@ -774,10 +763,10 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
             if actual_row >= term.screen.rows {
                 break;
             }
-            let y = body_y + 4 + (row_idx as u32 * line_height);
+            let y = body_y + TERM_PAD_Y + (row_idx as u32 * line_height);
             for col_idx in 0..visible_cols.min(term.screen.cols) {
                 let cell = &term.screen.cells[actual_row][col_idx];
-                let x = client_x + 4 + (col_idx as u32 * char_width);
+                let x = client_x + TERM_PAD_X + (col_idx as u32 * char_width);
                 if cell.ch != ' ' && cell.ch != '\0' {
                     if scale == 1 {
                         graphics::draw_text(fb, x, y, &cell.ch.to_string(), cell.fg, cell.bg);
@@ -797,8 +786,8 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
                 && cr < visible_rows
                 && cc < visible_cols
             {
-                let cx = client_x + 4 + (cc as u32 * char_width);
-                let cy = body_y + 4 + (cr as u32 * line_height);
+                let cx = client_x + TERM_PAD_X + (cc as u32 * char_width);
+                let cy = body_y + TERM_PAD_Y + (cr as u32 * line_height);
                 crate::wm::widget::fill_rect(fb, cx, cy, char_width, line_height, 0xFFFFFFFF);
             }
         }
@@ -807,7 +796,6 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
 
 /// Wheel: scroll the terminal scrollback by `WHEEL_STEP_LINES` lines per
 /// notch. `dy > 0` (wheel up) shows older output.
-#[cfg(any(feature = "qemu_raspi5b", test))]
 fn on_wheel(_dx: i16, dy: i16) -> bool {
     let term = get_terminal();
     for _ in 0..crate::wm::controls::scroll::WHEEL_STEP_LINES {

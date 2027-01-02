@@ -1,7 +1,7 @@
 //! Window Manager for LobsterOS
 //!
 //! Provides a tiling+floating hybrid window manager with:
-//! - Compositor: double-buffered scene composition
+//! - Compositor: damage-tracked scene composition of per-window surfaces
 //! - Window management: create, destroy, move, resize, focus
 //! - Theme engine: colors, fonts, spacing, rounded corners
 //! - Widget toolkit: buttons, labels, text inputs, scrollbars, panels
@@ -18,6 +18,7 @@ pub mod compositor;
 pub mod config;
 pub mod context_menu;
 pub mod controls;
+pub mod cursor;
 pub mod desktop_files;
 pub mod desktop_icons;
 pub mod desktop_layout;
@@ -41,6 +42,7 @@ pub mod scrollpos;
 pub mod shortcuts;
 pub mod start_menu;
 pub mod theme;
+pub mod title_bar;
 pub mod tray_popups;
 pub mod user_windows;
 pub mod wallpaper;
@@ -49,12 +51,11 @@ pub mod window;
 pub mod window_frame;
 pub mod workspace;
 
-use crate::display::fb::get_info;
 use crate::println;
 
 /// Initialize the window manager
 pub fn init() {
-    let fb = get_info();
+    let fb = crate::display::fb::get_info();
     if fb.width == 0 {
         println!("[wm] No framebuffer — window manager disabled");
         return;
@@ -64,7 +65,7 @@ pub fn init() {
         fb.width, fb.height, fb.bpp, fb.virt_addr
     );
     println!("[wm] Step 1: compositor::init...");
-    compositor::init(fb);
+    compositor::init();
     println!("[wm] Step 2: window::init...");
     window::init();
     println!("[wm] Step 3: theme::init...");
@@ -86,18 +87,14 @@ pub fn init() {
 }
 
 /// Frames between terminal repaints when idle (cursor blink cadence).
-#[cfg(feature = "qemu_raspi5b")]
 const TERMINAL_IDLE_FRAMES: u32 = 8;
 /// Frames between monitor repaints when idle (graphs update at ~2 Hz).
-#[cfg(feature = "qemu_raspi5b")]
 const MONITOR_IDLE_FRAMES: u32 = 15;
 /// The panel (clock, task list) is recomposed at least this often.
-#[cfg(feature = "qemu_raspi5b")]
 const PANEL_REFRESH_FRAMES: u32 = 30;
 
 /// Run one app's window renderer, then stop redirecting drawing to its
 /// surface.
-#[cfg(feature = "qemu_raspi5b")]
 fn render_app(render: fn(&crate::display::fb::FramebufferInfo)) {
     let screen = crate::display::fb::device_info();
     render(&screen);
@@ -106,7 +103,6 @@ fn render_app(render: fn(&crate::display::fb::FramebufferInfo)) {
 
 /// Redraw the built-in apps whose content may have changed into their
 /// window surfaces. `content_dirty` forces every app to redraw.
-#[cfg(feature = "qemu_raspi5b")]
 fn render_apps(content_dirty: bool) {
     let frame = dirty::frame();
     if content_dirty || frame.is_multiple_of(TERMINAL_IDLE_FRAMES) {
@@ -134,7 +130,6 @@ fn render_apps(content_dirty: bool) {
 }
 
 /// Damage the screen areas whose content changes without an input event.
-#[cfg(feature = "qemu_raspi5b")]
 fn damage_live_regions(content_dirty: bool) {
     let screen = crate::display::fb::device_info();
     let panel_h = panel::PANEL_HEIGHT;
@@ -158,7 +153,6 @@ fn damage_live_regions(content_dirty: bool) {
 }
 
 /// Deliver pending input and mark content dirty when it may have changed.
-#[cfg(feature = "qemu_raspi5b")]
 fn pump_scene_input(user_only: bool) {
     if user_only {
         input::pump_events_user_only();
@@ -170,14 +164,10 @@ fn pump_scene_input(user_only: bool) {
     if input::poll_count() > 0 && input::action_count() > 0 {
         dirty::mark();
     }
-    if window_frame::animating() {
-        dirty::mark();
-    }
 }
 
-/// One frame on the scene-compositor path (QEMU build).
-#[cfg(feature = "qemu_raspi5b")]
-fn tick_scene(user_only: bool) {
+/// One frame: input, app redraws, then composition of what changed.
+fn tick_frame(user_only: bool) {
     let device = crate::display::fb::device_info();
     if device.width == 0 {
         return;
@@ -185,7 +175,7 @@ fn tick_scene(user_only: bool) {
     if !scene::is_active() {
         scene::init();
     }
-    compositor::restore_software_cursor(&device);
+    cursor::restore_software_cursor(&device);
     pump_scene_input(user_only);
 
     if lock::take_redraw() {
@@ -194,15 +184,15 @@ fn tick_scene(user_only: bool) {
     let content_dirty = dirty::should_render_static();
     render_apps(content_dirty);
     if !user_only {
-        window_frame::tick_animations();
         crate::apps::clock::tick();
         notifications::tick();
         desktop_icons::tick();
     }
     damage_live_regions(content_dirty);
-    let presented = scene::compose();
-    compositor::draw_software_cursor(&device);
-    if presented && crate::display::splash::is_done() {
+    let painted = scene::compose();
+    frame_probe::painted(painted);
+    cursor::draw_software_cursor(&device);
+    if painted > 0 && crate::display::splash::is_done() {
         crate::display::splash::announce_desktop_ready_if_pending();
     }
 }
@@ -216,49 +206,10 @@ pub fn tick() {
     static IN_TICK: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
     let is_nested = IN_TICK.swap(true, core::sync::atomic::Ordering::Relaxed);
 
-    #[cfg(feature = "qemu_raspi5b")]
-    tick_scene(is_nested);
-
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    if !is_nested {
-        tick_hardware();
-    }
+    tick_frame(is_nested);
 
     if !is_nested {
         IN_TICK.store(false, core::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-/// One frame on the hardware path (layer compositor in compositor.rs).
-#[cfg(not(feature = "qemu_raspi5b"))]
-fn tick_hardware() {
-    let had_events = input::poll_count();
-    input::pump_events();
-    if had_events > 0 {
-        dirty::mark();
-    }
-    compositor::composite();
-    let fb = get_info();
-    if fb.width > 0 {
-        compositor::draw_snap_preview(&fb);
-        desktop_icons::draw(&fb);
-        panel::draw(&fb);
-    }
-    window_frame::tick_animations();
-    crate::apps::clock::tick();
-    notifications::tick();
-    start_menu::draw(&fb);
-    tray_popups::draw(&fb);
-    alt_tab::draw(&fb);
-    notifications::draw(&fb);
-    popup_list::draw(&fb);
-    context_menu::draw(&fb);
-    dialog::draw(&fb);
-    if lock::is_active() {
-        lock::draw(&fb);
-    }
-    if crate::display::splash::is_done() {
-        crate::display::splash::announce_desktop_ready_if_pending();
     }
 }
 
@@ -283,8 +234,8 @@ pub fn handle_shortcut(scancode: u8) {
         Shortcut::SnapLeft if focused != 0 => window::snap(focused, SnapPosition::Left),
         Shortcut::SnapRight if focused != 0 => window::snap(focused, SnapPosition::Right),
         Shortcut::Maximize if focused != 0 => window::snap(focused, SnapPosition::Full),
-        Shortcut::Minimize if focused != 0 => window::minimize(focused),
-        Shortcut::CloseWindow if focused != 0 => window::destroy(focused),
+        Shortcut::Minimize if focused != 0 => window::restore_or_minimize(focused),
+        Shortcut::CloseWindow if focused != 0 => window::request_close(focused),
         Shortcut::Workspace(index) => workspace::switch_to(index),
         _ => {}
     }

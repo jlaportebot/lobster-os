@@ -68,6 +68,15 @@ pub fn fx(argb: u32) -> u32 {
     OPAQUE | (b << 16) | (g << 8) | r
 }
 
+/// Swap red and blue channels while preserving alpha and green.
+/// Self-inverse conversion between Wayland `WL_SHM_FORMAT_ARGB8888`
+/// (`0xAARRGGBB`) and `0xAABBGGRR`.
+#[inline]
+#[must_use]
+pub fn swap_rb(pixel: u32) -> u32 {
+    (pixel & 0xFF00_FF00) | ((pixel & 0x00FF_0000) >> 16) | ((pixel & 0x0000_00FF) << 16)
+}
+
 /// Blend stored-format `src` over stored-format `dst` with coverage 0..=255.
 #[inline]
 fn blend(dst: u32, src: u32, alpha: u32) -> u32 {
@@ -290,8 +299,19 @@ pub fn blit_stored(fb: &FramebufferInfo, x: u32, y: u32, src: &[u32], src_w: u32
         let Some(line) = src.get(start..start + run.len) else {
             return;
         };
-        run.pixels().copy_from_slice(line);
+        super::simd::copy_opaque(run.pixels(), line);
     }
+}
+
+/// Blend a row of black shadow coverage (`0..=255`) scaled by `strength` (`0..=255`).
+pub fn blend_shadow_row(fb: &FramebufferInfo, x: u32, y: u32, coverage: &[u8], strength: u32) {
+    let Some(mut run) = span(fb, x, y, coverage.len() as u32) else {
+        return;
+    };
+    let Some(line) = coverage.get(run.skipped..run.skipped + run.len) else {
+        return;
+    };
+    super::simd::blend_shadow_row(run.pixels(), line, strength);
 }
 
 /// Draw one row of 8-bit coverage in `color`, blending over the target.
@@ -357,19 +377,37 @@ pub fn draw_text_centered(
     draw_text(fb, x, y, text, fg, bg);
 }
 
-/// Copy one row of stored-format pixels, treating 0 as "nothing here".
-pub fn blit_stored_keyed(fb: &FramebufferInfo, x: u32, y: u32, src: &[u32]) {
+/// Composite one row of premultiplied stored-format pixels over the target.
+pub fn composite_row(fb: &FramebufferInfo, x: u32, y: u32, src: &[u32]) {
     let Some(mut run) = span(fb, x, y, src.len() as u32) else {
         return;
     };
     let Some(line) = src.get(run.skipped..run.skipped + run.len) else {
         return;
     };
-    for (dst, &pixel) in run.pixels().iter_mut().zip(line) {
-        if pixel != 0 {
-            *dst = pixel;
-        }
+    super::simd::blend_premul_row(run.pixels(), line);
+}
+
+/// [`composite_row`] with each source pixel scaled by its coverage first
+/// (anti-aliased edges). `src` and `coverage` have the same length.
+pub fn composite_covered(fb: &FramebufferInfo, x: u32, y: u32, src: &[u32], coverage: &[u8]) {
+    let Some(mut run) = span(fb, x, y, src.len().min(coverage.len()) as u32) else {
+        return;
+    };
+    let visible = run.skipped..run.skipped + run.len;
+    let (Some(line), Some(cover)) = (src.get(visible.clone()), coverage.get(visible)) else {
+        return;
+    };
+    for ((dst, &pixel), &alpha) in run.pixels().iter_mut().zip(line).zip(cover) {
+        *dst = over_premul(*dst, scale_premul(pixel, u32::from(alpha)));
     }
+}
+
+/// All four channels of a premultiplied pixel times `alpha` / 255.
+#[inline]
+pub(crate) fn scale_premul(pixel: u32, alpha: u32) -> u32 {
+    let scale = |shift: u32| ((((pixel >> shift) & 0xFF) * alpha + 127) / FULL_ALPHA) << shift;
+    scale(24) | scale(16) | scale(8) | scale(0)
 }
 
 /// Blend premultiplied RGBA bytes (R, G, B, A in memory order, which is the
@@ -387,24 +425,25 @@ pub fn draw_premul_bytes(fb: &FramebufferInfo, x: u32, y: u32, data: &[u8], w: u
             return;
         };
         for (dst, px) in run.pixels().iter_mut().zip(line.chunks_exact(4)) {
-            *dst = over_premul(*dst, px);
+            *dst = over_premul(*dst, u32::from_le_bytes([px[0], px[1], px[2], px[3]]));
         }
     }
 }
 
-/// Premultiplied `px` (`[r, g, b, a]`) over stored-format `dst`.
+/// Premultiplied stored-format `src` over `dst`; the result is opaque.
 #[inline]
-fn over_premul(dst: u32, px: &[u8]) -> u32 {
-    match px[3] {
+fn over_premul(dst: u32, src: u32) -> u32 {
+    match src >> 24 {
         0 => dst,
-        255 => u32::from_le_bytes([px[0], px[1], px[2], 255]),
+        255 => src,
         alpha => {
-            let inverse = FULL_ALPHA - u32::from(alpha);
-            let mix = |shift: u32, src: u8| {
+            let inverse = FULL_ALPHA - alpha;
+            let mix = |shift: u32| {
+                let s = (src >> shift) & 0xFF;
                 let d = (dst >> shift) & 0xFF;
-                (u32::from(src) + (d * inverse + 127) / FULL_ALPHA).min(FULL_ALPHA) << shift
+                (s + (d * inverse + 127) / FULL_ALPHA).min(FULL_ALPHA) << shift
             };
-            OPAQUE | mix(16, px[2]) | mix(8, px[1]) | mix(0, px[0])
+            OPAQUE | mix(16) | mix(8) | mix(0)
         }
     }
 }

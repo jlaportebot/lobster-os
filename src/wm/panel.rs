@@ -136,6 +136,21 @@ fn bar_y(fb: &FramebufferInfo) -> u32 {
     fb.height.saturating_sub(PANEL_HEIGHT)
 }
 
+/// The taskbar button of window `id`, or the middle of the taskbar.
+pub fn button_rect(id: u32) -> crate::wm::scene::Rect {
+    use crate::wm::scene::Rect;
+    let Some(fb) = crate::wm::compositor::fb_info() else {
+        return Rect::EMPTY;
+    };
+    let item = bar_items(&fb)
+        .into_iter()
+        .find(|item| item.window.is_some_and(|view| view.id == id));
+    match item {
+        Some(item) => Rect::from_xywh(item.rect.x, item.rect.y, item.rect.w, item.rect.h),
+        None => Rect::from_xywh(fb.width / 2, bar_y(&fb), PANEL_HEIGHT, PANEL_HEIGHT),
+    }
+}
+
 fn bar_items(fb: &FramebufferInfo) -> Vec<Item> {
     layout::layout(fb.width, bar_y(fb), workspace::count(), &snapshot())
 }
