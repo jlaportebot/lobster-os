@@ -1,0 +1,243 @@
+=== BOOT ===
+[lobster-input] Bound to console index 0
+[klog] Kernel log ring buffer initialized (64 KB)
+
+╔══════════════════════════════════════╗
+║  LobsterOS v0.2.0                   ║
+║  Bare-metal Rust on BCM2712         ║
+║  Quad-core Cortex-A76 @ 2.4 GHz    ║
+║  For Raspberry Pi 5 (1-16GB)        ║
+╚══════════════════════════════════════╝
+
+[boot] Current EL: EL1
+[boot] DTB pointer: 0x0000000008000000
+[boot] Stack pointer: 0xffff800000a1a820
+[dtb] Parsing device tree (early)...
+[dtb] DTB header:
+  Magic: 0xd00dfeed
+  Total size: 180298 bytes
+  Structure offset: 0x00000038
+  Strings offset: 0x00011df0
+  Memory reservation block offset: 0x00000028
+[dtb] memory@reg: addr=0x40000000 size=960 MB
+[dtb] memory@reg: addr=0x00000000 size=960 MB
+[dtb] Detected memory: 960 MB (0 GB)
+[dtb] Detected 4 CPU cores
+[gic] Initializing GIC-400...
+[gic] Max interrupts: 544
+[gic] GIC-400 distributor + CPU interface enabled
+[timer] Initializing system timer...
+[timer] Using BCM2835 System Timer (1 MHz, SPI 65)
+[boot] Kernel: 0x00080000..0x0061a000 (5736 KB)
+[mmu] TTBR1 0x3fc000: linear map at 0xffff800000000000 of
+[mmu]   RAM 0x80000..0x3c000000
+[mmu]   RAM 0x40000000..0x7c000000
+[mmu]   RAM 0x80000000..0x100000000
+[mmu] TTBR0 0x209000: empty
+[buddy] 1015635 total frames (3967 MB RAM), 1006133 free (3930 MB), reserve 10061 frames
+[frame-alloc] 1015635 total frames (3967 MB RAM)
+[frame-alloc] 1006133 free frames (3930 MB available)
+[boot] About to init heap...
+[slab] O(1) slab allocator ready (8 classes: 16..=2048 B, buddy <= 32 KiB, vmalloc > 32 KiB)
+[boot] Heap init done.
+[boot] About to register memory regions...
+[boot] KERNEL_IMAGE_START = 0xffff800000080000
+[boot] HEAP_START = 0xffff900000000000
+[boot] Creating region struct...
+[boot] Region struct created, registering...
+[boot] Region 1 registered.
+[boot] Registering region 2 (phys-map)...
+[boot] Region 2 registered.
+[boot] Registering region 3 (vmalloc)...
+[boot] Region 3 registered.
+[boot] Registering region 4 (devices)...
+[boot] Region 4 registered.
+[boot] Memory regions registered, continuing boot...
+[gic] Re-initializing GIC-400...
+[gic] Max interrupts: 544
+[gic] GIC-400 distributor + CPU interface enabled
+[timer] Initializing system timer...
+[timer] Using BCM2835 System Timer (1 MHz, SPI 65)
+[boot] IRQs masked during early boot init
+[vmem] print_memory_map() called
+[vmem] Kernel memory map:
+  kernel               0xffff800000080000..0xffff80000061a000 → 0x00080000 (5736 KB, kern, cached)
+  phys-map             0xffff800000000000..0xffff800100000000 → 0x00000000 (4194304 KB, kern, cached)
+  vmalloc              0xffff900000000000..0xffff900000000000 → 0x00000000 (0 KB, kern, cached)
+  devices              0xffffc01000000000..0xffffc01100000000 → 0x1000000000 (4194304 KB, kern, device)
+
+[boot] Memory map printed, continuing...
+[heap] Testing allocation...
+[heap] 256-byte allocation at 0xffff8000ffc00040: OK!
+[heap] Read/write test: PASSED!
+[heap] Deallocation: OK!
+[slab] allocs=1 frees=1 slab=0 KB large=0 KB vmalloc=0 KB
+[frame-alloc] Testing frame allocation...
+[frame-alloc] Allocated frame at 0xffc01000: OK!
+[frame-alloc] Deallocated: OK!
+[frame-alloc] Stats: 9503/1015635 frames used, first free at frame 5662
+[display] QEMU mode (raspi5b): initializing framebuffer...
+[clock] wall clock set from host: epoch=1798860112
+[fb] VC RAM framebuffer: virt_addr=0xffffc0003c100000 (phys 0x3c100000)
+[fb] Framebuffer: 1920x1080 @ 32bpp, addr=0x3c100000, size=8100KB, pitch=7680
+[console] Framebuffer console initialized (240x67 chars)
+[logo] Boot splash drawn (1920x1080)
+
+     ___                       
+    / _ \___  ____  ___  _____ 
+   / , _/ _ \/ __/ / _ \/ ___/
+  /_/|_|\___/_/   / , __/ /    
+                   |_|  /_/     
+
+  === LobsterOS v0.2.0 ===
+  Bare-metal Rust on Raspberry Pi 5
+
+[display] Framebuffer + console ready
+[splash] Boot splash initialized 1920x1080
+[boot-t] step=1 t_ms=138
+[fs] Initializing VFS...
+[vfs] Virtual filesystem initialized (root + /bin /etc /tmp /root /home /var /usr)
+[fs] VFS initialized
+[boot-t] step=2 t_ms=139
+[vd] Probing lobster-vd0 (paravirtual disk)...
+[vd] no paravirtual disk (LBST_DISKIMG unset)
+[devfs] Registered device /dev/null (1:3, char)
+[devfs] Registered device /dev/zero (1:5, char)
+[devfs] Registered device /dev/urandom (1:9, char)
+[devfs] Registered device /dev/kmsg (1:11, char)
+[devfs] Registered device /dev/ttyS0 (4:64, char)
+[devfs] Registered device /dev/fb0 (29:0, char)
+[devfs] Registered device /dev/mouse0 (13:32, char)
+[devfs] Registered device /dev/kbd0 (13:64, char)
+[devfs] Registered device /dev/rtc0 (253:0, char)
+[devfs] Registered device /dev/ptmx (5:2, char)
+[devfs] Created /dev/pts directory
+[devfs] /dev virtual filesystem initialized (10 devices)
+[procfs] /proc virtual filesystem initialized
+[sysfs] /sys virtual filesystem initialized (20 entries)
+[vfs] Virtual filesystems mounted: /proc, /dev, /sys
+[fs] Embedded /bin/hello (1024 bytes)
+[fs] Embedded /bin/hello.c (1440 bytes)
+[fs] Embedded /bin/libc_test.c (1023 bytes)
+[fs] Embedded /bin/python (328696 bytes)
+[users] Initializing user database...
+[users] User database initialized
+[boot-t] step=3 t_ms=147
+[setup] First boot detected — starting setup wizard
+[sched] Starting scheduler...
+[sched] Initializing preemptive scheduler...
+[sched] Kernel task PID 1 created (entry=0xffff8000001d8f80)
+[sched] Idle task created (PID 1)
+[sched] Scheduler initialized
+[smp] Starting secondary cores...
+[smp] Core 0 initialized
+[smp] Booting secondary cores...
+[runqueue] Initialized per-core runqueues
+[smp] Core 1 boot vector written to 0x000000e0
+[smp] Core 1 skipped (QEMU mode - no secondary core support)
+[smp] Core 2 boot vector written to 0x000000e8
+[smp] Core 2 skipped (QEMU mode - no secondary core support)
+[smp] Core 3 boot vector written to 0x000000f0
+[smp] Core 3 skipped (QEMU mode - no secondary core support)
+[smp] All secondary cores booted
+[boot-t] step=4 t_ms=153
+[net] QEMU mode: skipping WiFi/SDIO initialization
+[net] QEMU mode: skipping network stack (no GENET/WiFi)
+[vfs] home: /home/user (RAM only)
+[pkg] Loading repository configuration...
+[pkg] Default repository configured
+[usb] QEMU mode: skipping XHCI (using lobster-input MMIO device)
+[boot-t] step=5 t_ms=155
+[qemu-input] Initializing MMIO input device...
+[qemu-input] LobsterOS MMIO input device detected at 0xffffc0007d008000
+[lobster-net] Initializing MMIO network device...
+[lobster-net] Probing MMIO device at 0x7D00_9000...
+[lobster-net] LobsterOS network device detected!
+[lobster-net] Version: 0x00030000, URL/src max: 3840, Response max: 524288
+[wm] Initializing window manager...
+[wm] FB info: 1920x1080 @ 32bpp, virt=0xffffc0003c100000
+[wm] Step 1: compositor::init...
+[wm] Step 2: window::init...
+[wm] Step 3: theme::init...
+[theme] Loaded: Dark
+[wm] Step 4: workspace::init...
+[wm] Workspaces initialized (4 desktops)
+[wm] Step 5: input::init...
+[wm::input] Cursor at 960,540
+[wm] Step 6: panel::init...
+[panel] Taskbar initialized (48 px)
+[wm] Step 6b: desktop_icons::init...
+[desktop] 5 desktop icons initialized
+[wm] Step 6c: dialog::init...
+[wm] Window manager initialized (1920x1080)
+[boot-t] step=6 t_ms=162
+[apps] Initializing core applications...
+[terminal] Terminal application initialized
+[files] Files application initialized
+[editor] Text editor initialized
+[settings] Settings application initialized
+[help] Help application initialized
+[apps] Calculator initialized
+[apps] System Monitor initialized
+[apps] Image Viewer initialized
+[apps] Process Manager initialized
+[app_store] App Store initialized
+[browser] Browser application initialized
+[Notes] save /sd/home/user/notes/note0.txt failed: NotFound
+[notes] Notes app initialized
+[welcome] Welcome module initialized
+[apps] Clock application initialized
+[apps] Core desktop applications initialized (13 apps)
+[boot-t] step=7 t_ms=166
+[welcome] First boot detected, showing welcome window
+[wm] Created window id=1 'Welcome to LobsterOS'
+[welcome] Marker written to /etc/lobster_welcome_seen
+[hw] QEMU mode: skipping power/audio/GPIO/BT/GPU
+[config] QEMU mode: skipping config load (using defaults)
+[config] System configuration loaded (defaults)
+[syslog] Starting syslog daemon...
+[sched] Kernel task PID 2 created (entry=0xffff800000165ba0)
+[syslog] create_kernel_task done
+[panic] Enabling panic recovery...
+[panic] Recovery initialized (auto_reboot=true)
+[panic] panic_recovery::init done
+[boot] Initializing UART shell (cooperative)...
+[serial] UART10 RX interrupt enabled (SPI 121)
+
+  +======================================+
+  |       LobsterOS v0.2.0               |
+  |   AArch64 Bare-Metal Operating System |
+  |        Raspberry Pi 5 / BCM2712       |
+  +======================================+
+
+Type 'help' for a list of commands.
+
+[boot] Shell banner printed
+lobster:/home/user#
+=== BEFORE ===
+ [sched] Preemptive scheduling enabled (tick=10ms)
+[boot] Scheduler enabled
+[boot] QEMU build: PREEMPTIVE ticks via arch timer (PPI 29, 10ms)
+[boot] Enabling IRQs...
+[boot] IRQs enabled
+[boot] LobsterOS v0.2.0 initialization complete!
+[boot] Entering main loop (WM tick + WFE)...
+[boot-t] step=10 t_ms=175
+[desktop] mkdir /sd/home failed: NotFound
+[desktop] mkdir /sd/home/user failed: NotFound
+[desktop] mkdir /sd/home/user/Desktop failed: NotFound
+free
+Memory Statistics:
+  Total: 1015635 frames (4062540 KB / 3967 MB)
+  Used:  11831 frames (47324 KB)
+  Free:  1003804 frames (4015216 KB)
+lobster:/home/user#
+=== AFTER 100x /bin/hello ===
+ free
+Memory Statistics:
+  Total: 1015635 frames (4062540 KB / 3967 MB)
+  Used:  11831 frames (47324 KB)
+  Free:  1003804 frames (4015216 KB)
+lobster:/home/user#
+=== SUMMARY ===
+completed=100 refused_invalid_frees=0

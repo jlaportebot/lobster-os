@@ -1,0 +1,5 @@
+K3a slab benchmark (host aarch64, O(1) SlabPage freelist model, 8 classes 16..=2048 B)
+phase1_fill_50k_live_ms=193.858
+phase2_churn_100k_pairs_ms=310.952
+ns_per_pair=3109.5
+total_slab_pages=10232 leaked_objects=0 checksum=0x8019b5ec09f53
