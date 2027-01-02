@@ -126,6 +126,26 @@ pub fn discover_iommu_base(fdt: &crate::dtb::Fdt<'_>) -> Option<u64> {
         .map(|r| r.base)
 }
 
+/// Programs HVS channel 0 if `brcm,bcm2712-hvs` was discovered at boot.
+/// Returns `true` if the HVS plane was programmed, `false` on compat boards.
+#[cfg(target_arch = "aarch64")]
+pub fn try_program_fb(phys_addr: u64, width: u32, height: u32, pitch: u32) -> bool {
+    let Some(hvs_base) = super::devices().hvs_base else {
+        return false;
+    };
+    let plane = HvsPlane {
+        phys_addr,
+        width,
+        height,
+        pitch,
+        format: HvsFormat::Xrgb8888,
+        order_rgba: SCALER6_ORDER_ARGB,
+    };
+    // SAFETY: `hvs_base` was validated from FDT for `brcm,bcm2712-hvs`.
+    unsafe { program_plane(hvs_base, plane) };
+    true
+}
+
 /// Programs HVS channel 0 with a single unity display-list plane.
 ///
 /// # Safety

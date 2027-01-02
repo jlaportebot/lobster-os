@@ -128,6 +128,16 @@ impl ProcProvider for DefaultProcProvider {
                 ino: 3,
                 kind: FileKind::Regular,
             },
+            ProcEntry {
+                name: String::from("thermal"),
+                ino: 4,
+                kind: FileKind::Regular,
+            },
+            ProcEntry {
+                name: String::from("rtc"),
+                ino: 5,
+                kind: FileKind::Regular,
+            },
         ]
     }
 
@@ -135,9 +145,28 @@ impl ProcProvider for DefaultProcProvider {
         match name {
             "version" => Ok(b"LobsterOS 0.1.0\n".to_vec()),
             "uptime" => Ok(b"0.00 0.00\n".to_vec()),
+            "thermal" => Ok(format_thermal()),
+            "rtc" => Ok(format_rtc()),
             _ => Err(Errno::ENOENT),
         }
     }
+}
+
+fn format_thermal() -> Vec<u8> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        if let Some(mc) = crate::drivers::pi5::read_temp_mc() {
+            return alloc::format!("{}\n", mc).into_bytes();
+        }
+    }
+    b"unavailable\n".to_vec()
+}
+
+fn format_rtc() -> Vec<u8> {
+    if let Some(secs) = crate::drivers::pi5::boot_rtc_secs() {
+        return alloc::format!("{}\n", secs).into_bytes();
+    }
+    b"unavailable\n".to_vec()
 }
 
 /// Global VFS state behind a spinlock (no `static mut`).
