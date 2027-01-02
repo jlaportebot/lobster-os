@@ -22,8 +22,8 @@ pub const PTE_UXN: u64 = 1 << 54;
 pub const PTE_SW_COW: u64 = 1 << 55;
 /// Software bit: shared zero page mapping.
 pub const PTE_SW_ZERO: u64 = 1 << 56;
-/// MAIR attribute index for normal write-back cacheable memory (index 1).
-pub const PTE_ATTR_NORMAL: u64 = 1 << 2;
+/// MAIR attribute index for normal write-back cacheable memory (Attr0, matches `mmu::MT_NORMAL`).
+pub const PTE_ATTR_NORMAL: u64 = 0 << 2;
 /// AP[2:1] = 0b01: EL0 RW, EL1 RW.
 pub const PTE_AP_USER_RW: u64 = 0b01 << 6;
 /// AP[2:1] = 0b11: EL0 RO, EL1 RO.
