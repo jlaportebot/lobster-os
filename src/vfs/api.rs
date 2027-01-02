@@ -391,6 +391,7 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<usize> {
         let _ = vfs.unlink(&ctx, ctx.path(&tmp_path));
         return Err(e);
     }
+    let _ = vfs.sync();
     Ok(data.len())
 }
 

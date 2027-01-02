@@ -42,7 +42,8 @@ impl Volume {
             .edit(block, at, INODE_LEN, |out| out.copy_from_slice(&bytes))?;
         self.disk.store.commit()?;
         self.disk.store.barrier()?;
-        self.write_last_orphan(ino)
+        self.write_last_orphan(ino)?;
+        self.disk.store.commit()
     }
 
     /// Remove `ino` from the orphan list if it is currently linked in.
@@ -67,7 +68,7 @@ impl Volume {
                         .store
                         .edit(block, at, INODE_LEN, |out| out.copy_from_slice(&bytes))?;
                 }
-                return Ok(());
+                return self.disk.store.commit();
             }
             prev = cur;
             cur = next;
