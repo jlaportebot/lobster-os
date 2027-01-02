@@ -40,6 +40,8 @@ impl Volume {
         self.disk
             .store
             .edit(block, at, INODE_LEN, |out| out.copy_from_slice(&bytes))?;
+        self.disk.store.commit()?;
+        self.disk.store.barrier()?;
         self.write_last_orphan(ino)
     }
 
