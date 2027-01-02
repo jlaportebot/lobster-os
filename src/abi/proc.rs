@@ -20,11 +20,7 @@ pub const FUTEX_BITSET_MATCH_ANY: u32 = u32::MAX;
 pub fn parse_futex_op(raw_op: u32) -> Result<u32, Errno> {
     let cmd = raw_op & FUTEX_CMD_MASK;
     match cmd {
-        FUTEX_WAIT
-        | FUTEX_WAKE
-        | FUTEX_REQUEUE
-        | FUTEX_CMP_REQUEUE
-        | FUTEX_WAIT_BITSET
+        FUTEX_WAIT | FUTEX_WAKE | FUTEX_REQUEUE | FUTEX_CMP_REQUEUE | FUTEX_WAIT_BITSET
         | FUTEX_WAKE_BITSET => Ok(cmd),
         _ => Err(Errno::EINVAL),
     }
