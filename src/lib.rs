@@ -15,6 +15,7 @@
 extern crate alloc;
 
 // Core modules available on all targets (stubbed for x86_64)
+pub mod abi;
 pub mod arch;
 pub mod clock;
 pub mod config;
