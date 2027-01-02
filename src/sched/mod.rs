@@ -1,5 +1,11 @@
 //! Preemptive round-robin scheduler with context switching
 //!
+//! # Lock Order (K2b)
+//! To prevent deadlocks across all 4 cores, locks MUST be acquired strictly in
+//! this order:
+//! `kernel lock -> run queues (strictly ascending core id 0 < 1 < 2 < 3) -> wait queue -> timer queue`.
+//! IRQ handlers NEVER acquire the kernel lock.
+//!
 //! Supports:
 //! - Kernel tasks (EL1) and user processes (EL0)
 //! - Timer-driven preemptive scheduling
@@ -17,6 +23,7 @@ use core::arch::asm;
 
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 mod arming;
+pub mod asid;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub mod clock;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
@@ -34,6 +41,9 @@ pub mod process;
 pub mod schedtest;
 pub mod shared_lib;
 pub mod signal;
+pub mod smp_rq;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod smp_work;
 pub mod syscall;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub mod thread;
@@ -44,6 +54,7 @@ pub mod uaccess;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub mod wait;
 pub mod waitstate;
+pub mod watchdog;
 
 /// Maximum PID / thread limit reported by sysfs.
 pub const PID_MAX: u64 = 32768;
