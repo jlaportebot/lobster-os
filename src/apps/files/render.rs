@@ -89,7 +89,12 @@ fn search_bar(ui: &mut Ui, l: &Layout, st: &State) {
     } else {
         th.input_text
     };
-    ui.text_clip(bar.x + 8, bar.y + 6, text, fg, LABEL_PX, bar);
+    let style = text::TextStyle {
+        face: Face::Regular,
+        px: LABEL_PX,
+        color: fg,
+    };
+    ui.text_fitted(bar.x + 8, bar.y + 6, bar.w.saturating_sub(16), text, &style);
 }
 
 fn toolbar(ui: &mut Ui, l: &Layout, st: &mut State) {
