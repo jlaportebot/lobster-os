@@ -132,10 +132,10 @@ mod run {
     }
 
     /// Network housekeeping thread: DHCP lease renewal/rebinding outside IRQ context.
-    fn net() -> ! {
+    fn net() {
         loop {
             crate::net::dhcp::lease_tick();
-            thread::sleep(Duration::from_secs(1));
+            let _ = wait::sleep(Duration::from_secs(1));
         }
     }
 

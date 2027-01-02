@@ -5,15 +5,17 @@
 use core::ops::Range;
 use core::sync::atomic::{AtomicU32, AtomicU64, AtomicU8, Ordering};
 
-use crate::memory::{frame_alloc, vmem, HEAP_SIZE, HEAP_START, PAGE_SIZE};
+use crate::memory::{frame_alloc, vmem, HEAP_START, PAGE_SIZE};
 use crate::smp::CORE_COUNT;
 
 /// Usable bytes of a thread's kernel stack.
 pub const STACK_BYTES: u64 = 32 * 1024;
 /// One slot of the window: the guard page, then the stack.
 const SLOT_BYTES: u64 = PAGE_SIZE + STACK_BYTES;
+/// Offset above `HEAP_START` where the thread-stack window begins (256 MiB).
+const KSTACK_WINDOW_OFFSET: u64 = 0x1000_0000;
 /// Where the window starts.
-const WINDOW_START: u64 = HEAP_START + HEAP_SIZE;
+const WINDOW_START: u64 = HEAP_START + KSTACK_WINDOW_OFFSET;
 /// Slots in the window, and so threads at most.
 pub const MAX_THREADS: usize = 1024;
 /// What an IRQ from EL1 must find free below SP (boot.S `IRQ_HEADROOM_BYTES`).
