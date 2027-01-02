@@ -131,6 +131,14 @@ mod run {
         }
     }
 
+    /// Network housekeeping thread: DHCP lease renewal/rebinding outside IRQ context.
+    fn net() -> ! {
+        loop {
+            crate::net::dhcp::lease_tick();
+            thread::sleep(Duration::from_secs(1));
+        }
+    }
+
     /// Start the threads; the caller goes on as the console thread.
     pub fn start() -> ! {
         let desktop = thread::spawn("desktop", Class::Fair, DESKTOP_NICE, || loop {
@@ -140,6 +148,10 @@ mod run {
         assert!(
             thread::spawn("input", Class::Realtime, 0, input).is_some(),
             "no memory for the input thread"
+        );
+        assert!(
+            thread::spawn("net", Class::Fair, 0, net).is_some(),
+            "no memory for the net thread"
         );
         console()
     }
