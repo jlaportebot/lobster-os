@@ -90,8 +90,8 @@ fn search_bar(ui: &mut Ui, l: &Layout, st: &State) {
         th.input_text
     };
     let style = text::TextStyle {
-        face: Face::Regular,
-        px: LABEL_PX,
+        face: Face::Ui,
+        size: LABEL_PX,
         color: fg,
     };
     ui.text_fitted(bar.x + 8, bar.y + 6, bar.w.saturating_sub(16), text, &style);
