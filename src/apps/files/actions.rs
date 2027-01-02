@@ -24,18 +24,20 @@ pub fn open_index(st: &mut State, i: usize) {
     use crate::wm::file_assoc::{self, AssociatedApp};
     match file_assoc::app_for_path(&path, false) {
         AssociatedApp::ImageViewer => {
-            let _ = crate::apps::image_viewer::open_image(&path);
+            if let Err(err) = crate::apps::image_viewer::open_image(&path) {
+                crate::wm::notifications::push("Image Viewer", err);
+            }
         }
         AssociatedApp::Editor => {
-            crate::wm::desktop_files::open_path(&path, false);
+            if let Err(err) = crate::apps::editor::open_file(&path) {
+                crate::wm::notifications::push("Editor", alloc::format!("{err:?}").as_str());
+            }
         }
         AssociatedApp::Browser => {
-            crate::wm::desktop_files::open_path(&path, false);
+            let url = alloc::format!("file://{path}");
+            crate::apps::browser::open_url(&url);
         }
-        AssociatedApp::Terminal => {
-            crate::wm::desktop_files::open_path(&path, false);
-        }
-        AssociatedApp::Unknown => {
+        AssociatedApp::Terminal | AssociatedApp::Unknown => {
             crate::wm::desktop_files::open_path(&path, false);
         }
     }

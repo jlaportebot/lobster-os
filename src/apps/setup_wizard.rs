@@ -88,11 +88,13 @@ impl SetupWizard {
         config.push_str(&alloc::format!("language = \"{}\"\n", self.language));
         config.push_str("\n[wifi]\n");
         config.push_str(&alloc::format!("ssid = \"{}\"\n", self.wifi_ssid));
-        config.push_str("password = \"***\"\n");
         config.push_str("auto_connect = true\n");
         config.push_str("\n[user]\n");
         config.push_str(&alloc::format!("name = \"{}\"\n", self.username));
-        config.push_str("password = \"***\"\n");
+        if !self.password.is_empty() {
+            let hash = hash_password_salted(self.username.as_bytes(), self.password.as_bytes());
+            config.push_str(&alloc::format!("password_sha256 = \"{}\"\n", hash));
+        }
         config.push_str("shell = \"/bin/lobster-sh\"\n");
         config
     }
@@ -108,12 +110,13 @@ impl SetupWizard {
             println!("[setup] WiFi: {} (auto-connect)", self.wifi_ssid);
         }
 
-        // Write config file to /etc/lobsteros.conf
+        // Write config file to /etc/lobsteros.conf and clear needs-setup marker.
         let config = self.generate_config();
         let path = "/etc/lobsteros.conf";
         if crate::apps::save::write_or_notify("Setup", path, config.as_bytes()) {
             println!("[setup] Config written to {}", path);
         }
+        let _ = crate::fs::vfs::unlink("/etc/lobster/needs-setup");
     }
 }
 

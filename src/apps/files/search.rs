@@ -52,6 +52,17 @@ impl SearchBar {
         self.field.text().trim()
     }
 
+    /// Return whether `name` matches the current query (case-insensitive).
+    /// Returns `true` when the query is empty.
+    #[must_use]
+    pub fn matches(&self, name: &str) -> bool {
+        let q = self.query();
+        if q.is_empty() {
+            return true;
+        }
+        contains_lower_ascii(name, &to_lower_ascii(q))
+    }
+
     /// Filter `items` by case-insensitive substring match against `name` (or
     /// full `path` when `recursive` is enabled). An empty query returns all
     /// items.
