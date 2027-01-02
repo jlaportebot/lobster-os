@@ -234,9 +234,9 @@ fn psci_cpu_on(core_id: u64, entry_phys: u64) -> i64 {
         core::arch::asm!(
             "hvc #0",
             inlateout("x0") PSCI_CPU_ON_64 => ret,
-            in("x1") core_id,
-            in("x2") entry_phys,
-            in("x3") core_id,
+            inout("x1") core_id => _,
+            inout("x2") entry_phys => _,
+            inout("x3") core_id => _,
             options(nomem, nostack)
         );
     }
