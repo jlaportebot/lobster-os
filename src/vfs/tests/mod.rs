@@ -1,5 +1,6 @@
 //! Host tests of the file layer.
 
+mod api;
 mod critic;
 mod disk;
 #[cfg(target_arch = "aarch64")]

@@ -37,6 +37,7 @@
 //!   another and run its `evict`.
 //! - `alloc_page` cannot write dirty pages back before `ENOMEM`.
 
+pub mod api;
 pub mod attr;
 pub mod cache;
 pub mod cred;
