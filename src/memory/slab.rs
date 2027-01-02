@@ -339,7 +339,10 @@ unsafe fn free_to_slab(state: &mut SlabState, hdr: *mut SlabHeader, ptr: *mut u8
         // SAFETY: `hdr` transitioned from full to partial.
         unsafe { push_partial(class, hdr) };
     }
+    // SAFETY: `hdr` is a valid slab header protected by `SLAB.lock`; `in_use == 0`
+    // guarantees no live allocations remain on this page before releasing it.
     if unsafe { (*hdr).in_use == 0 } && class.active_pages > 1 {
+        // SAFETY: `class` owns `hdr`, which is empty and safe to unlink and free.
         unsafe { release_empty_slab_page(class, hdr) };
     }
 }
@@ -452,6 +455,7 @@ pub unsafe fn dealloc(ptr: *mut u8, layout: Layout) {
         return;
     }
     if class_for_layout(layout).is_some() {
+        // SAFETY: caller contract guarantees `ptr` came from `alloc` with a slab `layout`.
         unsafe { dealloc_slab_ptr(ptr) };
         return;
     }
