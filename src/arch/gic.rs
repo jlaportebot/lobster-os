@@ -59,14 +59,13 @@ impl Gic {
         let num_irqs = ((typer & 0x1F) + 1) * 32;
         crate::println!("[gic] Max interrupts: {}", num_irqs);
 
-        // Set all SPIs (32+) to Group 1 (IRQ, not FIQ)
-        // GICD_IGROUPR: 1 bit per IRQ, 32 bits per register
-        // NOTE: distributor registers are indexed by FULL irq ID (SGI+PPI+SPI),
-        // so SPI numbering starts at ID 32 — this loop is already correct because
-        // it iterates distributor IDs directly.
+        // Set all SPIs (32+) to Group 0 to match PPIs 0..31 so GICC_IAR
+        // acknowledges them directly instead of returning 1022 (Group 1
+        // pending with AckCtl=0). On real Pi 5 (non-secure EL1) GICD_IGROUPR
+        // is ignored and GICC_IAR handles the OS's group automatically.
         for i in (32..num_irqs).step_by(32) {
             let reg = GICD_BASE + GICD_IGROUPR_OFF + ((i / 32) as u64 * 4);
-            Self::write32(reg, 0xFFFFFFFF); // All Group 1
+            Self::write32(reg, 0x00000000);
         }
 
         // Set all SPIs to default priority (0x80 = mid priority)
