@@ -49,9 +49,10 @@ impl Volume {
     pub fn orphan_remove(&mut self, target: u32) -> Result<()> {
         let mut prev: u32 = 0;
         let mut cur = self.disk.sb.last_orphan();
-        let limit = self.disk.sb.inodes_count().max(1);
+        let max_ino = self.disk.sb.inodes_count();
+        let limit = max_ino.max(1);
         for _ in 0..limit {
-            if cur == 0 {
+            if cur == 0 || cur > max_ino {
                 return Ok(());
             }
             let next = self.node(cur)?.raw.dtime();
@@ -82,13 +83,19 @@ impl Volume {
         if self.disk.store.check_writable().is_err() {
             return Ok(());
         }
-        let limit = self.disk.sb.inodes_count().max(1);
+        let max_ino = self.disk.sb.inodes_count();
+        let limit = max_ino.max(1);
         for _ in 0..limit {
             let ino = self.disk.sb.last_orphan();
-            if ino == 0 {
+            if ino == 0 || ino > max_ino {
+                if ino != 0 {
+                    self.write_last_orphan(0)?;
+                    self.disk.store.commit()?;
+                }
                 break;
             }
-            let next = self.node(ino)?.raw.dtime();
+            let raw_next = self.node(ino)?.raw.dtime();
+            let next = if raw_next <= max_ino { raw_next } else { 0 };
             let is_dir = self
                 .node(ino)?
                 .raw
