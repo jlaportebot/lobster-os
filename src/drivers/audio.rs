@@ -213,6 +213,16 @@ unsafe fn configure_pwm() {
 
 // ─── Public API ─────────────────────────────────────────────────
 
+#[cfg(target_arch = "aarch64")]
+static PI5_PCM_RING: crate::sync::spinlock::Spinlock<crate::drivers::pi5::audio::PcmRing> =
+    crate::sync::spinlock::Spinlock::new(crate::drivers::pi5::audio::PcmRing::new());
+
+/// Queues stereo S16_LE PCM samples into the Pi 5 USB audio ring when present.
+#[cfg(target_arch = "aarch64")]
+pub fn push_pi5_pcm(samples: &[i16]) -> usize {
+    PI5_PCM_RING.lock().push(samples)
+}
+
 /// Initialize the PWM audio subsystem
 pub fn init() {
     unsafe {

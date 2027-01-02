@@ -114,6 +114,44 @@ pub fn probe_from_fdt(fdt: &crate::dtb::Fdt<'_>) -> Pi5Devices {
     }
 }
 
+#[cfg(target_arch = "aarch64")]
+fn init_xhci_controller(xhci_base: u64) {
+    let Some(dcbaa) = crate::memory::frame_alloc::allocate_frame() else {
+        return;
+    };
+    let Some(crcr) = crate::memory::frame_alloc::allocate_frame() else {
+        return;
+    };
+    let Some(erstba) = crate::memory::frame_alloc::allocate_frame() else {
+        return;
+    };
+    // SAFETY: `xhci_base` is discovered from RP1 BAR1; frame addresses are valid RAM.
+    unsafe { xhci::init_controller(xhci_base, dcbaa.as_u64(), crcr.as_u64(), erstba.as_u64()) };
+}
+
+#[cfg(target_arch = "aarch64")]
+fn init_gem_controller(gem_base: u64) {
+    let Some(rx_ring) = crate::memory::frame_alloc::allocate_frame() else {
+        return;
+    };
+    let Some(tx_ring) = crate::memory::frame_alloc::allocate_frame() else {
+        return;
+    };
+    let mut rings = gem::GemRings::new();
+    // SAFETY: `gem_base` is discovered from RP1 BAR1; frame addresses are DMA32 RAM.
+    unsafe { rings.init_rings(gem_base, rx_ring.as_u64() as u32, tx_ring.as_u64() as u32) };
+}
+
+/// Optional Pi 5 HVS display handoff using EDID preferred timing when available.
+#[cfg(target_arch = "aarch64")]
+pub fn try_bringup_hvs(fb_phys: u64, edid_block: Option<&[u8]>, width: u32, height: u32) -> bool {
+    let (w, h) = match edid_block.and_then(edid::parse_preferred_timing) {
+        Some(t) => (t.width, t.height),
+        None => (width, height),
+    };
+    hvs::try_program_fb(fb_phys, w, h, w * 4)
+}
+
 /// Discover and store Pi 5 hardware devices from the active FDT and log them.
 #[cfg(target_arch = "aarch64")]
 pub fn init_from_fdt(fdt: &crate::dtb::Fdt<'_>) {
@@ -123,6 +161,11 @@ pub fn init_from_fdt(fdt: &crate::dtb::Fdt<'_>) {
     let devs = probe_from_fdt(fdt);
     if let Some(mip_base) = devs.mip_base {
         mip::set_base(mip_base);
+    }
+    if let Some(bars) = devs.rp1_bars {
+        init_gem_controller(bars.gem_base());
+        init_xhci_controller(bars.xhci0_base());
+        init_xhci_controller(bars.xhci1_base());
     }
     *PI5_DEVICES.lock() = devs;
     crate::println!(

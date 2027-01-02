@@ -413,6 +413,9 @@ pub fn init(width: u32, height: u32, bpp: u32) -> Result<FramebufferInfo, FbErro
         // Store globally for later access
         set_info(info);
 
+        #[cfg(target_arch = "aarch64")]
+        let _ = crate::drivers::pi5::try_bringup_hvs(info.base, None, info.width, info.height);
+
         Ok(info)
     }
 }

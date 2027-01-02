@@ -34,14 +34,16 @@ pub const SCALER6_ORDER_ABGR: u32 = 3;
 /// Number of 32-bit words in a single-plane unity display list plus END word.
 pub const DLIST_WORDS: usize = 9;
 
-/// Supported BCM2712 HVS plane pixel formats.
+/// Supported BCM2712 HVS plane pixel formats (matches `bcm2712_hvs.h`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u32)]
 pub enum HvsFormat {
-    Rgb565 = 0,
+    Rgb565 = 4,
     Rgba8888 = 7,
-    Xrgb8888 = 4,
-    Argb8888 = 5,
+    Bgra8888 = 8,
+    Abgr8888 = 9,
+    Argb8888 = 10,
+    Xrgb8888 = 11,
 }
 
 impl HvsFormat {
@@ -50,7 +52,7 @@ impl HvsFormat {
     pub const fn bytes_per_pixel(self) -> u32 {
         match self {
             Self::Rgb565 => 2,
-            Self::Rgba8888 | Self::Xrgb8888 | Self::Argb8888 => 4,
+            Self::Rgba8888 | Self::Bgra8888 | Self::Abgr8888 | Self::Argb8888 | Self::Xrgb8888 => 4,
         }
     }
 }
@@ -185,7 +187,16 @@ mod tests {
         let dl = build_dlist(plane);
         assert_ne!(dl[0] & SCALER6_CTL0_VALID, 0);
         assert_ne!(dl[0] & SCALER6_CTL0_UNITY, 0);
+        assert_eq!(dl[0] & 0x1f, 11); // HVS_FMT_XRGB8888
         assert_eq!(dl[0] & 0x1f, HvsFormat::Xrgb8888 as u32);
+        assert_eq!(
+            (dl[0] >> SCALER6_CTL0_ORDERRGBA_SHIFT) & 0x3,
+            SCALER6_ORDER_ARGB
+        );
+        assert_eq!(
+            (dl[2] >> SCALER6_CTL2_ALPHA_MODE_SHIFT) & 0x3,
+            SCALER6_ALPHA_MODE_FIXED
+        );
         assert_eq!(dl[3], 1024 | (768 << 16));
         assert_eq!(dl[4], SCALER6_POS3_DEFAULT);
         assert_eq!(dl[5], 0x2345_6000);
@@ -205,6 +216,7 @@ mod tests {
             order_rgba: SCALER6_ORDER_RGBA,
         };
         let dl = build_dlist(plane);
+        assert_eq!(dl[0] & 0x1f, 4); // HVS_FMT_RGB565
         assert_eq!(dl[0] & 0x1f, HvsFormat::Rgb565 as u32);
         assert_eq!(dl[7], 3840);
         let ctrl0 = encode_disp0_ctrl0(1920, 1080);
