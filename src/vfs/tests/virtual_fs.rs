@@ -9,7 +9,7 @@ use crate::vfs::mount::MountFlags;
 use crate::vfs::page::HeapFrames;
 use crate::vfs::procfs::{ProcEntry, ProcFs, ProcProvider};
 use crate::vfs::sysfs::{SysAttr, SysFs};
-use crate::vfs::tmpfs::TmpFs;
+use crate::vfs::tmpfs::{Limits, TmpFs};
 use crate::vfs::types::{Clock, Errno, FileKind, Result};
 use crate::vfs::Vfs;
 use crate::vfs::DEFAULT_DENTRY_LIMIT;
@@ -36,7 +36,7 @@ fn make_vfs() -> (Vfs, Arc<PageCache>) {
         Box::new(HeapFrames::new(TEST_CACHE_BYTES / 4096)),
         Arc::new(ZeroClock),
     );
-    let root = TmpFs::new(cache.clone(), None);
+    let root = TmpFs::new(cache.clone(), Limits::default(), 0o755);
     let vfs = Vfs::new(
         cache.clone(),
         root,
@@ -162,7 +162,7 @@ fn procfs_generates_on_open_and_does_not_revalidate() {
     let ctx = vfs.context(Cred::root());
     let root = procfs.root().expect("procfs root");
 
-    let dentry = crate::vfs::dentry::Dentry::new_root(root.clone());
+    let dentry = crate::vfs::dentry::Dentry::root(root.clone());
     assert!(!procfs.revalidate(&dentry));
     let _ = ctx;
 

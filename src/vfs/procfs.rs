@@ -208,8 +208,9 @@ impl FileOps for ProcFileOps {
         let mut pos = self.pos.lock();
         let target = match whence {
             Whence::Set => offset,
-            Whence::Cur => (*pos as i64).saturating_add(offset),
+            Whence::Current => (*pos as i64).saturating_add(offset),
             Whence::End => len.saturating_add(offset),
+            Whence::Data | Whence::Hole => return Err(Errno::ENXIO),
         };
         if target < 0 {
             return Err(Errno::EINVAL);
