@@ -13,11 +13,11 @@ use crate::vfs::fdtable::FdTable;
 use crate::vfs::file::{File, Whence};
 use crate::vfs::inode::{DirEntry, FileSystem};
 use crate::vfs::mount::MountFlags;
-use crate::vfs::open::{
+use crate::vfs::open::flags::{
     O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
 };
 use crate::vfs::page::HeapFrames;
-use crate::vfs::path::{Ctx, PathAt};
+use crate::vfs::path::Ctx;
 use crate::vfs::procfs::{ProcEntry, ProcFs, ProcProvider};
 use crate::vfs::sysfs::SysFs;
 use crate::vfs::tmpfs::{Limits, TmpFs};
@@ -123,8 +123,8 @@ pub fn init() {
     let frames = Box::new(HeapFrames::new(DEFAULT_CACHE_BYTES));
     let cache = PageCache::with_limit(frames, clock, DEFAULT_CACHE_BYTES);
     let limits = Limits {
-        max_bytes: DEFAULT_TMPFS_BYTES,
-        max_inodes: DEFAULT_TMPFS_INODES,
+        pages: DEFAULT_TMPFS_BYTES / 4096,
+        inodes: DEFAULT_TMPFS_INODES,
     };
     let root_fs = TmpFs::new(cache.clone(), limits, 0o755);
     let Ok(vfs) = Vfs::new(
@@ -138,7 +138,7 @@ pub fn init() {
     let vfs = Arc::new(vfs);
     let ctx = vfs.context(Cred::root());
     for dir in BOOT_DIRS {
-        let _ = vfs.mkdir(&ctx, PathAt::abs(dir.as_bytes()), DEFAULT_DIR_MODE);
+        let _ = vfs.mkdir(&ctx, ctx.path(*dir), DEFAULT_DIR_MODE);
     }
     mount_virtual(&vfs, &ctx, cache);
     *GLOBAL.lock() = Some(GlobalVfs {
@@ -150,18 +150,18 @@ pub fn init() {
 
 fn mount_virtual(vfs: &Vfs, ctx: &Ctx, cache: Arc<PageCache>) {
     let proc_fs = ProcFs::new(cache.clone(), Arc::new(DefaultProcProvider));
-    let _ = vfs.mount(ctx, PathAt::abs(b"/proc"), proc_fs, MountFlags::default());
+    let _ = vfs.mount(ctx, ctx.path("/proc"), proc_fs, MountFlags::default());
     let dev_fs = DevFs::new(cache.clone());
-    let _ = vfs.mount(ctx, PathAt::abs(b"/dev"), dev_fs, MountFlags::default());
+    let _ = vfs.mount(ctx, ctx.path("/dev"), dev_fs, MountFlags::default());
     let sys_fs = SysFs::new(cache);
-    let _ = vfs.mount(ctx, PathAt::abs(b"/sys"), sys_fs, MountFlags::default());
+    let _ = vfs.mount(ctx, ctx.path("/sys"), sys_fs, MountFlags::default());
 }
 
 /// Mount an external filesystem (such as ext2 on the boot disk) at `path`.
 pub fn mount_fs(path: &str, fs: Arc<dyn FileSystem>, flags: MountFlags) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    let _ = vfs.mkdir(&ctx, PathAt::abs(path.as_bytes()), DEFAULT_DIR_MODE);
-    vfs.mount(&ctx, PathAt::abs(path.as_bytes()), fs, flags)
+    let _ = vfs.mkdir(&ctx, ctx.path(path), DEFAULT_DIR_MODE);
+    vfs.mount(&ctx, ctx.path(path), fs, flags)
 }
 
 /// Clone the global `(Vfs, Ctx)` handle without holding `GLOBAL` across I/O.
@@ -201,7 +201,7 @@ pub fn exists(path: &str) -> bool {
 /// Return metadata for `path`, or `None` if it does not exist.
 pub fn stat(path: &str) -> Option<Stat> {
     let (vfs, ctx) = snapshot().ok()?;
-    let loc = vfs.resolve(&ctx, PathAt::abs(path.as_bytes()), true).ok()?;
+    let loc = vfs.resolve(&ctx, ctx.path(path), true).ok()?;
     let inode = loc.inode().ok()?;
     Some(inode.stat())
 }
@@ -209,12 +209,7 @@ pub fn stat(path: &str) -> Option<Stat> {
 /// List directory entries at `path`.
 pub fn list_dir(path: &str) -> Result<Vec<DirEntry>> {
     let (vfs, ctx) = snapshot()?;
-    let file = vfs.open(
-        &ctx,
-        PathAt::abs(path.as_bytes()),
-        O_RDONLY | O_DIRECTORY,
-        0,
-    )?;
+    let file = vfs.open(&ctx, ctx.path(path), O_RDONLY | O_DIRECTORY, 0)?;
     let mut out = Vec::new();
     let mut cookie = 0u64;
     loop {
@@ -230,7 +225,7 @@ pub fn list_dir(path: &str) -> Result<Vec<DirEntry>> {
 /// Read the entire contents of `path`.
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
     let (vfs, ctx) = snapshot()?;
-    let file = vfs.open(&ctx, PathAt::abs(path.as_bytes()), O_RDONLY, 0)?;
+    let file = vfs.open(&ctx, ctx.path(path), O_RDONLY, 0)?;
     let mut data = Vec::new();
     let mut buf = vec![0u8; READ_CHUNK];
     loop {
@@ -267,7 +262,7 @@ pub fn write_file_direct(path: &str, data: &[u8]) -> Result<usize> {
     let (vfs, ctx) = snapshot()?;
     let file = vfs.open(
         &ctx,
-        PathAt::abs(path.as_bytes()),
+        ctx.path(path),
         O_WRONLY | O_CREAT | O_TRUNC,
         DEFAULT_FILE_MODE,
     )?;
@@ -309,23 +304,18 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<usize> {
     };
     let file = vfs.open(
         &ctx,
-        PathAt::abs(tmp_path.as_bytes()),
+        ctx.path(&tmp_path),
         O_WRONLY | O_CREAT | O_TRUNC | O_EXCL,
         DEFAULT_FILE_MODE,
     )?;
     let res = write_all(&file, data).and_then(|()| file.fsync());
     drop(file);
     if let Err(e) = res {
-        let _ = vfs.unlink(&ctx, PathAt::abs(tmp_path.as_bytes()));
+        let _ = vfs.unlink(&ctx, ctx.path(&tmp_path));
         return Err(e);
     }
-    if let Err(e) = vfs.rename(
-        &ctx,
-        PathAt::abs(tmp_path.as_bytes()),
-        PathAt::abs(path.as_bytes()),
-        0,
-    ) {
-        let _ = vfs.unlink(&ctx, PathAt::abs(tmp_path.as_bytes()));
+    if let Err(e) = vfs.rename(&ctx, ctx.path(&tmp_path), ctx.path(path), 0) {
+        let _ = vfs.unlink(&ctx, ctx.path(&tmp_path));
         return Err(e);
     }
     Ok(data.len())
@@ -354,7 +344,7 @@ pub fn write_file_if_changed(path: &str, data: &[u8]) -> Result<bool> {
 /// Create a single directory at `path`.
 pub fn mkdir(path: &str) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    vfs.mkdir(&ctx, PathAt::abs(path.as_bytes()), DEFAULT_DIR_MODE)
+    vfs.mkdir(&ctx, ctx.path(path), DEFAULT_DIR_MODE)
 }
 
 /// Create a directory at `path` (idempotent if it already exists).
@@ -368,21 +358,16 @@ pub fn create_dir(path: &str) -> Result<()> {
 /// Create an empty regular file at `path`.
 pub fn create_file(path: &str) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    let _ = vfs.open(
-        &ctx,
-        PathAt::abs(path.as_bytes()),
-        O_WRONLY | O_CREAT,
-        DEFAULT_FILE_MODE,
-    )?;
+    let _ = vfs.open(&ctx, ctx.path(path), O_WRONLY | O_CREAT, DEFAULT_FILE_MODE)?;
     Ok(())
 }
 
 /// Remove a file or empty directory at `path`.
 pub fn remove(path: &str) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    match vfs.unlink(&ctx, PathAt::abs(path.as_bytes())) {
+    match vfs.unlink(&ctx, ctx.path(path)) {
         Ok(()) => Ok(()),
-        Err(Errno::EISDIR) => vfs.rmdir(&ctx, PathAt::abs(path.as_bytes())),
+        Err(Errno::EISDIR) => vfs.rmdir(&ctx, ctx.path(path)),
         Err(e) => Err(e),
     }
 }
@@ -390,47 +375,38 @@ pub fn remove(path: &str) -> Result<()> {
 /// Unlink a non-directory at `path`.
 pub fn unlink(path: &str) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    vfs.unlink(&ctx, PathAt::abs(path.as_bytes()))
+    vfs.unlink(&ctx, ctx.path(path))
 }
 
 /// Atomically rename `src` to `dst`.
 pub fn rename(src: &str, dst: &str) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    vfs.rename(
-        &ctx,
-        PathAt::abs(src.as_bytes()),
-        PathAt::abs(dst.as_bytes()),
-        0,
-    )
+    vfs.rename(&ctx, ctx.path(src), ctx.path(dst), 0)
 }
 
 /// Create a symbolic link at `link_path` pointing to `target`.
 pub fn symlink(target: &str, link_path: &str) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    vfs.symlink(&ctx, target.as_bytes(), PathAt::abs(link_path.as_bytes()))
+    vfs.symlink(&ctx, target.as_bytes(), ctx.path(link_path))
 }
 
 /// Read the target of symbolic link `path`.
 pub fn readlink(path: &str) -> Result<String> {
     let (vfs, ctx) = snapshot()?;
-    let bytes = vfs.readlink(&ctx, PathAt::abs(path.as_bytes()))?;
+    let bytes = vfs.readlink(&ctx, ctx.path(path))?;
     String::from_utf8(bytes).map_err(|_| Errno::EIO)
 }
 
 /// Create a hard link at `dst` pointing to `src`.
 pub fn link(src: &str, dst: &str) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    vfs.link(
-        &ctx,
-        PathAt::abs(src.as_bytes()),
-        PathAt::abs(dst.as_bytes()),
-    )
+    vfs.link(&ctx, ctx.path(src), ctx.path(dst))
 }
 
 /// Change permission bits of `path`.
 pub fn chmod(path: &str, mode: u32) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    let loc = vfs.resolve(&ctx, PathAt::abs(path.as_bytes()), true)?;
+    let loc = vfs.resolve(&ctx, ctx.path(path), true)?;
     let inode = loc.inode()?;
     inode.ops.setattr(
         inode,
@@ -444,7 +420,7 @@ pub fn chmod(path: &str, mode: u32) -> Result<()> {
 /// Change owner and group of `path`.
 pub fn chown(path: &str, uid: u32, gid: u32) -> Result<()> {
     let (vfs, ctx) = snapshot()?;
-    let loc = vfs.resolve(&ctx, PathAt::abs(path.as_bytes()), true)?;
+    let loc = vfs.resolve(&ctx, ctx.path(path), true)?;
     let inode = loc.inode()?;
     inode.ops.setattr(
         inode,
@@ -471,7 +447,7 @@ pub fn open(path: &str, flags: u32) -> Result<usize> {
     } else {
         0
     };
-    let file = vfs.open(&ctx, PathAt::abs(path.as_bytes()), flags, mode)?;
+    let file = vfs.open(&ctx, ctx.path(path), flags, mode)?;
     let mut guard = GLOBAL.lock();
     let Some(state) = guard.as_mut() else {
         return Err(Errno::ENODEV);
@@ -532,6 +508,6 @@ pub fn fstat(fd: usize) -> Option<Stat> {
     get_file(fd).ok()?.stat().ok()
 }
 
-pub use crate::vfs::open::{
+pub use crate::vfs::open::flags::{
     O_APPEND, O_CREAT, O_DIRECTORY, O_EXCL, O_RDONLY, O_RDWR, O_TRUNC, O_WRONLY,
 };
