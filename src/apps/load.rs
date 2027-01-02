@@ -1,6 +1,6 @@
 //! Reading a file that the caller will later save back to the same path.
 
-use crate::vfs::api::{self, VfsError};
+use crate::vfs::api::{self as vfs, VfsError};
 use alloc::vec::Vec;
 
 /// Read `path` for editing. `Ok(None)` means nothing exists there: the only
@@ -14,12 +14,12 @@ pub fn read_for_edit(path: &str) -> Result<Option<Vec<u8>>, VfsError> {
         use crate::drivers::lobster_share::{stat_checked, StatError};
         match stat_checked(rel) {
             Err(StatError::NotFound) => return Ok(None),
-            Err(StatError::Failed) => return Err(VfsError::IOError),
+            Err(StatError::Failed) => return Err(VfsError::EIO),
             Ok(_) => {}
         }
     } else {
         match vfs::resolve_path(path) {
-            Err(VfsError::NotFound) => return Ok(None),
+            Err(VfsError::ENOENT) => return Ok(None),
             Err(err) => return Err(err),
             Ok(_) => {}
         }

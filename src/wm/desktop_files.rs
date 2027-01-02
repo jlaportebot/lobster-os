@@ -1,7 +1,7 @@
 //! Filesystem side of the desktop: the `~/Desktop` folder, the persisted icon
 //! layout, file operations behind the icon menus, and opening files.
 
-use crate::vfs::api::{self, VfsError};
+use crate::vfs::api::{self as vfs, VfsError};
 use crate::wm::desktop_layout::{self, Cell, OpenWith};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -33,7 +33,7 @@ pub fn path_of(name: &str) -> String {
 
 fn make_dir(path: &str) {
     match vfs::mkdir(path) {
-        Ok(_) | Err(VfsError::AlreadyExists) => {}
+        Ok(_) | Err(VfsError::EEXIST) => {}
         Err(err) => crate::println!("[desktop] mkdir {} failed: {:?}", path, err),
     }
 }

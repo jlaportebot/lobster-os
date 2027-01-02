@@ -1948,10 +1948,16 @@ fn put_stat(stat_ptr: u64, image: &[u8; STAT_BYTES]) -> u64 {
 fn sys_stat(path: &str, stat_ptr: u64) -> u64 {
     match crate::vfs::api::stat(path) {
         Some(meta) => {
-            let mode = meta.file_type as u32 | meta.permissions;
+            let mode = meta.mode;
             put_stat(
                 stat_ptr,
-                &stat_bytes(mode, meta.size, meta.uid, meta.gid, meta.modified_time),
+                &stat_bytes(
+                    mode,
+                    meta.size,
+                    meta.uid,
+                    meta.gid,
+                    meta.mtime / 1_000_000_000,
+                ),
             )
         }
         None => u64::MAX,

@@ -1,8 +1,8 @@
 //! Commands that change files or the working directory. Each takes every
 //! operand it is given: a glob must not be cut down to its first match.
 
-use crate::vfs::api as vfs;
 use crate::shell::prelude::*;
+use crate::vfs::api as vfs;
 
 const fn entry(names: &'static [&'static str], run: fn(&Ctx) -> i32) -> Builtin {
     Builtin {

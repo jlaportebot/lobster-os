@@ -519,6 +519,15 @@ pub fn chown(path: &str, uid: u32, gid: u32) -> Result<()> {
     )
 }
 
+/// Truncate the file at `path` to `size` bytes.
+pub fn truncate(path: &str, size: u64) -> Result<()> {
+    let mapped = map_path(path);
+    let (vfs, ctx) = snapshot()?;
+    let loc = vfs.resolve(&ctx, ctx.path(mapped.as_ref()), true)?;
+    let inode = loc.inode()?;
+    inode.ops.truncate(inode, size)
+}
+
 /// Sync all mounted filesystems in the global VFS.
 pub fn sync() {
     if let Ok((vfs, _)) = snapshot() {

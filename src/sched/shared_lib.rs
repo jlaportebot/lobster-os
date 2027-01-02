@@ -7,9 +7,9 @@
  * 3. dlopen/dlsym/dlclose implementation
  */
 
-use crate::vfs::api as vfs;
 use crate::println;
 use crate::sched::uaccess;
+use crate::vfs::api as vfs;
 use alloc::vec::Vec;
 use core::mem::size_of;
 

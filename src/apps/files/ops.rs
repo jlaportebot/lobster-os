@@ -359,7 +359,7 @@ fn details_of(path: &str) -> Option<Details> {
         modified: (entry.mtime as i64 + local).max(0) as u64 * u64::from(entry.mtime != 0),
         owner,
         group,
-        mode: meta.map_or(0, |m| m.permissions),
+        mode: meta.map_or(0, |m| m.mode & 0o7777),
     })
 }
 

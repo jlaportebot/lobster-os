@@ -87,7 +87,7 @@ pub fn read_shadow_file() -> Result<Vec<ShadowEntry>, crate::vfs::api::VfsError>
     match read_file("/etc/shadow") {
         Ok(data) => {
             let content =
-                core::str::from_utf8(&data).map_err(|_| crate::vfs::api::VfsError::IOError)?;
+                core::str::from_utf8(&data).map_err(|_| crate::vfs::api::VfsError::EIO)?;
             Ok(parse_shadow(content))
         }
         Err(e) => Err(e),

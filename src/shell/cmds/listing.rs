@@ -1,7 +1,7 @@
 //! Commands that list what there is: files, disks, the system.
 
-use crate::vfs::api::{self, DirEntry};
 use crate::shell::prelude::*;
+use crate::vfs::api::{self as vfs, DirEntry};
 
 const fn entry(names: &'static [&'static str], run: fn(&Ctx) -> i32) -> Builtin {
     Builtin {

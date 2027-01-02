@@ -174,16 +174,17 @@ pub(in crate::shell) fn cmd_stat(args: &[&str], argc: usize) -> i32 {
     match crate::vfs::api::stat(&path) {
         Some(meta) => {
             crate::println!("  File: {}", path);
-            let type_str = match meta.file_type {
-                crate::vfs::api::FileType::RegularFile => "regular file",
-                crate::vfs::api::FileType::Directory => "directory",
-                crate::vfs::api::FileType::Symlink => "symlink",
-                crate::vfs::api::FileType::Device => "device",
+            let type_str = match meta.mode & 0o170000 {
+                0o100000 => "regular file",
+                0o040000 => "directory",
+                0o120000 => "symlink",
+                0o020000 | 0o060000 => "device",
+                _ => "other",
             };
             crate::println!("  Type: {}", type_str);
             crate::println!("  Size: {} bytes", meta.size);
-            crate::println!("  Inode: {}", meta.inode_id);
-            crate::println!("  Perm: {:#o}", meta.permissions);
+            crate::println!("  Inode: {}", meta.ino);
+            crate::println!("  Perm: {:#o}", meta.mode & 0o7777);
             crate::println!("  UID: {}  GID: {}", meta.uid, meta.gid);
             0
         }

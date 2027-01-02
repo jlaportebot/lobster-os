@@ -160,7 +160,7 @@ impl RepositoryManager {
 
         let data = match read_file("/etc/pkg/repos.conf") {
             Ok(d) => d,
-            Err(crate::vfs::api::VfsError::NotFound) => return Ok(()),
+            Err(crate::vfs::api::VfsError::ENOENT) => return Ok(()),
             Err(_) => return Err(RepoError::IoError),
         };
 

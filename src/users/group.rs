@@ -74,7 +74,7 @@ pub fn read_group_file() -> Result<Vec<GroupEntry>, crate::vfs::api::VfsError> {
     match read_file("/etc/group") {
         Ok(data) => {
             let content =
-                core::str::from_utf8(&data).map_err(|_| crate::vfs::api::VfsError::IOError)?;
+                core::str::from_utf8(&data).map_err(|_| crate::vfs::api::VfsError::EIO)?;
             Ok(parse_group(content))
         }
         Err(e) => Err(e),

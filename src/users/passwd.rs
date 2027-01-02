@@ -69,7 +69,7 @@ pub fn read_passwd_file() -> Result<Vec<PasswdEntry>, crate::vfs::api::VfsError>
     match read_file("/etc/passwd") {
         Ok(data) => {
             let content =
-                core::str::from_utf8(&data).map_err(|_| crate::vfs::api::VfsError::IOError)?;
+                core::str::from_utf8(&data).map_err(|_| crate::vfs::api::VfsError::EIO)?;
             Ok(parse_passwd(content))
         }
         Err(e) => Err(e),

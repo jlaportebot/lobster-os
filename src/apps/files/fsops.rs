@@ -4,7 +4,7 @@
 
 use super::model::Entry;
 use super::paths;
-use crate::vfs::api::{self, VfsError};
+use crate::vfs::api::{self as vfs, VfsError};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -70,7 +70,7 @@ impl OpError {
             }
             OpError::Missing(name) => format!("\"{name}\" no longer exists."),
             OpError::TooDeep(name) => format!("\"{name}\" is nested too deeply."),
-            OpError::Fs { path, err } if is_share(path) && *err == VfsError::ReadOnly => {
+            OpError::Fs { path, err } if is_share(path) && *err == VfsError::EROFS => {
                 share_unsupported("creating folders, renaming or deleting items")
             }
             OpError::Fs { path, err } => format!("{path}: {err}"),
@@ -226,7 +226,7 @@ fn remove_depth(fs: &mut dyn Fs, path: &str, depth: usize) -> Result<(), OpError
 /// + delete. Folders cannot move into themselves.
 pub fn move_to_path(fs: &mut dyn Fs, src: &str, dest: &str, cap: u64) -> Result<(), OpError> {
     if is_share(src) {
-        return Err(fs_err(src, VfsError::ReadOnly));
+        return Err(fs_err(src, VfsError::EROFS));
     }
     let is_dir = fs.stat(src).is_some_and(|e| e.is_dir);
     if is_dir && paths::is_same_or_inside(dest, src) {
@@ -255,7 +255,7 @@ pub fn move_item(fs: &mut dyn Fs, src: &str, dest_dir: &str, cap: u64) -> Result
 pub struct VfsFs;
 
 fn entry_of(name: &str, path: &str, is_dir: bool, size: u64) -> Entry {
-    let mtime = vfs::stat(path).map_or(0, |m| m.modified_time);
+    let mtime = vfs::stat(path).map_or(0, |m| m.mtime / 1_000_000_000);
     Entry {
         name: name.to_string(),
         is_dir,
@@ -314,12 +314,12 @@ impl Fs for VfsFs {
             return entry;
         }
         let meta = vfs::stat(path)?;
-        let is_dir = meta.file_type == vfs::FileType::Directory;
+        let is_dir = meta.mode & 0o170000 == vfs::FileType::Directory.mode_bits();
         Some(Entry {
             name: paths::file_name(path).to_string(),
             is_dir,
             size: meta.size,
-            mtime: meta.modified_time,
+            mtime: meta.mtime / 1_000_000_000,
         })
     }
 
@@ -333,21 +333,21 @@ impl Fs for VfsFs {
 
     fn mkdir(&mut self, path: &str) -> Result<(), VfsError> {
         if is_share(path) {
-            return Err(VfsError::ReadOnly);
+            return Err(VfsError::EROFS);
         }
         vfs::mkdir(path).map(|_| ())
     }
 
     fn remove(&mut self, path: &str) -> Result<(), VfsError> {
         if is_share(path) {
-            return Err(VfsError::ReadOnly);
+            return Err(VfsError::EROFS);
         }
         vfs::remove(path)
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), VfsError> {
         if is_share(from) || is_share(to) {
-            return Err(VfsError::ReadOnly);
+            return Err(VfsError::EROFS);
         }
         vfs::rename(from, to)
     }
@@ -497,7 +497,7 @@ mod tests {
     fn share_errors_explain_what_is_unsupported() {
         let err = OpError::Fs {
             path: "/share/x".into(),
-            err: VfsError::ReadOnly,
+            err: VfsError::EROFS,
         };
         assert!(err.text().starts_with("The shared folder does not support"));
         assert!(is_share("/share") && is_share("/share/a") && !is_share("/shared"));

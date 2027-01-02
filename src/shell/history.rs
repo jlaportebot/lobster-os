@@ -1,8 +1,8 @@
 //! Command history, shared by the serial console and the Terminal window and
 //! kept in [`PATH`] so that it survives a reboot.
 
-use crate::vfs::api::{self, VfsError};
 use crate::sync::spinlock::Spinlock;
+use crate::vfs::api::{self as vfs, VfsError};
 use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
@@ -198,7 +198,7 @@ fn with<R>(use_it: impl FnOnce(&mut History) -> R) -> Option<R> {
     if slot.is_none() {
         *slot = match vfs::read_file(PATH) {
             Ok(data) => Some(History::from_text(&String::from_utf8_lossy(&data))),
-            Err(VfsError::NotFound) => Some(History::default()),
+            Err(VfsError::ENOENT) => Some(History::default()),
             Err(err) => {
                 crate::println!("history: cannot read {}: {:?}", PATH, err);
                 None
@@ -331,7 +331,7 @@ mod tests {
             crate::shell::execute_for_gui(line);
             assert_eq!(entries().last().map(String::as_str), Some(line));
         }
-        let mode = vfs::stat(PATH).map(|meta| meta.permissions);
+        let mode = vfs::stat(PATH).map(|meta| meta.mode & 0o7777);
         assert_eq!(mode, Some(0o600));
     }
 }

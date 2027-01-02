@@ -36,7 +36,7 @@ impl MemFs {
 impl Fs for MemFs {
     fn list(&self, dir: &str) -> Result<Vec<Entry>, VfsError> {
         if !matches!(self.nodes.get(dir), Some(None)) {
-            return Err(VfsError::NotADirectory);
+            return Err(VfsError::ENOTDIR);
         }
         Ok(self
             .nodes
@@ -60,13 +60,13 @@ impl Fs for MemFs {
         match self.nodes.get(path) {
             Some(Some(data)) => Ok(data.clone()),
             Some(None) => Err(VfsError::NotAFile),
-            None => Err(VfsError::NotFound),
+            None => Err(VfsError::ENOENT),
         }
     }
 
     fn write(&mut self, path: &str, data: &[u8]) -> Result<(), VfsError> {
         if self.fail_write_containing.is_some_and(|s| path.contains(s)) {
-            return Err(VfsError::IOError);
+            return Err(VfsError::EIO);
         }
         self.nodes.insert(path.into(), Some(data.to_vec()));
         Ok(())
@@ -78,10 +78,7 @@ impl Fs for MemFs {
     }
 
     fn remove(&mut self, path: &str) -> Result<(), VfsError> {
-        self.nodes
-            .remove(path)
-            .map(|_| ())
-            .ok_or(VfsError::NotFound)
+        self.nodes.remove(path).map(|_| ()).ok_or(VfsError::ENOENT)
     }
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), VfsError> {
