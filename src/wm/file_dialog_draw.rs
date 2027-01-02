@@ -23,9 +23,9 @@ pub fn draw(fb: &FramebufferInfo, dialog: &FileDialog, rx: u32, ry: u32, rw: u32
     let t = theme::current();
     graphics::draw_rect(fb, rx, ry, rw, rh, t.win_bg);
     graphics::draw_rect_outline(fb, rx, ry, rw, rh, t.win_border);
-    draw_header(fb, dialog, rx, ry, rw, t.win_title_active, t.text_primary);
-    draw_entries(fb, dialog, rx, ry + HEADER_H, rw, rh, &t);
-    draw_footer(fb, dialog, rx, ry + rh.saturating_sub(FOOTER_H), rw, &t);
+    draw_header(fb, dialog, rx, ry, rw, t.title_bar, t.title_text);
+    draw_entries(fb, dialog, rx, ry + HEADER_H, rw, rh, t);
+    draw_footer(fb, dialog, rx, ry + rh.saturating_sub(FOOTER_H), rw, t);
 }
 
 fn draw_header(
@@ -63,11 +63,11 @@ fn draw_entries(
     for (i, entry) in dialog.entries.iter().take(max_rows).enumerate() {
         let row_y = top_y + (i as u32) * ROW_H;
         let is_sel = dialog.selected == Some(i);
-        let bg = if is_sel { t.accent } else { t.win_bg };
+        let bg = if is_sel { t.input_selection } else { t.win_bg };
         let fg = if is_sel {
-            t.text_primary
+            t.label_text
         } else {
-            t.text_secondary
+            t.label_text_dim
         };
         graphics::draw_rect(fb, rx + 2, row_y, rw.saturating_sub(4), ROW_H, bg);
         let prefix = if entry.is_dir { "[DIR] " } else { "      " };
@@ -94,15 +94,15 @@ fn draw_footer(
     );
     let field_w = rw.saturating_sub(BTN_W * 2 + DIALOG_PAD * 4);
     let fx = rx + DIALOG_PAD;
-    graphics::draw_rect(fb, fx, fy + 9, field_w, BTN_H, t.win_bg);
-    graphics::draw_rect_outline(fb, fx, fy + 9, field_w, BTN_H, t.win_border);
+    graphics::draw_rect(fb, fx, fy + 9, field_w, BTN_H, t.input_bg);
+    graphics::draw_rect_outline(fb, fx, fy + 9, field_w, BTN_H, t.input_border);
     graphics::draw_text(
         fb,
         fx + 6,
         fy + 14,
         dialog.filename.text(),
-        t.text_primary,
-        t.win_bg,
+        t.input_text,
+        t.input_bg,
     );
 
     let cancel_x = fx + field_w + DIALOG_PAD;
@@ -111,9 +111,9 @@ fn draw_footer(
         cancel_x,
         fy + 9,
         "Cancel",
-        t.panel_bg,
-        t.text_primary,
-        t.win_border,
+        t.btn_bg,
+        t.btn_text,
+        t.btn_border,
     );
     let ok_label = if dialog.confirm_overwrite {
         "Overwrite"
@@ -128,9 +128,9 @@ fn draw_footer(
         ok_x,
         fy + 9,
         ok_label,
-        t.accent,
-        t.text_primary,
-        t.win_border,
+        t.input_selection,
+        t.btn_text,
+        t.btn_border,
     );
 }
 
