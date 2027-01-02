@@ -68,7 +68,11 @@ pub fn free_user_root(root: u64) {
     if let Some(asid) = released {
         flush_asid(asid);
     }
-    paging::free_tree(&mut KernelTables, root, &mut crate::mm::pgtable::release_leaf);
+    paging::free_tree(
+        &mut KernelTables,
+        root,
+        &mut crate::mm::pgtable::release_leaf,
+    );
 }
 
 /// Invalidate every cached translation tagged with `asid`.
