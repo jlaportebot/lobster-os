@@ -1210,13 +1210,8 @@ pub fn chmod(path: &str, mode: u32) -> Result<(), VfsError> {
     // Permission check: owner or CAP_FOWNER
     {
         let pid = crate::sched::current_pid();
-        if let Some(idx) = crate::sched::find_task_index(pid) {
-            let euid = unsafe {
-                crate::sched::TASK_TABLE[idx]
-                    .as_ref()
-                    .map(|t| t.euid)
-                    .unwrap_or(0)
-            };
+        if let Some(t) = crate::sched::snapshot_of(pid) {
+            let euid = t.euid;
             if euid != 0
                 && euid != node.metadata.uid
                 && !crate::security::has_capability(crate::security::CAP_FOWNER)
@@ -1239,13 +1234,8 @@ pub fn chown(path: &str, uid: u32, gid: u32) -> Result<(), VfsError> {
     // Permission check: owner or CAP_CHOWN (Linux: CAP_CHOWN required even for owner)
     {
         let pid = crate::sched::current_pid();
-        if let Some(idx) = crate::sched::find_task_index(pid) {
-            let euid = unsafe {
-                crate::sched::TASK_TABLE[idx]
-                    .as_ref()
-                    .map(|t| t.euid)
-                    .unwrap_or(0)
-            };
+        if let Some(t) = crate::sched::snapshot_of(pid) {
+            let euid = t.euid;
             if euid != 0 && !crate::security::has_capability(crate::security::CAP_CHOWN) {
                 return Err(VfsError::PermissionDenied);
             }

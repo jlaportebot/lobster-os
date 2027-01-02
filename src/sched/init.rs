@@ -1003,19 +1003,12 @@ pub fn tick() {
 
             // Check if a running service's PID is still alive
             if inst.state == ServiceState::Running && inst.pid != 0 {
-                if let Some(idx) = sched::find_task_index(inst.pid) {
-                    let task = sched::TASK_TABLE[idx].as_ref();
-                    if let Some(t) = task {
-                        if t.state == sched::TaskState::Zombie {
-                            // Service process died
-                            inst.state = ServiceState::Crashed;
-                            inst.pid = 0;
-                            println!("[init] Service idx {} crashed (PID was zombie)", i);
-                        }
-                    } else {
-                        // Task slot empty — process gone
+                if let Some(t) = sched::snapshot_of(inst.pid) {
+                    if t.state == sched::TaskState::Zombie {
+                        // Service process died
                         inst.state = ServiceState::Crashed;
                         inst.pid = 0;
+                        println!("[init] Service idx {} crashed (PID was zombie)", i);
                     }
                 } else {
                     // PID not found — process gone

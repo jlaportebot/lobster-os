@@ -48,8 +48,11 @@ pub mod waitstate;
 /// Maximum number of concurrent tasks
 pub const MAX_TASKS: usize = 32;
 
-/// Owned read-only row describing a task, for `ps`, Task Manager, `vmmap`,
-/// session teardown, and user-window ownership checks.
+/// Maximum PID / thread limit reported by sysfs.
+pub const PID_MAX: u64 = 32768;
+
+/// Owned read-only row describing a task, for `ps`, `procfs`, Task Manager,
+/// `vmmap`, session teardown, VFS checks, and user-window ownership checks.
 #[derive(Debug, Clone, Copy)]
 pub struct TaskSnapshot {
     pub pid: Pid,
@@ -58,6 +61,12 @@ pub struct TaskSnapshot {
     pub runtime_ticks: u64,
     pub ttbr0_phys: u64,
     pub is_user: bool,
+    pub uid: u32,
+    pub euid: u32,
+    pub gid: u32,
+    pub egid: u32,
+    pub nice: i8,
+    pub cpu_id: u64,
 }
 
 /// Snapshot all live tasks as owned rows without exposing `TASK_TABLE`.
@@ -74,6 +83,12 @@ pub fn snapshot() -> alloc::vec::Vec<TaskSnapshot> {
                 runtime_ticks: t.runtime_ticks,
                 ttbr0_phys: t.ttbr0_phys,
                 is_user: t.is_user,
+                uid: t.uid,
+                euid: t.euid,
+                gid: t.gid,
+                egid: t.egid,
+                nice: t.nice,
+                cpu_id: t.cpu_id,
             });
         }
     }
