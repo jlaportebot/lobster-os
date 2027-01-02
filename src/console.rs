@@ -3,7 +3,7 @@
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 use crate::drivers::uart::Uart10;
 use core::fmt;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Console writer that implements fmt::Write
 struct ConsoleWriter;
@@ -14,9 +14,9 @@ struct LogWriter;
 impl fmt::Write for LogWriter {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         crate::klog::capture(s);
-        let prev = MIRROR_TO_TERMINAL.swap(false, Ordering::Relaxed);
+        LOG_SUPPRESS_DEPTH.fetch_add(1, Ordering::AcqRel);
         let res = ConsoleWriter.write_str(s);
-        MIRROR_TO_TERMINAL.store(prev, Ordering::Relaxed);
+        LOG_SUPPRESS_DEPTH.fetch_sub(1, Ordering::AcqRel);
         res
     }
 }
@@ -36,10 +36,12 @@ impl fmt::Write for ConsoleWriter {
 /// Global mirror gate: when true, UART bytes are also mirrored to the graphical terminal.
 /// Default false — kernel log output goes to serial + klog only, never the Terminal window.
 static MIRROR_TO_TERMINAL: AtomicBool = AtomicBool::new(false);
+/// Nesting depth of active `LogWriter` calls suppressing terminal mirroring (SMP-safe).
+static LOG_SUPPRESS_DEPTH: AtomicUsize = AtomicUsize::new(0);
 
 /// Returns whether terminal mirroring is currently enabled.
 pub fn mirror_to_terminal_enabled() -> bool {
-    MIRROR_TO_TERMINAL.load(Ordering::Relaxed)
+    MIRROR_TO_TERMINAL.load(Ordering::Acquire) && LOG_SUPPRESS_DEPTH.load(Ordering::Acquire) == 0
 }
 
 /// Enable terminal mirroring (for shell command output, prompt echo, etc.)

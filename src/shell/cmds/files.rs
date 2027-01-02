@@ -151,9 +151,9 @@ pub(in crate::shell) fn cmd_which(args: &[&str], argc: usize) -> i32 {
         "groupadd", "groupdel", "id", "whoami", "yield", "test", "set", "export", "unset", "env",
         "printenv", "history", "cat", "ls", "cd", "home", "pwd", "mkdir", "rm", "mv", "chmod",
         "chown", "touch", "cp", "head", "tail", "wc", "du", "df", "free", "which", "uname", "date",
-        "find", "run", "svc", "runlevel", "reboot", "halt", "cc", "curl", "wget", "pkg", "gh",
-        "vi", "edit", "ed", "nano", "grep", "sort", "cut", "tr", "uniq", "seq", "yes", "tee",
-        "stat", "file", "ln", "basename", "dirname", "sleep", "man", "who", "userlist",
+        "find", "run", "svc", "runlevel", "reboot", "halt", "curl", "wget", "pkg", "gh", "vi",
+        "edit", "ed", "nano", "grep", "sort", "cut", "tr", "uniq", "seq", "yes", "tee", "stat",
+        "file", "ln", "basename", "dirname", "sleep", "man", "who", "userlist",
     ];
     if builtin.contains(&args[1]) {
         crate::println!("{}: shell built-in command", args[1]);

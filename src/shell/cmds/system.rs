@@ -622,7 +622,6 @@ pub(in crate::shell) fn cmd_man(args: &[&str], argc: usize) -> i32 {
     let cmd = args[1];
     let docs = [
         ("vi", "vi <file> — Line-based text editor.\nCommands: . save&quit, :w save, :q quit, :l list, :d<N> delete, :i<N> insert"),
-        ("cc", "cc <file.c> [-o out] [-run] — Compile C source via lobster-net.\nThe C source is sent to the host compiler (aarch64-linux-gnu-gcc) and the resulting ELF is loaded into VFS."),
         ("curl", "curl [-o file] [-s] <url> — HTTP GET via lobster-net MMIO.\nThe request is proxied to the host's curl binary by the QEMU device."),
         ("run", "run <path|demo> — Load ELF from VFS and execute as EL0 user process."),
         ("grep", "grep <pattern> <file> — Search for pattern in file (substring match)."),

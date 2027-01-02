@@ -71,7 +71,7 @@ pub fn screenshot_path(secs: u64) -> alloc::string::String {
 /// Map a key press plus modifier state to a shortcut, if any.
 #[must_use]
 pub fn lookup(scancode: u8, super_held: bool, alt_held: bool) -> Option<Shortcut> {
-    lookup_with_shift(scancode, super_held, alt_held, false)
+    lookup_with_modifiers(scancode, super_held, alt_held, false, false)
 }
 
 /// Map a key press plus modifier state (including Shift) to a shortcut, if any.
@@ -82,10 +82,23 @@ pub fn lookup_with_shift(
     alt_held: bool,
     shift_held: bool,
 ) -> Option<Shortcut> {
-    if alt_held && !super_held && (scancode == SC_SYSREQ || scancode == SC_PRINT_SCREEN) {
+    lookup_with_modifiers(scancode, super_held, alt_held, shift_held, false)
+}
+
+/// Map a key press plus modifier state (including Shift and E0 extended prefix) to a shortcut.
+#[must_use]
+pub fn lookup_with_modifiers(
+    scancode: u8,
+    super_held: bool,
+    alt_held: bool,
+    shift_held: bool,
+    extended: bool,
+) -> Option<Shortcut> {
+    let is_print_screen = scancode == SC_PRINT_SCREEN && extended;
+    if alt_held && !super_held && (scancode == SC_SYSREQ || is_print_screen) {
         return Some(Shortcut::ScreenshotWindow);
     }
-    if !super_held && !alt_held && scancode == SC_PRINT_SCREEN {
+    if !super_held && !alt_held && is_print_screen {
         return Some(Shortcut::ScreenshotScreen);
     }
     if alt_held && !super_held && scancode == SC_F4 {
@@ -177,8 +190,15 @@ mod tests {
 
     #[test]
     fn screenshot_shortcuts_and_path() {
+        // 0x37 without E0 is Numpad '*', must NOT trigger PrintScreen.
+        assert_eq!(lookup(SC_PRINT_SCREEN, false, false), None);
         assert_eq!(
-            lookup(SC_PRINT_SCREEN, false, false),
+            lookup_with_modifiers(SC_PRINT_SCREEN, false, false, false, false),
+            None
+        );
+        // E0 0x37 triggers PrintScreen.
+        assert_eq!(
+            lookup_with_modifiers(SC_PRINT_SCREEN, false, false, false, true),
             Some(Shortcut::ScreenshotScreen)
         );
         assert_eq!(
@@ -186,7 +206,7 @@ mod tests {
             Some(Shortcut::ScreenshotWindow)
         );
         assert_eq!(
-            lookup(SC_PRINT_SCREEN, false, true),
+            lookup_with_modifiers(SC_PRINT_SCREEN, false, true, false, true),
             Some(Shortcut::ScreenshotWindow)
         );
         assert_eq!(

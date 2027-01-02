@@ -218,7 +218,7 @@ impl Notes {
         ch: u32,
     ) {
         let theme = theme::current();
-        g::draw_rect(fb, main_x, cy, main_w, ch, 0xFFFFF8E7);
+        g::draw_rect(fb, main_x, cy, main_w, ch, theme.win_bg);
         g::draw_rect(fb, main_x, cy, 1, ch, theme.menu_border);
 
         // Wrap-free simple line render
@@ -233,8 +233,8 @@ impl Notes {
                 main_x + 10,
                 cy + 4 + i as u32 * char_h,
                 &text,
-                0xFF3B3020,
-                0xFFFFF8E7,
+                theme.text_primary,
+                theme.win_bg,
             );
         }
     }

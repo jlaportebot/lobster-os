@@ -265,15 +265,21 @@ fn tick_hardware() {
 
 /// Handle keyboard shortcuts (called from input module)
 pub fn handle_shortcut(scancode: u8) {
+    handle_shortcut_ext(scancode, false);
+}
+
+/// Handle keyboard shortcuts with explicit `E0` extended-scancode flag.
+pub fn handle_shortcut_ext(scancode: u8, extended: bool) {
     use crate::usb::hid;
     use crate::wm::shortcuts::Shortcut;
     use crate::wm::window::SnapPosition;
 
-    let Some(action) = shortcuts::lookup_with_shift(
+    let Some(action) = shortcuts::lookup_with_modifiers(
         scancode,
         hid::gui_held(),
         hid::alt_held(),
         hid::shift_held(),
+        extended,
     ) else {
         return;
     };
