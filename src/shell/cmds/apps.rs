@@ -92,7 +92,7 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
 ];
 
 /// `clock [tab <name>|start|stop|reset|timer <secs>|status]`: drive the Clock app from serial.
-#[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn cmd_clock(args: &[&str], argc: usize) {
     use crate::apps::clock;
     if argc == 1 {
@@ -112,7 +112,7 @@ pub(in crate::shell) fn cmd_clock(args: &[&str], argc: usize) {
 }
 
 /// `clock tab <name>`: unknown names leave the current tab in place.
-#[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn clock_select_tab(name: &str) {
     use crate::apps::clock::{set_tab, Tab};
     match name {
@@ -124,7 +124,7 @@ pub(in crate::shell) fn clock_select_tab(name: &str) {
 }
 
 /// `clock timer <secs>`: show the Timer tab and start a countdown if `secs` parses.
-#[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn clock_start_timer(secs: &str) {
     use crate::apps::clock::{set_tab, timer_set, Tab};
     set_tab(Tab::Timer);
@@ -133,7 +133,6 @@ pub(in crate::shell) fn clock_start_timer(secs: &str) {
     }
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// `clip set <text…>`: the rest of the line, single-spaced, becomes the clipboard text.
 pub(in crate::shell) fn clip_set(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 3 {
@@ -143,7 +142,6 @@ pub(in crate::shell) fn clip_set(args: &[&str], argc: usize, out: &ShellOut) {
     crate::wm::clipboard::set_text(&args[2..argc].join(" "));
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// `clip <set|get|gen>`: guest diagnostic for the system-wide clipboard.
 ///
 /// - `clip set <text…>` stores the rest of the line as the clipboard text.
@@ -176,7 +174,6 @@ pub(in crate::shell) fn cmd_clip(args: &[&str], argc: usize, out: &ShellOut) -> 
     0
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// `term last`: print the last non-empty output line of the focused Terminal.
 pub(in crate::shell) fn cmd_term(args: &[&str], argc: usize, out: &ShellOut) -> i32 {
     if argc < 2 || args[1] != "last" {
@@ -191,9 +188,8 @@ pub(in crate::shell) fn cmd_term(args: &[&str], argc: usize, out: &ShellOut) -> 
 }
 
 /// `edit <path>`: open the path in the graphical editor.
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 pub(in crate::shell) fn cmd_edit(args: &[&str], argc: usize) -> i32 {
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         if argc >= 2 {
             match crate::apps::editor::open_file(args[1]) {
@@ -207,34 +203,32 @@ pub(in crate::shell) fn cmd_edit(args: &[&str], argc: usize) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_clip(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
     let out = ctx.out;
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         cmd_clip(args, argc, out)
     }
-    #[cfg(not(all(target_arch = "aarch64", feature = "qemu_raspi5b")))]
+    #[cfg(not(target_arch = "aarch64"))]
     {
         out.puts("clip: not available on this build\r\n");
         0
     }
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_term(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
     let out = ctx.out;
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         cmd_term(args, argc, out)
     }
-    #[cfg(not(all(target_arch = "aarch64", feature = "qemu_raspi5b")))]
+    #[cfg(not(target_arch = "aarch64"))]
     {
         out.puts("term: not available on this build\r\n");
         0
@@ -277,13 +271,12 @@ fn bi_helpapp(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_browser(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
     let out = ctx.out;
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         if argc >= 2 {
             let id = crate::apps::browser::open(args[1]);
@@ -299,12 +292,11 @@ fn bi_browser(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_browsecmd(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         if argc >= 2 {
             match args[1] {
@@ -327,12 +319,11 @@ fn bi_browsecmd(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_image(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         if argc >= 2 {
             match crate::apps::image_viewer::open_image(args[1]) {
@@ -346,12 +337,11 @@ fn bi_image(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_bookmark(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         crate::apps::browser::init();
         if argc >= 2 && args[1] == "toggle" {
@@ -365,12 +355,11 @@ fn bi_bookmark(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_fm(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     crate::apps::files::diag::run(&args[1..argc]);
     0
 }
@@ -383,7 +372,6 @@ fn bi_deskicons(_ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_iconsel(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -406,12 +394,11 @@ fn bi_iconsel(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_store(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         if argc >= 2 && args[1] == "state" {
             crate::println!("{}", crate::apps::app_store::describe());
@@ -427,12 +414,11 @@ fn bi_store(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_settings(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         if argc >= 2 && args[1] == "next" {
             crate::apps::settings::cycle_page();
@@ -452,22 +438,20 @@ fn bi_settings(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_clock(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     cmd_clock(args, argc);
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_notes(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         match argc {
             1 => {
