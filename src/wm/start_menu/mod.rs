@@ -439,6 +439,8 @@ pub fn handle_key(scancode: u8, ch: Option<char>) -> bool {
         {
             let mut cursor = state().nav.query.len();
             crate::wm::clipboard::apply(&mut state().nav.query, &mut cursor, action);
+            let updated = state().nav.query.clone();
+            state().nav.field.set(&updated);
             return true;
         }
     }
