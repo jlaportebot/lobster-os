@@ -1033,14 +1033,12 @@ fn sys_exit(code: i64) -> u64 {
 
     let pid = sched::current_pid();
     if let Some(idx) = sched::find_task_index(pid) {
-        unsafe {
-            if let Some(ref mut task) = crate::sched::TASK_TABLE[idx] {
-                task.state = crate::sched::TaskState::Zombie;
-                task.exit_code = code;
-                crate::sched::set_coop_exit_code(code);
-                println!("[sched] PID {} exited with code {}", pid, code);
-            }
-        }
+        crate::sched::with_task_mut(idx, |task| {
+            task.state = crate::sched::TaskState::Zombie;
+            task.exit_code = code;
+            crate::sched::set_coop_exit_code(code);
+            println!("[sched] PID {} exited with code {}", pid, code);
+        });
     }
 
     // Request cooperative exit — the exception handler will set SPSR to EL1h
@@ -1310,12 +1308,10 @@ fn sys_sleep(ms: u64) {
         let now = crate::arch::ArchTimer::uptime_ms();
         let pid = sched::current_pid();
         if let Some(idx) = sched::find_task_index(pid) {
-            unsafe {
-                if let Some(ref mut task) = crate::sched::TASK_TABLE[idx] {
-                    task.wake_ms = now.saturating_add(ms);
-                    task.state = crate::sched::TaskState::Ready; // stays runnable
-                }
-            }
+            crate::sched::with_task_mut(idx, |task| {
+                task.wake_ms = now.saturating_add(ms);
+                task.state = crate::sched::TaskState::Ready; // stays runnable
+            });
         }
         sched::request_slice_yield();
         sched::request_cooperative_exit();
@@ -1489,13 +1485,9 @@ fn sys_kill(pid: u64, sig: u32) -> u64 {
         if pid != 0 && pid != my_pid {
             // Cross-process kill — check permission
             let my_uid = crate::security::sys_getuid();
-            let target_uid = unsafe {
-                crate::sched::TASK_TABLE
-                    .iter()
-                    .find(|t| t.as_ref().is_some_and(|t| t.pid as u64 == pid))
-                    .and_then(|t| t.as_ref().map(|t| t.uid))
-                    .unwrap_or(u32::MAX)
-            };
+            let target_uid = crate::sched::snapshot_of(pid as crate::sched::Pid)
+                .map(|t| t.uid)
+                .unwrap_or(u32::MAX);
             if my_uid != 0
                 && my_uid != target_uid
                 && !crate::security::has_capability(crate::security::CAP_KILL)

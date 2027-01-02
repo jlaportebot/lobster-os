@@ -23,7 +23,7 @@ const EFAULT_ERRNO: isize = -14;
 use crate::memory::frame_alloc;
 use crate::memory::{phys_to_virt, PhysAddr, PAGE_SIZE};
 use crate::println;
-use crate::sched::{self, find_task_index, TaskState, TASK_TABLE};
+use crate::sched::{self, find_task_index, TaskState};
 
 // ═══════════════════════════════════════════════════════════════
 // Constants
@@ -88,16 +88,7 @@ static mut IPC_NAMESPACES: [IpcNamespace; MAX_IPC_NAMESPACES] = [IpcNamespace {
 
 /// Get the IPC namespace ID for a task. Returns 0 (global) if not found.
 pub fn ipc_ns_id(task_idx: usize) -> u32 {
-    if task_idx >= sched::MAX_TASKS {
-        return 0;
-    }
-    unsafe {
-        if let Some(ref task) = TASK_TABLE[task_idx] {
-            task.ipc_ns
-        } else {
-            0
-        }
-    }
+    sched::with_task(task_idx, |task| task.ipc_ns).unwrap_or(0)
 }
 
 /// Create a new IPC namespace. Returns the namespace ID on success.
@@ -119,9 +110,9 @@ pub fn ipc_ns_unshare() -> Option<u32> {
         };
 
         // Move the task into the new namespace
-        if let Some(ref mut task) = TASK_TABLE[task_idx] {
+        sched::with_task_mut(task_idx, |task| {
             task.ipc_ns = new_ns_id;
-        }
+        });
     }
 
     println!(
@@ -143,11 +134,9 @@ pub fn set_ipc_ns(ns_id: u32) -> bool {
 
     // ns_id 0 always exists (global namespace)
     if ns_id == 0 {
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[task_idx] {
-                task.ipc_ns = 0;
-            }
-        }
+        sched::with_task_mut(task_idx, |task| {
+            task.ipc_ns = 0;
+        });
         return true;
     }
 
@@ -162,9 +151,9 @@ pub fn set_ipc_ns(ns_id: u32) -> bool {
             return false;
         }
 
-        if let Some(ref mut task) = TASK_TABLE[task_idx] {
+        sched::with_task_mut(task_idx, |task| {
             task.ipc_ns = ns_id;
-        }
+        });
     }
 
     true
@@ -428,7 +417,7 @@ impl FdTable {
 // Global FD table (one per process, indexed by PID slot)
 // ═══════════════════════════════════════════════════════════════
 
-const MAX_FD_TABLES: usize = 32; // Must match MAX_TASKS
+const MAX_FD_TABLES: usize = 32;
 
 static mut FD_TABLES: [FdTable; MAX_FD_TABLES] = [FdTable::new(); MAX_FD_TABLES];
 
@@ -1138,11 +1127,9 @@ pub fn fifo_write(task_idx: usize, fd: usize, buf: &[u8]) -> isize {
 
     if !has_readers {
         // Send SIGPIPE to the writing process
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[task_idx] {
-                task.pending_signals |= 1 << 13; // SIGPIPE = 13
-            }
-        }
+        sched::with_task_mut(task_idx, |task| {
+            task.pending_signals |= 1 << 13; // SIGPIPE = 13
+        });
         return -32; // -EPIPE
     }
 
@@ -1341,7 +1328,7 @@ pub fn shm_attach(shm_idx: usize, writable: bool) -> Option<u64> {
     let fd_table = get_fd_table(task_idx)?;
     let _fd = fd_table.alloc_fd(FdKind::Shm, shm_idx as u64, if writable { 1 } else { 0 })?;
 
-    let ttbr0 = unsafe { TASK_TABLE[task_idx].as_ref()?.ttbr0_phys };
+    let ttbr0 = sched::with_task(task_idx, |task| task.ttbr0_phys)?;
 
     if ttbr0 == 0 {
         return None;
@@ -1765,11 +1752,11 @@ pub fn sema_post(sema_idx: usize) -> isize {
             let waiter = sema.waiters.trailing_zeros() as usize;
             sema.waiters &= !(1 << waiter);
 
-            if let Some(ref mut task) = TASK_TABLE[waiter] {
+            sched::with_task_mut(waiter, |task| {
                 if task.state == TaskState::Blocked {
                     task.state = TaskState::Ready;
                 }
-            }
+            });
         } else if sema.value < MAX_SEMA_VALUE {
             sema.value += 1;
         }
@@ -2670,13 +2657,11 @@ pub fn fd_dup2(task_idx: usize, old_fd: usize, new_fd: usize) -> Option<usize> {
 fn wake_tasks(task_mask: u64) {
     for i in 0..64 {
         if task_mask & (1 << i) != 0 {
-            unsafe {
-                if let Some(ref mut task) = TASK_TABLE[i] {
-                    if task.state == TaskState::Blocked {
-                        task.state = TaskState::Ready;
-                    }
+            sched::with_task_mut(i, |task| {
+                if task.state == TaskState::Blocked {
+                    task.state = TaskState::Ready;
                 }
-            }
+            });
         }
     }
 }

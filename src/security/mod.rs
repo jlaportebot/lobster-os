@@ -15,7 +15,7 @@ pub mod hmac;
 pub mod random;
 
 use crate::println;
-use crate::sched::{self, find_task_index, Pid, TASK_TABLE};
+use crate::sched::{self, find_task_index, Pid};
 
 // ═══════════════════════════════════════════════════════════════
 // POSIX Capability bits
@@ -186,7 +186,7 @@ impl CapSet {
 // Global credential table (indexed by task table index)
 // ═══════════════════════════════════════════════════════════════
 
-const MAX_CRED_SLOTS: usize = 32; // Must match MAX_TASKS
+const MAX_CRED_SLOTS: usize = 32;
 
 /// Extended credentials (stored alongside Task, indexed by task slot)
 #[derive(Clone, Copy)]
@@ -337,13 +337,11 @@ pub fn check_access(file_uid: u32, file_gid: u32, file_perm: u32, mode: AccessMo
         }
     };
 
-    let (euid, egid, groups, group_count) = unsafe {
-        if let Some(ref task) = TASK_TABLE[task_idx] {
-            (task.euid, task.egid, task.groups, task.group_count)
-        } else {
-            return false;
-        }
-    };
+    let (euid, egid, groups, group_count) =
+        match sched::with_task(task_idx, |t| (t.euid, t.egid, t.groups, t.group_count)) {
+            Some(v) => v,
+            None => return false,
+        };
 
     // Root (uid 0) with CAP_DAC_OVERRIDE bypasses all permission checks
     if euid == 0 {
@@ -401,7 +399,7 @@ pub fn has_capability(cap: u64) -> bool {
     };
 
     // uid 0 implicitly has all capabilities
-    let euid = unsafe { TASK_TABLE[idx].as_ref().map(|t| t.euid).unwrap_or(u32::MAX) };
+    let euid = sched::with_task(idx, |t| t.euid).unwrap_or(u32::MAX);
     if euid == 0 {
         return true;
     }
@@ -420,7 +418,7 @@ pub fn pid_has_capability(pid: Pid, cap: u64) -> bool {
         None => return false,
     };
 
-    let euid = unsafe { TASK_TABLE[idx].as_ref().map(|t| t.euid).unwrap_or(u32::MAX) };
+    let euid = sched::with_task(idx, |t| t.euid).unwrap_or(u32::MAX);
     if euid == 0 {
         return true;
     }
@@ -446,9 +444,9 @@ pub fn sys_setuid(uid: u32) -> i64 {
     };
 
     // Check permission
-    let (old_euid, old_uid) = unsafe {
-        let task = TASK_TABLE[idx].as_ref().unwrap();
-        (task.euid, task.uid)
+    let (old_euid, old_uid) = match sched::with_task(idx, |t| (t.euid, t.uid)) {
+        Some(v) => v,
+        None => return -1,
     };
 
     let has_cap = has_capability(CAP_SETUID);
@@ -463,11 +461,10 @@ pub fn sys_setuid(uid: u32) -> i64 {
         return -1; // -EPERM
     }
 
-    unsafe {
-        let task = TASK_TABLE[idx].as_mut().unwrap();
+    sched::with_task_mut(idx, |task| {
         task.uid = uid;
         task.euid = uid;
-    }
+    });
     if idx < MAX_CRED_SLOTS {
         unsafe {
             EXT_CREDENTIALS[idx].saved_uid = uid;
@@ -485,9 +482,9 @@ pub fn sys_setgid(gid: u32) -> i64 {
         None => return -1,
     };
 
-    let (old_egid, old_gid) = unsafe {
-        let task = TASK_TABLE[idx].as_ref().unwrap();
-        (task.egid, task.gid)
+    let (old_egid, old_gid) = match sched::with_task(idx, |t| (t.egid, t.gid)) {
+        Some(v) => v,
+        None => return -1,
     };
 
     let has_cap = has_capability(CAP_SETGID);
@@ -501,11 +498,10 @@ pub fn sys_setgid(gid: u32) -> i64 {
         return -1;
     }
 
-    unsafe {
-        let task = TASK_TABLE[idx].as_mut().unwrap();
+    sched::with_task_mut(idx, |task| {
         task.gid = gid;
         task.egid = gid;
-    }
+    });
     if idx < MAX_CRED_SLOTS {
         unsafe {
             EXT_CREDENTIALS[idx].saved_gid = gid;
@@ -523,9 +519,9 @@ pub fn sys_seteuid(euid: u32) -> i64 {
         None => return -1,
     };
 
-    let (old_uid, _old_euid) = unsafe {
-        let task = TASK_TABLE[idx].as_ref().unwrap();
-        (task.uid, task.euid)
+    let (old_uid, _old_euid) = match sched::with_task(idx, |t| (t.uid, t.euid)) {
+        Some(v) => v,
+        None => return -1,
     };
 
     let saved_uid = if idx < MAX_CRED_SLOTS {
@@ -539,9 +535,9 @@ pub fn sys_seteuid(euid: u32) -> i64 {
         return -1;
     }
 
-    unsafe {
-        TASK_TABLE[idx].as_mut().unwrap().euid = euid;
-    }
+    sched::with_task_mut(idx, |task| {
+        task.euid = euid;
+    });
     0
 }
 
@@ -553,9 +549,9 @@ pub fn sys_setegid(egid: u32) -> i64 {
         None => return -1,
     };
 
-    let (old_gid, _old_egid) = unsafe {
-        let task = TASK_TABLE[idx].as_ref().unwrap();
-        (task.gid, task.egid)
+    let (old_gid, _old_egid) = match sched::with_task(idx, |t| (t.gid, t.egid)) {
+        Some(v) => v,
+        None => return -1,
     };
 
     let saved_gid = if idx < MAX_CRED_SLOTS {
@@ -568,63 +564,54 @@ pub fn sys_setegid(egid: u32) -> i64 {
         return -1;
     }
 
-    unsafe {
-        TASK_TABLE[idx].as_mut().unwrap().egid = egid;
-    }
+    sched::with_task_mut(idx, |task| {
+        task.egid = egid;
+    });
     0
 }
 
 /// getuid / geteuid / getgid / getegid
 pub fn sys_getuid() -> u32 {
     let pid = sched::current_pid();
-    if let Some(idx) = find_task_index(pid) {
-        unsafe { TASK_TABLE[idx].as_ref().map(|t| t.uid).unwrap_or(0) }
-    } else {
-        0
-    }
+    find_task_index(pid)
+        .and_then(|idx| sched::with_task(idx, |t| t.uid))
+        .unwrap_or(0)
 }
 
 pub fn sys_geteuid() -> u32 {
     let pid = sched::current_pid();
-    if let Some(idx) = find_task_index(pid) {
-        unsafe { TASK_TABLE[idx].as_ref().map(|t| t.euid).unwrap_or(0) }
-    } else {
-        0
-    }
+    find_task_index(pid)
+        .and_then(|idx| sched::with_task(idx, |t| t.euid))
+        .unwrap_or(0)
 }
 
 pub fn sys_getgid() -> u32 {
     let pid = sched::current_pid();
-    if let Some(idx) = find_task_index(pid) {
-        unsafe { TASK_TABLE[idx].as_ref().map(|t| t.gid).unwrap_or(0) }
-    } else {
-        0
-    }
+    find_task_index(pid)
+        .and_then(|idx| sched::with_task(idx, |t| t.gid))
+        .unwrap_or(0)
 }
 
 pub fn sys_getegid() -> u32 {
     let pid = sched::current_pid();
-    if let Some(idx) = find_task_index(pid) {
-        unsafe { TASK_TABLE[idx].as_ref().map(|t| t.egid).unwrap_or(0) }
-    } else {
-        0
-    }
+    find_task_index(pid)
+        .and_then(|idx| sched::with_task(idx, |t| t.egid))
+        .unwrap_or(0)
 }
 
 /// getgroups: fill caller's buffer with supplementary group list
 /// Returns the number of groups written.
 pub fn sys_getgroups(buf: &mut [u32]) -> usize {
     let pid = sched::current_pid();
-    if let Some(idx) = find_task_index(pid) {
-        let (groups, count) = unsafe {
-            let task = TASK_TABLE[idx].as_ref().unwrap();
-            (task.groups, task.group_count as usize)
-        };
-        let to_write = buf.len().min(count).min(8);
-        buf[..to_write].copy_from_slice(&groups[..to_write]);
-        return to_write;
-    }
-    0
+    let Some(idx) = find_task_index(pid) else {
+        return 0;
+    };
+    let Some((groups, count)) = sched::with_task(idx, |t| (t.groups, t.group_count as usize)) else {
+        return 0;
+    };
+    let to_write = buf.len().min(count).min(8);
+    buf[..to_write].copy_from_slice(&groups[..to_write]);
+    to_write
 }
 
 /// setgroups: set supplementary groups (requires CAP_SETGID)
@@ -636,18 +623,18 @@ pub fn sys_setgroups(groups: &[u32]) -> i64 {
         return -22; // -EINVAL
     }
     let pid = sched::current_pid();
-    if let Some(idx) = find_task_index(pid) {
-        unsafe {
-            let task = TASK_TABLE[idx].as_mut().unwrap();
-            task.groups = [0u32; 4];
-            for (i, &g) in groups.iter().enumerate() {
-                task.groups[i] = g;
-            }
-            task.group_count = groups.len() as u32;
+    let Some(idx) = find_task_index(pid) else {
+        return -1;
+    };
+    sched::with_task_mut(idx, |task| {
+        task.groups = [0u32; 4];
+        for (i, &g) in groups.iter().enumerate() {
+            task.groups[i] = g;
         }
-        return 0;
-    }
-    -1
+        task.group_count = groups.len() as u32;
+    })
+    .map(|_| 0)
+    .unwrap_or(-1)
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -754,28 +741,30 @@ pub fn execve_credential_transform(task_idx: usize, file_uid: u32, file_gid: u32
     let is_setuid = (file_mode & PERM_SETUID) != 0;
     let is_setgid = (file_mode & PERM_SETGID) != 0;
 
+    let Some((old_euid, old_egid)) = sched::with_task(task_idx, |t| (t.euid, t.egid)) else {
+        return;
+    };
+    let mut new_euid = old_euid;
+    let mut new_egid = old_egid;
+
+    // SAFETY: task_idx < MAX_CRED_SLOTS checked above.
     unsafe {
         let cred = &mut EXT_CREDENTIALS[task_idx];
-        let task = TASK_TABLE[task_idx].as_mut().unwrap();
-
-        // Save pre-exec uids for secure_exec detection
-        let old_euid = task.euid;
-        let old_egid = task.egid;
 
         // Setuid: set euid to file owner
         if is_setuid && file_uid != 0 {
-            task.euid = file_uid;
+            new_euid = file_uid;
             cred.saved_uid = file_uid;
         }
 
         // Setgid: set egid to file group
         if is_setgid && file_gid != 0 {
-            task.egid = file_gid;
+            new_egid = file_gid;
             cred.saved_gid = file_gid;
         }
 
         // Secure exec flag: set if euid or egid changed
-        cred.secure_exec = (task.euid != old_euid) || (task.egid != old_egid);
+        cred.secure_exec = (new_euid != old_euid) || (new_egid != old_egid);
 
         // Capability transformation across execve:
         // new_permitted = (inheritable & bounding) | ambient
@@ -793,6 +782,10 @@ pub fn execve_credential_transform(task_idx: usize, file_uid: u32, file_gid: u32
 
         // no_new_privs is preserved across execve (that's the whole point)
     }
+    sched::with_task_mut(task_idx, |task| {
+        task.euid = new_euid;
+        task.egid = new_egid;
+    });
 }
 
 // ═══════════════════════════════════════════════════════════════

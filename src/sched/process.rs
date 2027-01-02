@@ -17,7 +17,7 @@ use crate::memory::{PhysAddr, PAGE_SIZE};
 use crate::println;
 use crate::sched::elf;
 use crate::sched::uaccess::mapping_range;
-use crate::sched::{self, find_task_index, get_next_pid, Task, TaskState, TrapFrame, TASK_TABLE};
+use crate::sched::{self, find_task_index, get_next_pid, Task, TaskState, TrapFrame};
 
 /// Error codes for process operations
 const EAGAIN: i64 = -11;
@@ -45,7 +45,10 @@ pub fn fork() -> i64 {
     // (the parent's VMAs/brk are not tracked per-task currently, so we
     //  construct a minimal AddressSpace; clone_address_space copies the
     //  actual page tables and handles COW marking)
-    let parent_ttbr0 = unsafe { TASK_TABLE[parent_idx].as_ref().unwrap().ttbr0_phys };
+    let parent_ttbr0 = match sched::with_task(parent_idx, |t| t.ttbr0_phys) {
+        Some(t) => t,
+        None => return ENOMEM,
+    };
     let parent_space = AddressSpace {
         ttbr0_phys: parent_ttbr0,
         vmas: [process_vmem::Vma {
@@ -71,7 +74,10 @@ pub fn fork() -> i64 {
     let child_pid = get_next_pid();
 
     // Clone the parent task
-    let parent_task = unsafe { TASK_TABLE[parent_idx].as_ref().unwrap() };
+    let Some(parent_task) = sched::with_task(parent_idx, |t| *t) else {
+        destroy_address_space(&new_space);
+        return ENOMEM;
+    };
     let mut child_task = Task {
         pid: child_pid,
         parent_pid,
@@ -142,29 +148,13 @@ pub fn fork() -> i64 {
     // we're storing ttbr0_phys. In a full implementation, we'd have an AddressSpace
     // field per task.
 
-    // Insert child task
-    let inserted = unsafe {
-        let mut found = None;
-        for i in 0..sched::MAX_TASKS {
-            if TASK_TABLE[i].is_none() {
-                TASK_TABLE[i] = Some(child_task);
-                found = Some(i);
-                break;
-            }
-        }
-        found
-    };
-
-    if inserted.is_none() {
-        // Clean up
-        destroy_address_space(&new_space);
-        println!("[process] fork: no free task slots");
-        return ENOMEM;
-    }
+    // Insert child task into dynamic table
+    let child_idx = sched::alloc_task_slot(child_task);
+    let inserted = Some(child_idx);
 
     // Mark parent's pages as COW after fork
     unsafe {
-        cow_mark_all(TASK_TABLE[parent_idx].as_ref().unwrap().ttbr0_phys);
+        cow_mark_all(parent_ttbr0);
     }
 
     // Clone parent's fd table into child (increment IPC refcounts)
@@ -221,60 +211,50 @@ pub fn exec(path: &str) -> i64 {
         None => return ESRCH,
     };
 
-    unsafe {
-        if let Some(ref mut task) = TASK_TABLE[task_idx] {
-            // Load the new root first so the old tree is never live while
-            // it is being freed.
-            crate::memory::aspace::activate_user(load_result.ttbr0_phys);
-            if task.ttbr0_phys != 0 {
-                let old_space = AddressSpace {
-                    ttbr0_phys: task.ttbr0_phys,
-                    vmas: [process_vmem::Vma {
-                        start: 0,
-                        size: 0,
-                        prot: 0,
-                        file_offset: 0,
-                        shared: false,
-                        in_use: false,
-                    }; process_vmem::MAX_VMAS],
-                    vma_count: 0,
-                    brk: 0,
-                };
-                destroy_address_space(&old_space);
-            }
+    let old_ttbr0 = sched::with_task_mut(task_idx, |task| {
+        let prev = task.ttbr0_phys;
+        crate::memory::aspace::activate_user(load_result.ttbr0_phys);
+        task.ttbr0_phys = load_result.ttbr0_phys;
+        task.entry_point = load_result.entry_point;
+        task.user_sp = elf::USER_STACK_TOP;
+        task.is_user = true;
+        task.regs = TrapFrame::new();
+        task.regs.elr = load_result.entry_point;
+        task.regs.sp = elf::USER_STACK_TOP;
+        task.regs.spsr = 0x0000;
+        task.regs.x30 = load_result.entry_point;
+        prev
+    })
+    .unwrap_or(0);
 
-            // 4. Install new address space
-            task.ttbr0_phys = load_result.ttbr0_phys;
-            task.entry_point = load_result.entry_point;
-            task.user_sp = elf::USER_STACK_TOP;
-            task.is_user = true;
-
-            // 5. Reset trap frame to enter at new entry point
-            task.regs = TrapFrame::new();
-            task.regs.elr = load_result.entry_point;
-            task.regs.sp = elf::USER_STACK_TOP;
-            task.regs.spsr = 0x0000; // EL0t, all IRQs unmasked
-            task.regs.x30 = load_result.entry_point;
-
-            // 6. Credential transformation on exec (setuid/setgid binaries)
-            {
-                let (file_uid, file_gid, file_mode) = match crate::fs::vfs::resolve_path(path) {
-                    Ok(id) => crate::fs::vfs::get_node(id)
-                        .map(|n| (n.metadata.uid, n.metadata.gid, n.metadata.permissions))
-                        .unwrap_or((0, 0, 0)),
-                    Err(_) => (0, 0, 0),
-                };
-                crate::security::execve_credential_transform(
-                    task_idx, file_uid, file_gid, file_mode,
-                );
-            }
-
-            println!(
-                "[process] exec: PID {} now at entry={:#018x} ttbr0={:#010x}",
-                pid, load_result.entry_point, load_result.ttbr0_phys
-            );
-        }
+    if old_ttbr0 != 0 {
+        let old_space = AddressSpace {
+            ttbr0_phys: old_ttbr0,
+            vmas: [process_vmem::Vma {
+                start: 0,
+                size: 0,
+                prot: 0,
+                file_offset: 0,
+                shared: false,
+                in_use: false,
+            }; process_vmem::MAX_VMAS],
+            vma_count: 0,
+            brk: 0,
+        };
+        destroy_address_space(&old_space);
     }
+
+    let (file_uid, file_gid, file_mode) = match crate::fs::vfs::resolve_path(path) {
+        Ok(id) => crate::fs::vfs::get_node(id)
+            .map(|n| (n.metadata.uid, n.metadata.gid, n.metadata.permissions))
+            .unwrap_or((0, 0, 0)),
+        Err(_) => (0, 0, 0),
+    };
+    crate::security::execve_credential_transform(task_idx, file_uid, file_gid, file_mode);
+    println!(
+        "[process] exec: PID {} now at entry={:#018x} ttbr0={:#010x}",
+        pid, load_result.entry_point, load_result.ttbr0_phys
+    );
 
     0 // Success — the scheduler will eret to the new entry point
 }
@@ -290,53 +270,50 @@ pub fn exit(code: i64) -> ! {
         crate::ipc::close_all_fds(idx);
 
         // Release IPC namespace refcount
-        let ns_id = unsafe { TASK_TABLE[idx].as_ref().map(|t| t.ipc_ns).unwrap_or(0) };
+        let ns_id = sched::with_task(idx, |t| t.ipc_ns).unwrap_or(0);
         crate::ipc::ipc_ns_release(ns_id);
 
         // Release credentials for this process
         crate::security::free_credentials(idx);
 
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[idx] {
-                task.state = TaskState::Zombie;
-                task.exit_code = code;
-            }
-        }
+        let (parent_pid, user_ttbr0) = sched::with_task_mut(idx, |task| {
+            task.state = TaskState::Zombie;
+            task.exit_code = code;
+            let ttbr0 = if task.is_user && task.ttbr0_phys != 0 {
+                task.ttbr0_phys
+            } else {
+                0
+            };
+            (task.parent_pid, ttbr0)
+        })
+        .unwrap_or((0, 0));
 
         // Free address space if user process
-        unsafe {
-            if let Some(ref task) = TASK_TABLE[idx] {
-                if task.is_user && task.ttbr0_phys != 0 {
-                    let space = AddressSpace {
-                        ttbr0_phys: task.ttbr0_phys,
-                        vmas: [process_vmem::Vma {
-                            start: 0,
-                            size: 0,
-                            prot: 0,
-                            file_offset: 0,
-                            shared: false,
-                            in_use: false,
-                        }; process_vmem::MAX_VMAS],
-                        vma_count: 0,
-                        brk: 0,
-                    };
-                    destroy_address_space(&space);
-                }
-            }
+        if user_ttbr0 != 0 {
+            let space = AddressSpace {
+                ttbr0_phys: user_ttbr0,
+                vmas: [process_vmem::Vma {
+                    start: 0,
+                    size: 0,
+                    prot: 0,
+                    file_offset: 0,
+                    shared: false,
+                    in_use: false,
+                }; process_vmem::MAX_VMAS],
+                vma_count: 0,
+                brk: 0,
+            };
+            destroy_address_space(&space);
         }
 
         // Wake parent if waiting
-        let parent_pid = unsafe { TASK_TABLE[idx].as_ref().unwrap().parent_pid };
         if parent_pid != 0 {
-            // Mark parent as ready if it was waiting
             if let Some(pidx) = find_task_index(parent_pid) {
-                unsafe {
-                    if let Some(ref mut parent) = TASK_TABLE[pidx] {
-                        if parent.state == TaskState::Blocked {
-                            parent.state = TaskState::Ready;
-                        }
+                sched::with_task_mut(pidx, |parent| {
+                    if parent.state == TaskState::Blocked {
+                        parent.state = TaskState::Ready;
                     }
-                }
+                });
             }
         }
     }
@@ -359,111 +336,62 @@ pub fn wait(pid: u64) -> i64 {
 
     // Look for zombie children
     let mut found_zombie = None;
-    unsafe {
-        for i in 0..sched::MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[i] {
-                if task.parent_pid == parent_pid
-                    && task.state == TaskState::Zombie
-                    && (pid == 0 || task.pid == pid || pid == u64::MAX)
-                {
-                    found_zombie = Some(i);
-                    break;
-                }
-            }
+    sched::for_each_task(|i, task| {
+        if found_zombie.is_none()
+            && task.parent_pid == parent_pid
+            && task.state == TaskState::Zombie
+            && (pid == 0 || task.pid == pid || pid == u64::MAX)
+        {
+            found_zombie = Some(i);
         }
-    }
+    });
 
     if let Some(zombie_idx) = found_zombie {
-        // Reap the zombie
-        let exit_code = unsafe { TASK_TABLE[zombie_idx].as_ref().unwrap().exit_code };
-
-        // Free resources
-        unsafe {
-            if let Some(ref task) = TASK_TABLE[zombie_idx] {
-                if task.is_user && task.ttbr0_phys != 0 {
-                    let space = AddressSpace {
-                        ttbr0_phys: task.ttbr0_phys,
-                        vmas: [process_vmem::Vma {
-                            start: 0,
-                            size: 0,
-                            prot: 0,
-                            file_offset: 0,
-                            shared: false,
-                            in_use: false,
-                        }; process_vmem::MAX_VMAS],
-                        vma_count: 0,
-                        brk: 0,
-                    };
-                    destroy_address_space(&space);
-                }
-                TASK_TABLE[zombie_idx] = None;
+        if let Some(task) = sched::remove_task_slot(zombie_idx) {
+            let exit_code = task.exit_code;
+            let child_pid = task.pid;
+            if task.is_user && task.ttbr0_phys != 0 {
+                let space = AddressSpace {
+                    ttbr0_phys: task.ttbr0_phys,
+                    vmas: [process_vmem::Vma {
+                        start: 0,
+                        size: 0,
+                        prot: 0,
+                        file_offset: 0,
+                        shared: false,
+                        in_use: false,
+                    }; process_vmem::MAX_VMAS],
+                    vma_count: 0,
+                    brk: 0,
+                };
+                destroy_address_space(&space);
             }
+            println!(
+                "[process] wait: reaped child PID {}, exit code {}",
+                child_pid, exit_code
+            );
+            return exit_code;
         }
-
-        println!(
-            "[process] wait: reaped child PID {}, exit code {}",
-            unsafe { TASK_TABLE[zombie_idx].as_ref().unwrap().pid },
-            exit_code
-        );
-        return exit_code;
     }
 
     // Check if any children exist (not yet exited)
-    let has_children = unsafe {
-        for i in 0..sched::MAX_TASKS {
-            if let Some(ref task) = TASK_TABLE[i] {
-                if task.parent_pid == parent_pid {
-                    // Child exists but isn't a zombie
-                    // Block waiting for it
-                    if let Some(pidx) = find_task_index(parent_pid) {
-                        TASK_TABLE[pidx].as_mut().unwrap().state = TaskState::Blocked;
-                    }
-                    return -1; // Will be woken when child exits
-                }
-            }
+    let mut has_children = false;
+    sched::for_each_task(|_i, task| {
+        if task.parent_pid == parent_pid {
+            has_children = true;
         }
-        false
-    };
+    });
 
     if !has_children {
         return ECHILD; // No children
     }
 
-    // Block until child exits (handled above)
-    loop {
-        crate::arch::cpu::wfe();
-        // Re-check for zombies
-        unsafe {
-            for i in 0..sched::MAX_TASKS {
-                if let Some(ref task) = TASK_TABLE[i] {
-                    if task.parent_pid == parent_pid
-                        && task.state == TaskState::Zombie
-                        && (pid == 0 || pid == u64::MAX || task.pid == pid)
-                    {
-                        let exit_code = task.exit_code;
-                        if task.is_user && task.ttbr0_phys != 0 {
-                            let space = AddressSpace {
-                                ttbr0_phys: task.ttbr0_phys,
-                                vmas: [process_vmem::Vma {
-                                    start: 0,
-                                    size: 0,
-                                    prot: 0,
-                                    file_offset: 0,
-                                    shared: false,
-                                    in_use: false,
-                                }; process_vmem::MAX_VMAS],
-                                vma_count: 0,
-                                brk: 0,
-                            };
-                            destroy_address_space(&space);
-                        }
-                        TASK_TABLE[i] = None;
-                        return exit_code;
-                    }
-                }
-            }
-        }
+    if let Some(pidx) = find_task_index(parent_pid) {
+        sched::with_task_mut(pidx, |parent| {
+            parent.state = TaskState::Blocked;
+        });
     }
+    -1 // Will be woken when child exits
 }
 
 /// Memory map for user process
@@ -503,43 +431,36 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
         PTE_USER_RW // Read-only also maps RW (RO not exported); this is the default too
     };
 
-    unsafe {
-        let task = TASK_TABLE[task_idx].as_mut().unwrap();
-        if task.ttbr0_phys == 0 {
-            println!("[process] mmap: task has no address space");
-            return -1;
-        }
+    let ttbr0_phys = sched::with_task(task_idx, |t| t.ttbr0_phys).unwrap_or(0);
+    if ttbr0_phys == 0 {
+        println!("[process] mmap: task has no address space");
+        return -1;
+    }
 
-        for i in 0..len_pages {
-            let frame = match frame_alloc::allocate_frame() {
-                Some(f) => f,
-                None => {
-                    println!("[process] mmap: out of frames at page {}", i);
-                    // Unmap already mapped pages
-                    for j in 0..i {
-                        let va = map_addr + (j as u64) * PAGE_SIZE;
-                        process_vmem::unmap_user_page(task.ttbr0_phys, va);
-                    }
-                    return -1;
+    for i in 0..len_pages {
+        let frame = match frame_alloc::allocate_frame() {
+            Some(f) => f,
+            None => {
+                println!("[process] mmap: out of frames at page {}", i);
+                for j in 0..i {
+                    let va = map_addr + (j as u64) * PAGE_SIZE;
+                    process_vmem::unmap_user_page(ttbr0_phys, va);
                 }
-            };
+                return -1;
+            }
+        };
 
-            let va = map_addr + (i as u64) * PAGE_SIZE;
-            map_user_page(task.ttbr0_phys, va, frame.0, prot_flags);
+        let va = map_addr + (i as u64) * PAGE_SIZE;
+        map_user_page(ttbr0_phys, va, frame.0, prot_flags);
 
-            // Add VMA
-            let vma = process_vmem::Vma {
-                start: va,
-                size: len_aligned,
-                prot: prot_flags,
-                file_offset: 0,
-                shared: !is_private,
-                in_use: true,
-            };
-            // Note: We'd need to update the AddressSpace here
-            // For now, just skip VMA tracking (simplified)
-            let _ = vma;
-        }
+        let _vma = process_vmem::Vma {
+            start: va,
+            size: len_aligned,
+            prot: prot_flags,
+            file_offset: 0,
+            shared: !is_private,
+            in_use: true,
+        };
     }
 
     println!(
@@ -564,18 +485,16 @@ pub fn munmap(addr: u64, len: usize) -> i64 {
         return -1;
     };
 
-    unsafe {
-        let task = TASK_TABLE[task_idx].as_mut().unwrap();
-        if task.ttbr0_phys == 0 {
-            return -1;
-        }
+    let ttbr0_phys = sched::with_task(task_idx, |t| t.ttbr0_phys).unwrap_or(0);
+    if ttbr0_phys == 0 {
+        return -1;
+    }
 
-        for i in 0..len_pages {
-            let va = page_addr + (i as u64) * PAGE_SIZE;
-            let opt_pa = process_vmem::unmap_user_page(task.ttbr0_phys, va);
-            if let Some(pa) = opt_pa {
-                frame_alloc::deallocate_frame(PhysAddr::new(pa));
-            }
+    for i in 0..len_pages {
+        let va = page_addr + (i as u64) * PAGE_SIZE;
+        let opt_pa = process_vmem::unmap_user_page(ttbr0_phys, va);
+        if let Some(pa) = opt_pa {
+            frame_alloc::deallocate_frame(PhysAddr::new(pa));
         }
     }
 
@@ -594,23 +513,11 @@ pub fn brk(new_break: u64) -> i64 {
         None => return -1,
     };
 
-    unsafe {
-        let task = TASK_TABLE[task_idx].as_mut().unwrap();
-        if task.ttbr0_phys == 0 {
-            return -1;
-        }
-
-        // Align to page boundary
-        let _break_aligned = (new_break + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
-
-        // TODO: Implement actual brk adjustment
-        // This would involve:
-        // 1. Checking if break can move (within limits)
-        // 2. Mapping/unmapping pages as needed
-        // 3. Updating task's program break
-
-        // For now, just return success
+    let ttbr0_phys = sched::with_task(task_idx, |t| t.ttbr0_phys).unwrap_or(0);
+    if ttbr0_phys == 0 {
+        return -1;
     }
+    let _break_aligned = (new_break + PAGE_SIZE - 1) & !(PAGE_SIZE - 1);
 
     0
 }
@@ -623,7 +530,10 @@ pub fn handle_page_fault(va: u64, is_write: bool) -> bool {
         None => return false,
     };
 
-    let ttbr0_phys = unsafe { TASK_TABLE[task_idx].as_ref().unwrap().ttbr0_phys };
+    let ttbr0_phys = match sched::with_task(task_idx, |t| t.ttbr0_phys) {
+        Some(t) => t,
+        None => return false,
+    };
 
     if ttbr0_phys == 0 {
         // Kernel page fault - not a user fault

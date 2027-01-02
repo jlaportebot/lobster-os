@@ -13,7 +13,7 @@
 
 use crate::println;
 use crate::sched::uaccess;
-use crate::sched::{self, find_task_index, Task, TrapFrame, TASK_TABLE};
+use crate::sched::{self, find_task_index, Task, TrapFrame};
 
 // ── Signal action constants ──
 pub const SIG_DFL: u64 = 0; // Default action
@@ -148,8 +148,8 @@ pub fn kill(pid: u64, sig: u64) -> i64 {
     };
 
     // Set pending signal bit directly in Task
-    unsafe {
-        if let Some(ref mut task) = TASK_TABLE[task_idx.unwrap()] {
+    if let Some(idx) = task_idx {
+        sched::with_task_mut(idx, |task| {
             let bit = sig - 1;
             task.pending_signals |= 1 << bit;
 
@@ -157,7 +157,7 @@ pub fn kill(pid: u64, sig: u64) -> i64 {
             if task.state == crate::sched::TaskState::Blocked {
                 task.state = crate::sched::TaskState::Ready;
             }
-        }
+        });
     }
 
     println!("[signal] kill: sent signal {} to PID {}", sig, pid);
@@ -182,30 +182,26 @@ pub fn sigaction(sig: u64, act: Option<&SigAction>, oldact: Option<&mut SigActio
 
     // Save old action
     if let Some(old) = oldact {
-        unsafe {
-            if let Some(ref task) = TASK_TABLE[task_idx] {
-                old.handler = task.signal_handlers[sig as usize];
-                old.sa_flags = 0;
-                old.sa_mask = task.signal_mask;
-            }
-        }
+        sched::with_task(task_idx, |task| {
+            old.handler = task.signal_handlers[sig as usize];
+            old.sa_flags = 0;
+            old.sa_mask = task.signal_mask;
+        });
     }
 
     // Set new action
     if let Some(new_act) = act {
-        unsafe {
-            if let Some(ref mut task) = TASK_TABLE[task_idx] {
-                // Store handler in lower bits, sa_flags in upper bits (shifted by 1)
-                // Bit 0: SIG_DFL=0, SIG_IGN=1, handler=address
-                // Bits 1-62: sa_flags
-                // Bit 63: in-handler flag
-                let mut stored = new_act.handler;
-                if new_act.handler != SIG_DFL && new_act.handler != SIG_IGN {
-                    stored |= new_act.sa_flags << 1;
-                }
-                task.signal_handlers[sig as usize] = stored;
+        sched::with_task_mut(task_idx, |task| {
+            // Store handler in lower bits, sa_flags in upper bits (shifted by 1)
+            // Bit 0: SIG_DFL=0, SIG_IGN=1, handler=address
+            // Bits 1-62: sa_flags
+            // Bit 63: in-handler flag
+            let mut stored = new_act.handler;
+            if new_act.handler != SIG_DFL && new_act.handler != SIG_IGN {
+                stored |= new_act.sa_flags << 1;
             }
-        }
+            task.signal_handlers[sig as usize] = stored;
+        });
         if new_act.handler == SIG_DFL {
             println!("[signal] sigaction: signal {} → default", sig);
         } else if new_act.handler == SIG_IGN {
@@ -232,29 +228,27 @@ pub fn sigprocmask(how: u64, set: Option<u64>, oldset: Option<&mut u64>) -> i64 
         None => return -3,
     };
 
-    unsafe {
-        if let Some(ref mut task) = TASK_TABLE[task_idx] {
-            // Save old mask
-            if let Some(old) = oldset {
-                *old = task.signal_mask;
-            }
+    let res = sched::with_task_mut(task_idx, |task| {
+        // Save old mask
+        if let Some(old) = oldset {
+            *old = task.signal_mask;
+        }
 
-            // Apply new mask
-            if let Some(new_set) = set {
-                // Cannot block SIGKILL or SIGSTOP
-                let safe_set = new_set & !((1 << (SIGKILL - 1)) | (1 << (SIGSTOP - 1)));
+        // Apply new mask
+        if let Some(new_set) = set {
+            // Cannot block SIGKILL or SIGSTOP
+            let safe_set = new_set & !((1 << (SIGKILL - 1)) | (1 << (SIGSTOP - 1)));
 
-                match how {
-                    SIG_BLOCK => task.signal_mask |= safe_set,
-                    SIG_UNBLOCK => task.signal_mask &= !safe_set,
-                    SIG_SETMASK => task.signal_mask = safe_set,
-                    _ => return -22, // -EINVAL
-                }
+            match how {
+                SIG_BLOCK => task.signal_mask |= safe_set,
+                SIG_UNBLOCK => task.signal_mask &= !safe_set,
+                SIG_SETMASK => task.signal_mask = safe_set,
+                _ => return -22, // -EINVAL
             }
         }
-    }
-
-    0
+        0
+    });
+    res.unwrap_or(-3)
 }
 
 /// Check for and deliver pending signals
@@ -268,12 +262,9 @@ pub unsafe fn deliver_pending_signals(regs: *mut TrapFrame) -> bool {
         None => return false,
     };
 
-    let (pending, blocked) = unsafe {
-        if let Some(ref task) = TASK_TABLE[task_idx] {
-            (task.pending_signals, task.signal_mask)
-        } else {
-            return false;
-        }
+    let (pending, blocked) = match sched::with_task(task_idx, |t| (t.pending_signals, t.signal_mask)) {
+        Some(pair) => pair,
+        None => return false,
     };
 
     // Compute deliverable signals: pending & ~blocked
@@ -286,80 +277,61 @@ pub unsafe fn deliver_pending_signals(regs: *mut TrapFrame) -> bool {
     // Find lowest-numbered deliverable signal
     for sig in 1..=MAX_SIG {
         let bit = sig - 1;
-        if deliverable & (1 << bit) != 0 {
-            unsafe {
-                if let Some(ref mut task) = TASK_TABLE[task_idx] {
-                    // Clear the pending bit
-                    task.pending_signals &= !(1 << bit);
-
-                    let handler = task.signal_handlers[sig as usize];
-
-                    if handler == SIG_IGN {
-                        // Ignore the signal
-                        continue;
-                    }
-
-                    if handler == SIG_DFL {
-                        // Execute default action
-                        let action = default_action(sig);
-                        match action {
-                            SignalDefault::Terminate | SignalDefault::CoreDump => {
-                                println!(
-                                    "[signal] PID {} terminated by signal {}",
-                                    sched::current_pid(),
-                                    sig
-                                );
-                                task.exit_signal = sig;
-                                sched::kill(sched::current_pid());
-                                return true;
-                            }
-                            SignalDefault::Ignore => continue,
-                            SignalDefault::Stop => {
-                                println!(
-                                    "[signal] PID {} stopped by signal {}",
-                                    sched::current_pid(),
-                                    sig
-                                );
-                                task.state = crate::sched::TaskState::Blocked;
-                                return true;
-                            }
-                            SignalDefault::Continue => {
-                                if task.state == crate::sched::TaskState::Blocked {
-                                    task.state = crate::sched::TaskState::Ready;
-                                }
-                                continue;
-                            }
-                        }
-                    }
-
-                    // User-defined handler: set up signal frame
-                    if let Some(regs) = regs.as_mut() {
-                        // Check if the interrupted syscall should be restarted (SA_RESTART)
-                        let sa_flags = task.signal_handlers[sig as usize] >> 1; // sa_flags stored in upper bits
-                        let do_restart = (sa_flags & SA_RESTART) != 0;
-
-                        if setup_signal_frame(regs, sig, handler, task).is_err() {
-                            // The handler stack is unusable: SIGSEGV-style kill.
-                            crate::sched::kill_current_and_exit(-(SIGSEGV as i64));
-                        }
-                        println!(
-                            "[signal] PID {}: delivering signal {} to handler {:#x}",
-                            sched::current_pid(),
-                            sig,
-                            handler
-                        );
-                        // Return a special value to indicate signal was delivered and syscall may need restart
-                        if do_restart {
-                            // Return special marker: syscall should restart
-                            // The caller will check this and restart if needed
-                        }
-                        return true;
-                    }
+        if deliverable & (1 << bit) == 0 {
+            continue;
+        }
+        let handler_opt = sched::with_task_mut(task_idx, |task| {
+            task.pending_signals &= !(1 << bit);
+            let handler = task.signal_handlers[sig as usize];
+            if handler == SIG_DFL && matches!(default_action(sig), SignalDefault::Terminate | SignalDefault::CoreDump) {
+                task.exit_signal = sig;
+            } else if handler == SIG_DFL && matches!(default_action(sig), SignalDefault::Stop) {
+                task.state = crate::sched::TaskState::Blocked;
+            } else if handler == SIG_DFL
+                && matches!(default_action(sig), SignalDefault::Continue)
+                && task.state == crate::sched::TaskState::Blocked
+            {
+                task.state = crate::sched::TaskState::Ready;
+            }
+            handler
+        });
+        let Some(handler) = handler_opt else {
+            return false;
+        };
+        if handler == SIG_IGN {
+            continue;
+        }
+        if handler == SIG_DFL {
+            match default_action(sig) {
+                SignalDefault::Terminate | SignalDefault::CoreDump => {
+                    println!("[signal] PID {} terminated by signal {}", sched::current_pid(), sig);
+                    sched::kill(sched::current_pid());
+                    return true;
+                }
+                SignalDefault::Ignore | SignalDefault::Continue => continue,
+                SignalDefault::Stop => {
+                    println!("[signal] PID {} stopped by signal {}", sched::current_pid(), sig);
+                    return true;
                 }
             }
         }
+        if let Some(regs) = unsafe { regs.as_mut() } {
+            let setup_ok = sched::with_task_mut(task_idx, |task| {
+                setup_signal_frame(regs, sig, handler, task).is_ok()
+            })
+            .unwrap_or(false);
+            if !setup_ok {
+                crate::sched::kill_current_and_exit(-(SIGSEGV as i64));
+            }
+            println!(
+                "[signal] PID {}: delivering signal {} to handler {:#x}",
+                sched::current_pid(),
+                sig,
+                handler
+            );
+            return true;
+        }
     }
-
     false
 }
 
@@ -441,49 +413,50 @@ pub unsafe fn sigreturn(regs: *mut TrapFrame) -> Result<(), &'static str> {
         None => return Err("Task not found"),
     };
 
-    unsafe {
-        if let Some(ref mut task) = TASK_TABLE[task_idx] {
-            let sp = (*regs).sp;
+    if let Some(result) = sched::with_task_mut(task_idx, |task| {
+        let sp = unsafe { (*regs).sp };
 
-            // Read the sigreturn frame from user stack
-            // The frame was saved at sp by setup_signal_frame
-            let saved_frame = uaccess::read_user::<TrapFrame>(uaccess::UserPtr(sp))
-                .map_err(|_| "sigreturn frame not readable")?;
+        // Read the sigreturn frame from user stack
+        // The frame was saved at sp by setup_signal_frame
+        let saved_frame = uaccess::read_user::<TrapFrame>(uaccess::UserPtr(sp))
+            .map_err(|_| "sigreturn frame not readable")?;
 
-            // SECURITY (audit Q1c): never let sigreturn raise privilege. Mask the
-            // M-field of the restored SPSR to EL0 only (M=0b0000 EL0t). A user
-            // process crafting its own sigreturn frame used to be able to eret
-            // straight into EL1 with kernel permissions.
-            const SPSR_M_MASK: u64 = 0b1_11;
-            const SPSR_EL0T: u64 = 0b0_0000;
-            let mut safe_frame = saved_frame;
-            safe_frame.spsr = (safe_frame.spsr & !SPSR_M_MASK) | SPSR_EL0T;
+        // SECURITY (audit Q1c): never let sigreturn raise privilege. Mask the
+        // M-field of the restored SPSR to EL0 only (M=0b0000 EL0t). A user
+        // process crafting its own sigreturn frame used to be able to eret
+        // straight into EL1 with kernel permissions.
+        const SPSR_M_MASK: u64 = 0b1_11;
+        const SPSR_EL0T: u64 = 0b0_0000;
+        let mut safe_frame = saved_frame;
+        safe_frame.spsr = (safe_frame.spsr & !SPSR_M_MASK) | SPSR_EL0T;
 
-            // Check for SA_RESTART marker: if x30 was set to ELR - 4,
-            // restore ELR to point to SVC instruction so syscall restarts
-            let restart_marker = safe_frame.x30;
-            let saved_elr = safe_frame.elr;
-            let should_restart = restart_marker != 0 && restart_marker == saved_elr - 4;
+        // Check for SA_RESTART marker: if x30 was set to ELR - 4,
+        // restore ELR to point to SVC instruction so syscall restarts
+        let restart_marker = safe_frame.x30;
+        let saved_elr = safe_frame.elr;
+        let should_restart = restart_marker != 0 && restart_marker == saved_elr - 4;
 
-            // Restore the trap frame
-            *regs = safe_frame;
+        // Restore the trap frame
+        unsafe { *regs = safe_frame };
 
-            // If SA_RESTART was set and we have a valid restart marker,
-            // adjust ELR to point to SVC instruction so syscall restarts
-            if should_restart {
-                (*regs).elr = restart_marker;
-            }
+        // If SA_RESTART was set and we have a valid restart marker,
+        // adjust ELR to point to SVC instruction so syscall restarts
+        if should_restart {
+            unsafe { (*regs).elr = restart_marker };
+        }
 
-            // Clear the "in handler" flag
-            // Find which signal we're returning from
-            for sig in 1..=MAX_SIG {
-                let handler = task.signal_handlers[sig as usize];
-                if handler & (1 << 63) != 0 {
-                    task.signal_handlers[sig as usize] &= !(1 << 63);
-                    break;
-                }
+        // Clear the "in handler" flag
+        // Find which signal we're returning from
+        for sig in 1..=MAX_SIG {
+            let handler = task.signal_handlers[sig as usize];
+            if handler & (1 << 63) != 0 {
+                task.signal_handlers[sig as usize] &= !(1 << 63);
+                break;
             }
         }
+        Ok(())
+    }) {
+        result?;
     }
 
     Ok(())

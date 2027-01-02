@@ -75,7 +75,6 @@ pub mod sched {
     #[path = "waitstate.rs"]
     pub mod waitstate;
 
-    pub const MAX_TASKS: usize = 32;
     pub const TICK_MS: u64 = 10;
 
     #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Default)]
@@ -119,14 +118,63 @@ pub mod sched {
         pub group_count: u32,
     }
 
-    pub static mut TASK_TABLE: [Option<Task>; MAX_TASKS] = [None; MAX_TASKS];
+    static TASKS: std::sync::Mutex<Vec<Option<Task>>> = std::sync::Mutex::new(Vec::new());
+
+    pub fn alloc_task_slot(task: Task) -> usize {
+        let mut table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(idx) = table.iter().position(|s| s.is_none()) {
+            table[idx] = Some(task);
+            return idx;
+        }
+        let idx = table.len();
+        table.push(Some(task));
+        idx
+    }
+
+    pub fn remove_task_slot(idx: usize) -> Option<Task> {
+        let mut table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        table.get_mut(idx)?.take()
+    }
+
+    pub fn with_task<R>(idx: usize, f: impl FnOnce(&Task) -> R) -> Option<R> {
+        let table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        let task = table.get(idx)?.as_ref()?;
+        Some(f(task))
+    }
+
+    pub fn with_task_mut<R>(idx: usize, f: impl FnOnce(&mut Task) -> R) -> Option<R> {
+        let mut table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        let task = table.get_mut(idx)?.as_mut()?;
+        Some(f(task))
+    }
+
+    pub fn for_each_task(mut f: impl FnMut(usize, &Task)) {
+        let table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        for (idx, slot) in table.iter().enumerate() {
+            if let Some(ref task) = slot {
+                f(idx, task);
+            }
+        }
+    }
+
+    pub fn for_each_task_mut(mut f: impl FnMut(usize, &mut Task)) {
+        let mut table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        for (idx, slot) in table.iter_mut().enumerate() {
+            if let Some(ref mut task) = slot {
+                f(idx, task);
+            }
+        }
+    }
+
+    pub fn task_table_len() -> usize {
+        TASKS.lock().unwrap_or_else(|e| e.into_inner()).len()
+    }
 
     pub fn find_task_index(pid: Pid) -> Option<usize> {
-        unsafe {
-            TASK_TABLE
-                .iter()
-                .position(|t| t.as_ref().map(|task| task.pid == pid).unwrap_or(false))
-        }
+        let table = TASKS.lock().unwrap_or_else(|e| e.into_inner());
+        table
+            .iter()
+            .position(|t| t.as_ref().map(|task| task.pid == pid).unwrap_or(false))
     }
 
     pub fn current_pid() -> Pid {
