@@ -248,9 +248,254 @@ pub fn sync_icache_page(kvirt: u64) {
 #[cfg(not(target_arch = "aarch64"))]
 pub fn sync_icache_page(_kvirt: u64) {}
 
+/// Trait abstracting allocation and access to 4 KiB page-table pages so the
+/// 4-level walk, map, unmap, protect, and COW fork logic is host-testable.
+pub trait TableMemory {
+    /// Allocate a zeroed 4 KiB table frame and return its physical address.
+    fn alloc_table(&mut self) -> Option<u64>;
+    /// Free a previously allocated table frame.
+    fn free_table(&mut self, phys: u64);
+    /// Read entry `index` (0..512) from the table at `table_phys`.
+    fn read_entry(&self, table_phys: u64, index: usize) -> u64;
+    /// Write entry `index` (0..512) in the table at `table_phys`.
+    fn write_entry(&mut self, table_phys: u64, index: usize, val: u64);
+    /// Increment the reference count of a mapped data frame (for COW fork).
+    fn inc_frame_ref(&mut self, phys: u64);
+    /// Decrement the reference count of a mapped data frame.
+    fn dec_frame_ref(&mut self, phys: u64);
+}
+
+/// 4-level AArch64 TTBR0 page-table controller over an injectable [`TableMemory`].
+pub struct PgTable {
+    root_phys: u64,
+}
+
+impl PgTable {
+    /// Allocate a new empty L0 root table.
+    pub fn new(mem: &mut impl TableMemory) -> Option<Self> {
+        let root_phys = mem.alloc_table()?;
+        Some(Self { root_phys })
+    }
+
+    /// Physical address of the L0 root table.
+    #[inline]
+    pub const fn root_phys(&self) -> u64 {
+        self.root_phys
+    }
+
+    /// Walk L0..L3 for `va` and return `(phys, PteFlags)` if mapped.
+    pub fn walk(&self, mem: &impl TableMemory, va: u64) -> Option<(u64, PteFlags)> {
+        let idx = va_indices(va);
+        let mut table = self.root_phys;
+        for &i in &idx[..3] {
+            let entry = mem.read_entry(table, i);
+            if (entry & PTE_VALID) == 0 || (entry & PTE_TABLE_OR_PAGE) == 0 {
+                return None;
+            }
+            table = entry & PTE_ADDR_MASK;
+        }
+        let leaf = mem.read_entry(table, idx[3]);
+        decode_leaf_pte(leaf)
+    }
+
+    /// Map a single 4 KiB page at `va` -> `phys` with `flags`.
+    pub fn map_page(
+        &self,
+        mem: &mut impl TableMemory,
+        va: u64,
+        phys: u64,
+        flags: PteFlags,
+        batch: &mut TlbBatch,
+    ) -> bool {
+        let idx = va_indices(va);
+        let mut table = self.root_phys;
+        for &i in &idx[..3] {
+            let entry = mem.read_entry(table, i);
+            if (entry & PTE_VALID) == 0 {
+                let next = match mem.alloc_table() {
+                    Some(p) => p,
+                    None => return false,
+                };
+                mem.write_entry(
+                    table,
+                    i,
+                    (next & PTE_ADDR_MASK) | PTE_VALID | PTE_TABLE_OR_PAGE,
+                );
+                table = next;
+            } else {
+                table = entry & PTE_ADDR_MASK;
+            }
+        }
+        let prev = mem.read_entry(table, idx[3]);
+        if let Some((old_phys, _)) = decode_leaf_pte(prev) {
+            batch.defer_free_phys(old_phys);
+            batch.add_page(va);
+        }
+        let leaf = encode_leaf_pte(phys, flags);
+        mem.write_entry(table, idx[3], leaf);
+        if flags.exec {
+            sync_icache_page(phys);
+        }
+        true
+    }
+
+    /// Unmap `[start, start + len)` and queue freed frames in `batch`.
+    pub fn unmap_range(
+        &self,
+        mem: &mut impl TableMemory,
+        start: u64,
+        len: u64,
+        batch: &mut TlbBatch,
+    ) {
+        let mut va = start & !PAGE_MASK;
+        let end = va.saturating_add(len);
+        while va < end {
+            if let Some(leaf_phys) = self.clear_leaf(mem, va) {
+                batch.defer_free_phys(leaf_phys);
+                batch.add_page(va);
+            }
+            va += PAGE_SIZE;
+        }
+    }
+
+    /// Change protection bits on existing mapped pages in `[start, start + len)`.
+    pub fn protect_range(
+        &self,
+        mem: &mut impl TableMemory,
+        start: u64,
+        len: u64,
+        prot: VmaProt,
+        batch: &mut TlbBatch,
+    ) {
+        let mut va = start & !PAGE_MASK;
+        let end = va.saturating_add(len);
+        while va < end {
+            if let Some((phys, old)) = self.walk(mem, va) {
+                let flags = PteFlags::from_prot(prot, old.cow, old.zero);
+                let _ = self.map_page(mem, va, phys, flags, batch);
+                batch.add_page(va);
+            }
+            va += PAGE_SIZE;
+        }
+    }
+
+    /// Clone mappings in `[start, start + len)` into `child` for `fork()`,
+    /// marking writable entries COW/RO on both sides and bumping frame refcounts.
+    pub fn fork_copy_cow(
+        &self,
+        child: &PgTable,
+        mem: &mut impl TableMemory,
+        start: u64,
+        len: u64,
+        batch: &mut TlbBatch,
+    ) -> bool {
+        let mut va = start & !PAGE_MASK;
+        let end = va.saturating_add(len);
+        while va < end {
+            if let Some((phys, mut flags)) = self.walk(mem, va) {
+                if flags.write {
+                    flags.write = false;
+                    flags.cow = true;
+                    let _ = self.set_leaf_direct(mem, va, encode_leaf_pte(phys, flags));
+                    batch.add_page(va);
+                }
+                mem.inc_frame_ref(phys);
+                if !child.map_page(mem, va, phys, flags, batch) {
+                    mem.dec_frame_ref(phys);
+                    return false;
+                }
+            }
+            va += PAGE_SIZE;
+        }
+        true
+    }
+
+    fn clear_leaf(&self, mem: &mut impl TableMemory, va: u64) -> Option<u64> {
+        let idx = va_indices(va);
+        let mut table = self.root_phys;
+        for &i in &idx[..3] {
+            let entry = mem.read_entry(table, i);
+            if (entry & PTE_VALID) == 0 {
+                return None;
+            }
+            table = entry & PTE_ADDR_MASK;
+        }
+        let leaf = mem.read_entry(table, idx[3]);
+        let (phys, _) = decode_leaf_pte(leaf)?;
+        mem.write_entry(table, idx[3], 0);
+        Some(phys)
+    }
+
+    fn set_leaf_direct(&self, mem: &mut impl TableMemory, va: u64, val: u64) -> bool {
+        let idx = va_indices(va);
+        let mut table = self.root_phys;
+        for &i in &idx[..3] {
+            let entry = mem.read_entry(table, i);
+            if (entry & PTE_VALID) == 0 {
+                return false;
+            }
+            table = entry & PTE_ADDR_MASK;
+        }
+        mem.write_entry(table, idx[3], val);
+        true
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct MockTableMem {
+        next_phys: u64,
+        tables: BTreeMap<u64, alloc::boxed::Box<[u64; 512]>>,
+        refs: BTreeMap<u64, usize>,
+    }
+
+    impl MockTableMem {
+        fn new() -> Self {
+            Self {
+                next_phys: 0x10_0000,
+                tables: BTreeMap::new(),
+                refs: BTreeMap::new(),
+            }
+        }
+    }
+
+    impl TableMemory for MockTableMem {
+        fn alloc_table(&mut self) -> Option<u64> {
+            let phys = self.next_phys;
+            self.next_phys += PAGE_SIZE;
+            self.tables
+                .insert(phys, alloc::boxed::Box::new([0u64; 512]));
+            Some(phys)
+        }
+
+        fn free_table(&mut self, phys: u64) {
+            self.tables.remove(&phys);
+        }
+
+        fn read_entry(&self, table_phys: u64, index: usize) -> u64 {
+            self.tables.get(&table_phys).map(|t| t[index]).unwrap_or(0)
+        }
+
+        fn write_entry(&mut self, table_phys: u64, index: usize, val: u64) {
+            if let Some(t) = self.tables.get_mut(&table_phys) {
+                t[index] = val;
+            }
+        }
+
+        fn inc_frame_ref(&mut self, phys: u64) {
+            *self.refs.entry(phys).or_insert(1) += 1;
+        }
+
+        fn dec_frame_ref(&mut self, phys: u64) {
+            if let Some(c) = self.refs.get_mut(&phys) {
+                *c = c.saturating_sub(1);
+            }
+        }
+    }
 
     #[test]
     fn leaf_pte_roundtrip() {
@@ -279,5 +524,33 @@ mod tests {
         }
         assert!(batch.is_full_asid());
         assert!(batch.addrs().is_empty());
+    }
+
+    #[test]
+    fn pgtable_map_walk_cow_fork_and_unmap() {
+        let mut mem = MockTableMem::new();
+        let parent = PgTable::new(&mut mem).expect("parent root");
+        let child = PgTable::new(&mut mem).expect("child root");
+        let mut batch = TlbBatch::new();
+        let va = 0x40_0000_u64;
+        let phys = 0x200_0000_u64;
+        let rw = PteFlags {
+            read: true,
+            write: true,
+            exec: false,
+            cow: false,
+            zero: false,
+        };
+        assert!(parent.map_page(&mut mem, va, phys, rw, &mut batch));
+        assert_eq!(parent.walk(&mem, va), Some((phys, rw)));
+        assert!(parent.fork_copy_cow(&child, &mut mem, va, PAGE_SIZE, &mut batch));
+        assert_eq!(mem.refs.get(&phys).copied(), Some(2));
+        let (_, pflags) = parent.walk(&mem, va).expect("parent mapped");
+        let (_, cflags) = child.walk(&mem, va).expect("child mapped");
+        assert!(pflags.cow && !pflags.write);
+        assert!(cflags.cow && !cflags.write);
+        parent.unmap_range(&mut mem, va, PAGE_SIZE, &mut batch);
+        assert_eq!(parent.walk(&mem, va), None);
+        assert_eq!(batch.take_deferred_free(), alloc::vec![phys]);
     }
 }

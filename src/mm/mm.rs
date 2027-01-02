@@ -89,6 +89,51 @@ impl Mm {
         self.brk = aligned;
         self.brk
     }
+
+    /// Collect virtual address ranges in this `Mm` that map `inode` past `new_size`
+    /// so `truncate()` can unmap them.
+    pub fn truncated_file_ranges(&self, inode: u64, new_size: u64) -> alloc::vec::Vec<(u64, u64)> {
+        let mut out = alloc::vec::Vec::new();
+        for vma in self.vmas.iter() {
+            if let crate::mm::vma::VmaBacking::File {
+                inode: v_ino,
+                offset,
+                ..
+            } = vma.backing
+            {
+                if v_ino != inode {
+                    continue;
+                }
+                let vma_end_off = offset.saturating_add(vma.len());
+                if vma_end_off <= new_size {
+                    continue;
+                }
+                let cut_delta = new_size.saturating_sub(offset);
+                let cut_va = (vma.start + cut_delta + PAGE_SIZE - 1) & !PAGE_MASK;
+                if cut_va < vma.end {
+                    out.push((cut_va, vma.end - cut_va));
+                }
+            }
+        }
+        out
+    }
+}
+
+/// Candidate process evaluated by the OOM killer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OomCandidate {
+    pub pid: u64,
+    pub private_rss_pages: u64,
+    pub is_desktop: bool,
+}
+
+/// Select the OOM victim: largest private RSS, never PID 1 and never the desktop.
+pub fn select_oom_victim(candidates: &[OomCandidate]) -> Option<u64> {
+    candidates
+        .iter()
+        .filter(|c| c.pid > 1 && !c.is_desktop && c.private_rss_pages > 0)
+        .max_by_key(|c| c.private_rss_pages)
+        .map(|c| c.pid)
 }
 
 #[cfg(test)]
@@ -111,5 +156,53 @@ mod tests {
         let start = mm.brk_start;
         assert_eq!(mm.set_brk(0x100), start);
         assert_eq!(mm.set_brk(start + 1), start + PAGE_SIZE);
+    }
+
+    #[test]
+    fn oom_victim_skips_pid1_and_desktop() {
+        let list = [
+            OomCandidate {
+                pid: 1,
+                private_rss_pages: 900,
+                is_desktop: false,
+            },
+            OomCandidate {
+                pid: 2,
+                private_rss_pages: 800,
+                is_desktop: true,
+            },
+            OomCandidate {
+                pid: 5,
+                private_rss_pages: 300,
+                is_desktop: false,
+            },
+            OomCandidate {
+                pid: 9,
+                private_rss_pages: 500,
+                is_desktop: false,
+            },
+        ];
+        assert_eq!(select_oom_victim(&list), Some(9));
+    }
+
+    #[test]
+    fn truncated_file_ranges_reports_tail_pages() {
+        let mut mm = Mm::new_randomized(0x1000, 1, 0);
+        let vma = crate::mm::vma::Vma {
+            start: 0x5_0000,
+            end: 0x5_4000,
+            prot: crate::mm::vma::VmaProt::READ,
+            flags: crate::mm::vma::VmaFlags::SHARED,
+            backing: crate::mm::vma::VmaBacking::File {
+                inode: 42,
+                offset: 0,
+                file_size: 4 * PAGE_SIZE,
+            },
+        };
+        assert!(mm.vmas.insert(vma).is_ok());
+        assert_eq!(
+            mm.truncated_file_ranges(42, PAGE_SIZE),
+            alloc::vec![(0x5_1000, 3 * PAGE_SIZE)]
+        );
     }
 }

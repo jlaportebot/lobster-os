@@ -78,6 +78,13 @@ unsafe fn fatal_exception(
     fatal::halt(&fault, what)
 }
 
+/// Attempt to recover from a synchronous EL1 exception via `.extable`.
+/// Returns the fixup ELR (`!= 0`) if recoverable, or `0` if fatal.
+#[no_mangle]
+pub extern "C" fn try_handle_el1_sync(elr: u64, _esr: u64, _far: u64) -> u64 {
+    crate::mm::uaccess::find_extable_fixup(elr).unwrap_or(0)
+}
+
 /// Synchronous exception taken at EL1, SVC included: the kernel has no
 /// recoverable faults (its accesses to user memory walk the page tables
 /// first), so resuming would only repeat it. Runs on the emergency stack.
