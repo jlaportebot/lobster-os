@@ -48,6 +48,43 @@ pub mod waitstate;
 /// Maximum number of concurrent tasks
 pub const MAX_TASKS: usize = 32;
 
+/// Owned read-only row describing a task, for `ps`, Task Manager, `vmmap`,
+/// session teardown, and user-window ownership checks.
+#[derive(Debug, Clone, Copy)]
+pub struct TaskSnapshot {
+    pub pid: Pid,
+    pub state: TaskState,
+    pub priority: Priority,
+    pub runtime_ticks: u64,
+    pub ttbr0_phys: u64,
+    pub is_user: bool,
+}
+
+/// Snapshot all live tasks as owned rows without exposing `TASK_TABLE`.
+pub fn snapshot() -> alloc::vec::Vec<TaskSnapshot> {
+    let mut rows = alloc::vec::Vec::new();
+    for slot in 0..MAX_TASKS {
+        // SAFETY: read-only copy of each populated slot on the active core.
+        let entry = unsafe { &*core::ptr::addr_of!(TASK_TABLE[slot]) };
+        if let Some(t) = entry.as_ref() {
+            rows.push(TaskSnapshot {
+                pid: t.pid,
+                state: t.state,
+                priority: t.priority,
+                runtime_ticks: t.runtime_ticks,
+                ttbr0_phys: t.ttbr0_phys,
+                is_user: t.is_user,
+            });
+        }
+    }
+    rows
+}
+
+/// Look up a single task's snapshot by PID.
+pub fn snapshot_of(pid: Pid) -> Option<TaskSnapshot> {
+    snapshot().into_iter().find(|t| t.pid == pid)
+}
+
 /// Default kernel stack size (8 pages = 32KB)
 const KERN_STACK_PAGES: usize = 8;
 const KERN_STACK_SIZE: usize = KERN_STACK_PAGES * PAGE_SIZE as usize;

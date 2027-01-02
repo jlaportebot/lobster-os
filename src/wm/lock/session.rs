@@ -1,7 +1,7 @@
 //! Tearing down a desktop session for log out: windows, the user's
 //! processes and per-session state.
 
-use crate::sched::{TaskState, MAX_TASKS, TASK_TABLE};
+use crate::sched::TaskState;
 use alloc::vec::Vec;
 
 /// Workspace shown after log out.
@@ -27,19 +27,11 @@ fn close_windows() {
 }
 
 fn user_pids() -> Vec<u64> {
-    let mut pids = Vec::new();
-    for slot in 0..MAX_TASKS {
-        // SAFETY: the WM runs on the main loop and nothing else holds a
-        // reference into the task table while a log out is processed.
-        let task = unsafe { &*core::ptr::addr_of!(TASK_TABLE[slot]) };
-        if let Some(t) = task
-            .as_ref()
-            .filter(|t| t.is_user && t.state != TaskState::Zombie)
-        {
-            pids.push(t.pid);
-        }
-    }
-    pids
+    crate::sched::snapshot()
+        .into_iter()
+        .filter(|t| t.is_user && t.state != TaskState::Zombie)
+        .map(|t| t.pid)
+        .collect()
 }
 
 /// Stop every remaining EL0 process (background apps without a window).
