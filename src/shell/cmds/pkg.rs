@@ -4,13 +4,7 @@ use crate::shell::prelude::*;
 
 /// The commands of this group.
 pub(in crate::shell) const BUILTINS: &[Builtin] = &[
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
-    Builtin {
-        names: &["pkg"],
-        run: bi_pkg,
-        io: Io::Console,
-    },
-    #[cfg(all(feature = "qemu", target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["pkg", "apt"],
         run: bi_pkg_2,
@@ -421,15 +415,7 @@ pub(in crate::shell) fn cmd_pkg(args: &[&str], argc: usize, out: &ShellOut) -> i
     }
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
-fn bi_pkg(ctx: &Ctx) -> i32 {
-    let args = ctx.args;
-    let argc = ctx.args.len();
-    let out = ctx.out;
-    cmd_pkg(args, argc, out)
-}
-
-#[cfg(all(feature = "qemu", target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_pkg_2(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
