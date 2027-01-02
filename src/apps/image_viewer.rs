@@ -267,19 +267,51 @@ pub mod bmp_view {
             dir,
             "",
         );
-        if let Ok(entries) = crate::vfs::api::list_dir(dir) {
-            let items = entries
-                .iter()
-                .map(|e| crate::wm::file_dialog::DialogEntry {
-                    name: alloc::string::String::from(e.name_str()),
-                    is_dir: e.is_dir,
-                    size_bytes: e.size as u64,
-                })
-                .collect();
-            dlg.set_entries(items);
-        }
+        dlg.populate_from_vfs(dir);
         *DIALOG.lock() = Some(dlg);
         crate::wm::dirty::mark();
+    }
+
+    /// Handle one HID scancode when Image Viewer is the focused window.
+    pub fn handle_key(scancode: u8) -> bool {
+        use crate::usb::hid;
+        use crate::wm::file_dialog::DialogAction;
+        if window::get_title(window::focused_id()) != super::APP_NAME {
+            return false;
+        }
+        const SC_O: u8 = 0x18;
+        let action = {
+            let mut guard = DIALOG.lock();
+            match guard.as_mut() {
+                Some(dlg) => {
+                    let act = dlg.handle_key(scancode, hid::shift_held());
+                    if matches!(act, DialogAction::NavigateDir(_)) {
+                        if let DialogAction::NavigateDir(ref dir) = act {
+                            dlg.populate_from_vfs(dir);
+                        }
+                    } else if !matches!(act, DialogAction::None) {
+                        *guard = None;
+                    }
+                    Some(act)
+                }
+                None => None,
+            }
+        };
+        if let Some(act) = action {
+            if let DialogAction::OpenFile(path) = act {
+                if let Err(err) = open(&path) {
+                    let msg = alloc::format!("{path}: {err}");
+                    crate::wm::notifications::error(super::APP_NAME, &msg);
+                }
+            }
+            crate::wm::dirty::mark();
+            return true;
+        }
+        if hid::ctrl_held() && scancode == SC_O {
+            open_dialog(&crate::users::home_path());
+            return true;
+        }
+        false
     }
 
     /// Load a PNG, JPEG, or BMP from disk into the viewer (creates the window if needed).
@@ -372,6 +404,11 @@ pub mod bmp_view {
 /// Shell: load an image into the viewer.
 pub fn open_image(path: &str) -> Result<(), &'static str> {
     bmp_view::open(path)
+}
+
+/// Keyboard routing for the focused Image Viewer window.
+pub fn handle_key(scancode: u8) -> bool {
+    bmp_view::handle_key(scancode)
 }
 
 /// Decode a PNG, JPEG, or uncompressed 24/32-bit BMP image held in memory.

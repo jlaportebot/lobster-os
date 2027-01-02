@@ -170,6 +170,78 @@ impl FileDialog {
         self.visible = false;
         DialogAction::Cancel
     }
+
+    /// Populate directory entries from the kernel VFS.
+    pub fn populate_from_vfs(&mut self, dir: &str) {
+        self.dir = normalize_dir(dir);
+        let Ok(entries) = crate::vfs::api::list_dir(&self.dir) else {
+            self.set_entries(Vec::new());
+            return;
+        };
+        let items = entries
+            .iter()
+            .map(|e| DialogEntry {
+                name: String::from(e.name_str()),
+                is_dir: e.is_dir,
+                size_bytes: e.size as u64,
+            })
+            .collect();
+        self.set_entries(items);
+    }
+
+    /// Move the active list selection by `delta` rows, clamped to bounds.
+    fn move_selection(&mut self, delta: isize) {
+        if self.entries.is_empty() {
+            self.selected = None;
+            return;
+        }
+        let max_idx = (self.entries.len() - 1) as isize;
+        let next = match self.selected {
+            Some(i) => (i as isize + delta).clamp(0, max_idx) as usize,
+            None if delta >= 0 => 0,
+            None => max_idx as usize,
+        };
+        self.select(next);
+    }
+
+    /// Handle one HID scancode while the dialog is visible.
+    pub fn handle_key(&mut self, scancode: u8, shift: bool) -> DialogAction {
+        const SC_ESC: u8 = 0x01;
+        const SC_BACKSPACE: u8 = 0x0E;
+        const SC_ENTER: u8 = 0x1C;
+        const SC_UP: u8 = 0x48;
+        const SC_DOWN: u8 = 0x50;
+
+        match scancode {
+            SC_ESC => self.cancel(),
+            SC_ENTER => self.activate_selected(),
+            SC_UP => {
+                self.move_selection(-1);
+                DialogAction::None
+            }
+            SC_DOWN => {
+                self.move_selection(1);
+                DialogAction::None
+            }
+            SC_BACKSPACE => {
+                if self.filename.text().is_empty() {
+                    self.go_up()
+                } else {
+                    self.filename.backspace(false);
+                    DialogAction::None
+                }
+            }
+            _ => {
+                if let Some(c) = crate::usb::hid::scancode_to_ascii(scancode, shift) {
+                    if (' '..='~').contains(&c) {
+                        let mut buf = [0u8; 4];
+                        self.filename.insert(c.encode_utf8(&mut buf));
+                    }
+                }
+                DialogAction::None
+            }
+        }
+    }
 }
 
 fn normalize_dir(dir: &str) -> String {
@@ -257,6 +329,24 @@ mod tests {
         assert!(!dlg.confirm_overwrite);
         assert!(dlg.visible);
         assert_eq!(dlg.cancel(), DialogAction::Cancel);
+        assert!(!dlg.visible);
+    }
+
+    #[test]
+    fn handle_key_navigates_types_and_cancels() {
+        let mut dlg = FileDialog::new(DialogMode::Open, "/sd/home", "");
+        dlg.set_entries(sample_entries());
+        assert_eq!(dlg.handle_key(0x50, false), DialogAction::None); // Down -> docs
+        assert_eq!(dlg.selected, Some(0));
+        assert_eq!(
+            dlg.handle_key(0x1C, false), // Enter -> navigate into docs
+            DialogAction::NavigateDir(String::from("/sd/home/docs"))
+        );
+        assert_eq!(
+            dlg.handle_key(0x0E, false),
+            DialogAction::NavigateDir(String::from("/sd/home"))
+        ); // Backspace when empty -> go up
+        assert_eq!(dlg.handle_key(0x01, false), DialogAction::Cancel); // Esc -> cancel
         assert!(!dlg.visible);
     }
 }

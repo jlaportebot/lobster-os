@@ -27,7 +27,18 @@ pub fn run() {
         return;
     }
     if crate::vfs::api::stat("/etc/lobster/needs-setup").is_some() {
-        crate::apps::setup_wizard::init();
+        crate::apps::setup_wizard::start_interactive();
+        crate::apps::setup_wizard::draw(&info);
+        while crate::apps::setup_wizard::is_active() {
+            let mut changed = false;
+            while let Some(event) = hid::poll() {
+                changed |= crate::apps::setup_wizard::handle_hid_event(event);
+            }
+            if changed && crate::apps::setup_wizard::is_active() {
+                crate::apps::setup_wizard::draw(&info);
+            }
+            core::hint::spin_loop();
+        }
     }
     lock::begin_boot_greeter();
     crate::println!("[greeter] waiting for login");

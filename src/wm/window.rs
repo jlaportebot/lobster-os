@@ -780,6 +780,10 @@ fn handle_keypress(scancode: u8) {
     if crate::apps::editor::handle_key(scancode) {
         return;
     }
+    // Image Viewer: Open File dialog / Ctrl+O when its window is focused
+    if crate::apps::image_viewer::handle_key(scancode) {
+        return;
+    }
     let focused_id = *FOCUSED_ID.lock();
     if focused_id != 0 {
         let windows = WINDOWS.lock();
