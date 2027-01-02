@@ -124,7 +124,7 @@ pub fn cow_is_shared(paddr: u64) -> bool {
 /// Allocate a new (empty) address space: a process root that already holds
 /// the kernel's EL1-only descriptors (see `aspace`).
 pub fn create_address_space() -> Option<AddressSpace> {
-    let root = super::aspace::new_user_root()?;
+    let root = crate::memory::aspace::new_user_root()?;
 
     Some(AddressSpace {
         ttbr0_phys: root,
@@ -143,7 +143,7 @@ pub fn create_address_space() -> Option<AddressSpace> {
 
 /// Destroy an address space: every user frame, user table and the root.
 pub fn destroy_address_space(space: &AddressSpace) {
-    super::aspace::free_user_root(space.ttbr0_phys);
+    crate::memory::aspace::free_user_root(space.ttbr0_phys);
 }
 
 /// Release the frame behind one valid user leaf descriptor, honouring
@@ -168,7 +168,7 @@ fn flush_user_page(va: u64) {
 /// True when `va` is an address a process may have a page at. The table walk
 /// uses only the low 48 bits, so any other address would reach a different page.
 fn is_user_page(va: u64) -> bool {
-    (super::USER_WINDOW_START..super::USER_WINDOW_END).contains(&va)
+    (crate::memory::USER_WINDOW_START..crate::memory::USER_WINDOW_END).contains(&va)
 }
 
 /// Map a page into a user address space
