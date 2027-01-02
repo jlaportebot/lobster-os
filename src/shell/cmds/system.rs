@@ -236,8 +236,8 @@ pub(in crate::shell) fn cmd_clear(out: &ShellOut) {
 /// pointer position. Format:
 ///   cursor: shape=<arrow|ibeam|hand|busy|resize_ew|resize_ns|resize_nwse|resize_nesw> hotspot=<x>,<y> pos=<x>,<y>
 pub(in crate::shell) fn cmd_cursor(out: &ShellOut) {
-    let shape = crate::wm::compositor::cursor_shape();
-    let (hx, hy) = crate::wm::compositor::cursor_hotspot();
+    let shape = crate::wm::cursor::cursor_shape();
+    let (hx, hy) = crate::wm::cursor::cursor_hotspot();
     let (px, py) = crate::wm::input::cursor_pos();
     out.puts(&alloc::format!(
         "cursor: shape={} hotspot={},{}, pos={},{}\r\n",

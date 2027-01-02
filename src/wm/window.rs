@@ -920,20 +920,6 @@ fn start_resize(
     focus(win_id);
 }
 
-/// Close, maximize or minimize; true when the press was on one of them.
-fn press_title_button(win_id: u32, (cx, cy): (u32, u32), (x, y, w): (u32, u32, u32)) -> bool {
-    if is_on_close_button(cx, cy, x, y, w) {
-        request_close(win_id);
-    } else if is_on_maximize_button(cx, cy, x, y, w) {
-        maximize(win_id);
-    } else if is_on_minimize_button(cx, cy, x, y, w) {
-        minimize(win_id);
-    } else {
-        return false;
-    }
-    true
-}
-
 /// The user asked to close a window (title button, Alt+F4). The one way in,
 /// so that a "may this window close?" question has one place to go. Closing
 /// an EL0 app window kills its process (reap frees the stacks); kernel

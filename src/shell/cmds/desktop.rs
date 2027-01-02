@@ -144,7 +144,7 @@ pub(in crate::shell) fn cmd_wm(args: &[&str], argc: usize, out: &ShellOut) {
             out.puts(&alloc::format!("Current theme: {}\r\n", name));
         }
         "composite" => {
-            crate::wm::compositor::composite();
+            crate::wm::dirty::mark();
             out.puts("Composited.\r\n");
         }
         "wallpaper" => {

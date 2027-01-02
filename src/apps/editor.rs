@@ -1080,13 +1080,6 @@ mod tabs {
     }
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 pub use tabs::{
     feed_key, handle_click, handle_key, open_file, render_to_windows, APP_NAME, DOCUMENT, MAX_BUFS,
 };
-
-/// Non-QEMU builds have no tab strip; clicks are never consumed.
-#[cfg(not(feature = "qemu_raspi5b"))]
-pub fn handle_click(_cx: u32, _cy: u32) -> bool {
-    false
-}
