@@ -1,0 +1,243 @@
+=== raspi5b-2g (2G) ===
+[mmu] TTBR1 0x3fc000: linear map at 0xffff800000000000 of
+[mmu]   RAM 0x80000..0x3c000000
+[mmu]   RAM 0x40000000..0x7c000000
+[mmu] TTBR0 0x209000: empty
+[buddy] 491347 total frames (1919 MB RAM), 483893 free (1890 MB), reserve 4838 frames
+[slab] O(1) slab allocator ready (8 classes: 16..=2048 B, buddy <= 32 KiB, vmalloc > 32 KiB)
+[slab] allocs=1 frees=1 slab=0 KB large=0 KB vmalloc=0 KB
+[fb] VC RAM framebuffer: virt_addr=0xffffc0003c100000 (phys 0x3c100000)
+[vfs] home: /home/user (RAM only)
+--- free ---
+ [sched] Preemptive scheduling enabled (tick=10ms)
+[boot] Scheduler enabled
+[boot] QEMU build: PREEMPTIVE ticks via arch timer (PPI 29, 10ms)
+[boot] Enabling IRQs...
+[boot] IRQs enabled
+[boot] LobsterOS v0.2.0 initialization complete!
+[boot] Entering main loop (WM tick + WFE)...
+[boot-t] step=10 t_ms=167
+[desktop] mkdir /sd/home failed: NotFound
+[desktop] mkdir /sd/home/user failed: NotFound
+[desktop] mkdir /sd/home/user/Desktop failed: NotFound
+free
+Memory Statistics:
+  Total: 491347 frames (1965388 KB / 1919 MB)
+  Used:  9783 frames (39132 KB)
+  Free:  481564 frames (1926256 KB)
+lobster:/home/user#
+--- cat /proc/meminfo ---
+ [irq] timer tick #0
+[splash] Transitioning to desktop
+[irq] timer tick #1
+[irq] timer tick #2
+[irq] timer tick #3
+cat /proc/meminfo
+MemTotal:	1965388 kB
+MemFree:	1926256 kB
+MemAvailable:	1926256 kB
+Buffers:	0 kB
+Cached:	0 kB
+SwapTotal:	0 kB
+SwapFree:	0 kB
+lobster:/home/user#
+--- cat /proc/slabinfo ---
+ [irq] timer tick #4
+desktop-ready t_ms=758
+cat /proc/slabinfo
+slabinfo - version: 2.1
+# name            <active_objs> <num_objs> <objsize> <objperslab> <pagesperslab>
+kmalloc-16                154        252        16          252              1
+kmalloc-32                  5        126        32          126              1
+kmalloc-64                  3         63        64           63              1
+kmalloc-128                14         31       128           31              1
+kmalloc-256                89         90       256           15              1
+kmalloc-512                 4          7       512            7              1
+kmalloc-1024                4          6      1024            3              1
+kmalloc-2048                2          2      2048            1              1
+lobster:/home/user#
+=== raspi5b (4G) ===
+[mmu] TTBR1 0x3fc000: linear map at 0xffff800000000000 of
+[mmu]   RAM 0x80000..0x3c000000
+[mmu]   RAM 0x40000000..0x7c000000
+[mmu]   RAM 0x80000000..0x100000000
+[mmu] TTBR0 0x209000: empty
+[buddy] 1015635 total frames (3967 MB RAM), 1006133 free (3930 MB), reserve 10061 frames
+[slab] O(1) slab allocator ready (8 classes: 16..=2048 B, buddy <= 32 KiB, vmalloc > 32 KiB)
+[slab] allocs=1 frees=1 slab=0 KB large=0 KB vmalloc=0 KB
+[fb] VC RAM framebuffer: virt_addr=0xffffc0003c100000 (phys 0x3c100000)
+[vfs] home: /home/user (RAM only)
+--- free ---
+ [sched] Preemptive scheduling enabled (tick=10ms)
+[boot] Scheduler enabled
+[boot] QEMU build: PREEMPTIVE ticks via arch timer (PPI 29, 10ms)
+[boot] Enabling IRQs...
+[boot] IRQs enabled
+[boot] LobsterOS v0.2.0 initialization complete!
+[boot] Entering main loop (WM tick + WFE)...
+[boot-t] step=10 t_ms=188
+[desktop] mkdir /sd/home failed: NotFound
+[desktop] mkdir /sd/home/user failed: NotFound
+[desktop] mkdir /sd/home/user/Desktop failed: NotFound
+free
+Memory Statistics:
+  Total: 1015635 frames (4062540 KB / 3967 MB)
+  Used:  11831 frames (47324 KB)
+  Free:  1003804 frames (4015216 KB)
+lobster:/home/user#
+--- cat /proc/meminfo ---
+ [irq] timer tick #0
+[splash] Transitioning to desktop
+[irq] timer tick #1
+[irq] timer tick #2
+cat /[irq] timer tick #3
+proc/meminfo
+MemTotal:	4062540 kB
+MemFree:	4015216 kB
+MemAvailable:	4015216 kB
+Buffers:	0 kB
+Cached:	0 kB
+SwapTotal:	0 kB
+SwapFree:	0 kB
+lobster:/home/user#
+--- cat /proc/slabinfo ---
+ [irq] timer tick #4
+desktop-ready t_ms=779
+cat /proc/slabinfo
+slabinfo - version: 2.1
+# name            <active_objs> <num_objs> <objsize> <objperslab> <pagesperslab>
+kmalloc-16                154        252        16          252              1
+kmalloc-32                  5        126        32          126              1
+kmalloc-64                  3         63        64           63              1
+kmalloc-128                14         31       128           31              1
+kmalloc-256                89         90       256           15              1
+kmalloc-512                 4          7       512            7              1
+kmalloc-1024                4          6      1024            3              1
+kmalloc-2048                2          2      2048            1              1
+lobster:/home/user#
+=== raspi5b-8g (8G) ===
+[mmu] TTBR1 0x3fc000: linear map at 0xffff800000000000 of
+[mmu]   RAM 0x80000..0x3c000000
+[mmu]   RAM 0x40000000..0x7c000000
+[mmu]   RAM 0x80000000..0x100000000
+[mmu]   RAM 0x100000000..0x180000000
+[mmu]   RAM 0x180000000..0x200000000
+[mmu] TTBR0 0x209000: empty
+[buddy] 2064211 total frames (8063 MB RAM), 2050613 free (8010 MB), reserve 20506 frames
+[slab] O(1) slab allocator ready (8 classes: 16..=2048 B, buddy <= 32 KiB, vmalloc > 32 KiB)
+[slab] allocs=1 frees=1 slab=0 KB large=0 KB vmalloc=0 KB
+[fb] VC RAM framebuffer: virt_addr=0xffffc0003c100000 (phys 0x3c100000)
+[vfs] home: /home/user (RAM only)
+--- free ---
+ [sched] Preemptive scheduling enabled (tick=10ms)
+[boot] Scheduler enabled
+[boot] QEMU build: PREEMPTIVE ticks via arch timer (PPI 29, 10ms)
+[boot] Enabling IRQs...
+[boot] IRQs enabled
+[boot] LobsterOS v0.2.0 initialization complete!
+[boot] Entering main loop (WM tick + WFE)...
+[boot-t] step=10 t_ms=190
+[desktop] mkdir /sd/home failed: NotFound
+[desktop] mkdir /sd/home/user failed: NotFound
+[desktop] mkdir /sd/home/user/Desktop failed: NotFound
+free
+Memory Statistics:
+  Total: 2064211 frames (8256844 KB / 8063 MB)
+  Used:  15927 frames (63708 KB)
+  Free:  2048284 frames (8193136 KB)
+lobster:/home/user#
+--- cat /proc/meminfo ---
+ [irq] timer tick #0
+[splash] Transitioning to desktop
+[irq] timer tick #1
+[irq] timer tick #2
+cat /pro[irq] timer tick #3
+c/meminfo
+MemTotal:	8256844 kB
+MemFree:	8193136 kB
+MemAvailable:	8193136 kB
+Buffers:	0 kB
+Cached:	0 kB
+SwapTotal:	0 kB
+SwapFree:	0 kB
+lobster:/home/user#
+--- cat /proc/slabinfo ---
+ [irq] timer tick #4
+desktop-ready t_ms=781
+cat /proc/slabinfo
+slabinfo - version: 2.1
+# name            <active_objs> <num_objs> <objsize> <objperslab> <pagesperslab>
+kmalloc-16                154        252        16          252              1
+kmalloc-32                  5        126        32          126              1
+kmalloc-64                  3         63        64           63              1
+kmalloc-128                14         31       128           31              1
+kmalloc-256                89         90       256           15              1
+kmalloc-512                 4          7       512            7              1
+kmalloc-1024                4          6      1024            3              1
+kmalloc-2048                2          2      2048            1              1
+lobster:/home/user#
+=== raspi5b-16g (16G) ===
+[mmu] TTBR1 0x3fc000: linear map at 0xffff800000000000 of
+[mmu]   RAM 0x80000..0x3c000000
+[mmu]   RAM 0x40000000..0x7c000000
+[mmu]   RAM 0x80000000..0x100000000
+[mmu]   RAM 0x100000000..0x180000000
+[mmu]   RAM 0x180000000..0x200000000
+[mmu]   RAM 0x200000000..0x280000000
+[mmu]   RAM 0x280000000..0x300000000
+[mmu]   RAM 0x300000000..0x380000000
+[mmu]   RAM 0x380000000..0x400000000
+[mmu] TTBR0 0x209000: empty
+[buddy] 4161363 total frames (16255 MB RAM), 4139573 free (16170 MB), reserve 41395 frames
+[slab] O(1) slab allocator ready (8 classes: 16..=2048 B, buddy <= 32 KiB, vmalloc > 32 KiB)
+[slab] allocs=1 frees=1 slab=0 KB large=0 KB vmalloc=0 KB
+[fb] VC RAM framebuffer: virt_addr=0xffffc0003c100000 (phys 0x3c100000)
+[vfs] home: /home/user (RAM only)
+--- free ---
+ [sched] Preemptive scheduling enabled (tick=10ms)
+[boot] Scheduler enabled
+[boot] QEMU build: PREEMPTIVE ticks via arch timer (PPI 29, 10ms)
+[boot] Enabling IRQs...
+[boot] IRQs enabled
+[boot] LobsterOS v0.2.0 initialization complete!
+[boot] Entering main loop (WM tick + WFE)...
+[boot-t] step=10 t_ms=232
+[desktop] mkdir /sd/home failed: NotFound
+[desktop] mkdir /sd/home/user failed: NotFound
+[desktop] mkdir /sd/home/user/Desktop failed: NotFound
+free
+Memory Statistics:
+  Total: 4161363 frames (16645452 KB / 16255 MB)
+  Used:  24119 frames (96476 KB)
+  Free:  4137244 frames (16548976 KB)
+lobster:/home/user#
+--- cat /proc/meminfo ---
+ [irq] timer tick #0
+[splash] Transitioning to desktop
+[irq] timer tick #1
+[irq] timer tick #2
+[irq] timer tick #3
+cat /proc/meminfo
+MemTotal:	16645452 kB
+MemFree:	16548976 kB
+MemAvailable:	16548976 kB
+Buffers:	0 kB
+Cached:	0 kB
+SwapTotal:	0 kB
+SwapFree:	0 kB
+lobster:/home/user#
+--- cat /proc/slabinfo ---
+ [irq] timer tick #4
+desktop-ready t_ms=824
+cat /proc/slabinfo
+slabinfo - version: 2.1
+# name            <active_objs> <num_objs> <objsize> <objperslab> <pagesperslab>
+kmalloc-16                154        252        16          252              1
+kmalloc-32                  5        126        32          126              1
+kmalloc-64                  3         63        64           63              1
+kmalloc-128                14         31       128           31              1
+kmalloc-256                89         90       256           15              1
+kmalloc-512                 4          7       512            7              1
+kmalloc-1024                4          6      1024            3              1
+kmalloc-2048                2          2      2048            1              1
+lobster:/home/user#
