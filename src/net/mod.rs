@@ -233,15 +233,14 @@ pub fn handle_irq() {
 
 /// Unified URL fetch — picks the right backend for the platform.
 ///
-/// On QEMU (qemu_raspi5b feature with lobster-net MMIO device detected),
+/// On QEMU (with lobster-net MMIO device detected),
 /// uses the lobster-net HTTP proxy via the host's curl.
 /// On real hardware, uses the full TCP/IP stack via net::http::http_get.
 ///
 /// Returns Some((status_code, body_bytes)) on success, None on failure.
 pub fn fetch_url(url: &str) -> Option<(u16, alloc::vec::Vec<u8>)> {
     // QEMU path: use lobster-net MMIO device if available
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         if crate::drivers::lobster_net::is_available() {
             return crate::drivers::lobster_net::http_fetch(url).map(|body| (200u16, body));
         }
@@ -269,8 +268,7 @@ pub fn fetch_url(url: &str) -> Option<(u16, alloc::vec::Vec<u8>)> {
 /// Unified status-aware fetch: any HTTP status comes back as a [`fetch::Response`];
 /// only transport failures are errors. Picks the backend like [`fetch_url`].
 pub fn fetch(url: &str) -> Result<fetch::Response, fetch::FetchError> {
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         if crate::drivers::lobster_net::is_available() {
             return crate::drivers::lobster_net::http_fetch_response(url);
         }

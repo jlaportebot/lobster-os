@@ -357,10 +357,11 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             if n < 5 {
                 crate::println!("[irq] timer tick #{}", n);
             }
-            #[cfg(feature = "qemu_raspi5b")]
-            crate::arch::timer::Timer::handle_arch_timer_irq();
-            #[cfg(not(feature = "qemu_raspi5b"))]
-            crate::arch::timer::Timer::handle_irq();
+            if crate::platform::board().is_qemu_compat() {
+                crate::arch::timer::Timer::handle_arch_timer_irq();
+            } else {
+                crate::arch::timer::Timer::handle_irq();
+            }
             // Drive scheduler from timer tick
             sched::on_timer_tick();
             // Drive SMP per-core timer accounting + load balancing
@@ -402,8 +403,7 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
     // In cooperative QEMU mode, do NOT call schedule() from the IRQ handler.
     // schedule() does eret (noreturn) which corrupts the main loop context.
     // User processes are run directly from the shell's 'run' command instead.
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    if _is_timer_irq && sched::schedule_pending() {
+    if !crate::platform::board().is_qemu_compat() && _is_timer_irq && sched::schedule_pending() {
         sched::clear_schedule_flag();
         sched::schedule();
     }

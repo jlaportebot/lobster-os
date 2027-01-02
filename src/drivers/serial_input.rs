@@ -71,8 +71,7 @@ pub unsafe fn init() {
     // at the IRQ handler entry (all instructions UNDEF, even nops — verified
     // via direct image patching). Polled input (shell::poll) is used there;
     // it is faster than IRQ-per-byte for the emulated serial anyway.
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         crate::arch::gic::Gic::enable_spi(UART10_SPI);
         crate::arch::gic::Gic::set_config(UART10_SPI, 0b10); // Edge-triggered
         crate::arch::gic::Gic::set_priority(UART10_SPI, 0x60); // Higher priority than timer
