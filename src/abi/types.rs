@@ -184,7 +184,7 @@ pub struct EpollEvent {
 
 /// `struct termios` (60 B on arm64).
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Termios {
     pub c_iflag: u32,
     pub c_oflag: u32,
@@ -194,21 +194,6 @@ pub struct Termios {
     pub c_cc: [u8; 32],
     pub c_ispeed: u32,
     pub c_ospeed: u32,
-}
-
-impl Default for Termios {
-    fn default() -> Self {
-        Self {
-            c_iflag: 0,
-            c_oflag: 0,
-            c_cflag: 0,
-            c_lflag: 0,
-            c_line: 0,
-            c_cc: [0; 32],
-            c_ispeed: 0,
-            c_ospeed: 0,
-        }
-    }
 }
 
 /// `struct winsize` (8 B on arm64).

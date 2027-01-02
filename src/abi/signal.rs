@@ -36,21 +36,11 @@ pub const SA_RESETHAND: u64 = 0x8000_0000;
 
 /// Linux arm64 `rt_sigframe` pushed onto the user stack on signal delivery.
 #[repr(C)]
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct RtSigFrame {
     pub info: SigInfo,
     pub uc: UContext,
     pub fp: FpsimdContext,
-}
-
-impl Default for RtSigFrame {
-    fn default() -> Self {
-        Self {
-            info: SigInfo::default(),
-            uc: UContext::default(),
-            fp: FpsimdContext::default(),
-        }
-    }
 }
 
 /// Validate a signal number (`1..=64`).

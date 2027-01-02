@@ -20,11 +20,12 @@ pub const ECHOK: u32 = 0o000_040;
 /// Default canonical `termios` for a newly opened PTY slave.
 #[must_use]
 pub fn default_termios() -> Termios {
-    let mut t = Termios::default();
-    t.c_lflag = ISIG | ICANON | ECHO | ECHOE | ECHOK;
-    t.c_ispeed = 38_400;
-    t.c_ospeed = 38_400;
-    t
+    Termios {
+        c_lflag: ISIG | ICANON | ECHO | ECHOE | ECHOK,
+        c_ispeed: 38_400,
+        c_ospeed: 38_400,
+        ..Termios::default()
+    }
 }
 
 /// Default terminal window size (80x24).
