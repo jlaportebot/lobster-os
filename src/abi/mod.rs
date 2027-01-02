@@ -14,6 +14,7 @@ pub mod nr;
 pub mod pipe;
 pub mod proc;
 pub mod procfs;
+pub mod pty;
 pub mod signal;
 pub mod sys;
 pub mod table;
@@ -216,5 +217,47 @@ mod tests {
         assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 1);
         assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 0);
         assert_eq!(ep.ctl(EPOLL_CTL_DEL, 3, None), Ok(()));
+    }
+
+    #[test]
+    fn pty_canonical_winsize_and_chardevs() {
+        use super::pty::{chardev_read, chardev_write, PtyPair};
+        use super::types::Winsize;
+
+        let mut pty = PtyPair::new();
+        assert!(pty.set_winsize(Winsize {
+            ws_row: 40,
+            ws_col: 120,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        }));
+        assert!(!pty.set_winsize(Winsize {
+            ws_row: 40,
+            ws_col: 120,
+            ws_xpixel: 0,
+            ws_ypixel: 0,
+        }));
+        pty.master_write(b"ab\x7fc");
+        let mut buf = [0_u8; 8];
+        assert_eq!(pty.slave_read(&mut buf), 0);
+        pty.master_write(b"\n");
+        assert_eq!(pty.slave_read(&mut buf), 3);
+        assert_eq!(&buf[..3], b"ac\n");
+
+        assert_eq!(chardev_read("null", &mut buf), Ok(0));
+        assert_eq!(chardev_read("zero", &mut buf), Ok(8));
+        assert_eq!(chardev_write("full", b"x"), Err(Errno::ENOSPC));
+    }
+
+    #[test]
+    fn vdso_image_is_valid_aarch64_elf64() {
+        use super::vdso::{build_vdso_image, is_valid_aarch64_elf, VDSO_PAGE_SIZE, VDSO_SYMBOLS};
+
+        let img = build_vdso_image();
+        assert_eq!(img.len(), VDSO_PAGE_SIZE);
+        assert!(is_valid_aarch64_elf(&img));
+        for sym in VDSO_SYMBOLS {
+            assert!(img.windows(sym.len()).any(|w| w == sym.as_bytes()));
+        }
     }
 }
