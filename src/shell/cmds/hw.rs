@@ -297,7 +297,7 @@ fn bi_play(ctx: &Ctx) -> i32 {
             out.puts("play: audio device absent\r\n");
             return 0;
         }
-        match crate::fs::vfs::read_file(args[1]) {
+        match crate::vfs::api::read_file(args[1]) {
             Ok(data) => {
                 let n = crate::drivers::lobster_audio::play_pcm(&data);
                 out.puts(&alloc::format!("play: {} bytes\r\n", n));

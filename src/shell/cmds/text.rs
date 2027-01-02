@@ -37,7 +37,7 @@ pub(in crate::shell) fn cmd_tr(args: &[&str], argc: usize) -> i32 {
     let set2 = args[2];
     let path = resolve_path(args[3]);
 
-    let data = match crate::fs::vfs::read_file(&path) {
+    let data = match crate::vfs::api::read_file(&path) {
         Ok(d) => d,
         Err(e) => {
             crate::println!("tr: {}: {:?}", path, e);

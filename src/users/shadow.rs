@@ -1,6 +1,6 @@
 //! /etc/shadow parser for LobsterOS
 
-use crate::fs::vfs::read_file;
+use crate::vfs::api::read_file;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -83,11 +83,11 @@ pub fn parse_shadow(content: &str) -> Vec<ShadowEntry> {
 }
 
 /// Read and parse /etc/shadow from VFS
-pub fn read_shadow_file() -> Result<Vec<ShadowEntry>, crate::fs::vfs::VfsError> {
+pub fn read_shadow_file() -> Result<Vec<ShadowEntry>, crate::vfs::api::VfsError> {
     match read_file("/etc/shadow") {
         Ok(data) => {
             let content =
-                core::str::from_utf8(&data).map_err(|_| crate::fs::vfs::VfsError::IOError)?;
+                core::str::from_utf8(&data).map_err(|_| crate::vfs::api::VfsError::EIO)?;
             Ok(parse_shadow(content))
         }
         Err(e) => Err(e),
@@ -108,7 +108,7 @@ pub fn get_all_shadows() -> Vec<ShadowEntry> {
 }
 
 /// Write /etc/shadow file from shadow entries
-pub fn write_shadow_file(entries: &[ShadowEntry]) -> Result<(), crate::fs::vfs::VfsError> {
+pub fn write_shadow_file(entries: &[ShadowEntry]) -> Result<(), crate::vfs::api::VfsError> {
     let mut content = String::new();
     for entry in entries {
         content.push_str(&alloc::format!(
@@ -126,19 +126,19 @@ pub fn write_shadow_file(entries: &[ShadowEntry]) -> Result<(), crate::fs::vfs::
     }
 
     // Ensure /etc directory exists
-    let _ = crate::fs::vfs::create_dir("/etc");
+    let _ = crate::vfs::api::create_dir("/etc");
 
     // Open or create the shadow file
-    let fd = crate::fs::vfs::open(
+    let fd = crate::vfs::api::open(
         "/etc/shadow",
-        crate::fs::vfs::O_WRONLY | crate::fs::vfs::O_CREAT | crate::fs::vfs::O_TRUNC,
+        crate::vfs::api::O_WRONLY | crate::vfs::api::O_CREAT | crate::vfs::api::O_TRUNC,
     )?; // O_WRONLY | O_CREAT | O_TRUNC
 
     // Write content
-    crate::fs::vfs::write(fd, content.as_bytes())?;
+    crate::vfs::api::write(fd, content.as_bytes())?;
 
     // Close file
-    crate::fs::vfs::close(fd)?;
+    crate::vfs::api::close(fd)?;
 
     Ok(())
 }

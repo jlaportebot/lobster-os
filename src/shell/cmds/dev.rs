@@ -73,14 +73,14 @@ pub(in crate::shell) fn cmd_editor(args: &[&str], argc: usize) -> i32 {
         match line.trim() {
             "." | ":wq" => {
                 // Save and quit
-                match crate::fs::vfs::write_file(&path, &buffer) {
+                match crate::vfs::api::write_file(&path, &buffer) {
                     Ok(n) => crate::println!("Saved {} bytes to {}", n, path),
                     Err(e) => crate::println!("Error saving: {:?}", e),
                 }
                 Uart10::puts("\r\n");
                 return 0;
             }
-            ":w" => match crate::fs::vfs::write_file(&path, &buffer) {
+            ":w" => match crate::vfs::api::write_file(&path, &buffer) {
                 Ok(n) => crate::println!("Saved {} bytes to {}", n, path),
                 Err(e) => crate::println!("Error saving: {:?}", e),
             },

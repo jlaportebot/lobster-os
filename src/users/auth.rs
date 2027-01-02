@@ -21,8 +21,8 @@ pub enum AuthError {
     IoError,
 }
 
-impl From<crate::fs::vfs::VfsError> for AuthError {
-    fn from(_: crate::fs::vfs::VfsError) -> Self {
+impl From<crate::vfs::api::VfsError> for AuthError {
+    fn from(_: crate::vfs::api::VfsError) -> Self {
         AuthError::IoError
     }
 }
@@ -186,7 +186,7 @@ pub fn set_password(username: &str, new_password: &str) -> Result<(), AuthError>
         hash_password(new_password)
     };
     let today = (crate::arch::timer::Timer::uptime_ms() / MS_PER_DAY) as i64;
-    let mut entries = shadow::read_shadow_file().or_else(crate::fs::vfs::missing_as_empty)?;
+    let mut entries = shadow::read_shadow_file().or_else(crate::vfs::api::missing_as_empty)?;
     match entries.iter_mut().find(|e| e.username == username) {
         Some(entry) => {
             entry.password_hash = new_hash;

@@ -705,7 +705,7 @@ pub(in crate::shell) fn cmd_curl(args: &[&str], argc: usize) -> i32 {
         Some((_status_code, body)) => {
             if let Some(filename) = output_file {
                 // Write body to file
-                use crate::fs::vfs;
+                use crate::vfs::api as vfs;
                 let fd = match vfs::open(filename, vfs::O_WRONLY | vfs::O_CREAT | vfs::O_TRUNC) {
                     Ok(fd) => fd,
                     Err(e) => {
@@ -817,7 +817,7 @@ pub(in crate::shell) fn cmd_wget(args: &[&str], argc: usize) -> i32 {
                 return 1;
             }
 
-            use crate::fs::vfs;
+            use crate::vfs::api as vfs;
             let fd = match vfs::open(filename, vfs::O_WRONLY | vfs::O_CREAT | vfs::O_TRUNC) {
                 Ok(fd) => fd,
                 Err(e) => {
@@ -1134,7 +1134,7 @@ pub(in crate::shell) fn cmd_netstat() -> i32 {
 pub(in crate::shell) const GH_TOKEN_PATH: &str = "/etc/github_token";
 
 pub(in crate::shell) fn gh_read_token() -> Option<alloc::string::String> {
-    match crate::fs::vfs::read_file(GH_TOKEN_PATH) {
+    match crate::vfs::api::read_file(GH_TOKEN_PATH) {
         Ok(data) => {
             let trimmed = data
                 .iter()
@@ -1152,7 +1152,7 @@ pub(in crate::shell) fn gh_read_token() -> Option<alloc::string::String> {
 }
 
 pub(in crate::shell) fn gh_write_token(token: &str) -> bool {
-    crate::fs::vfs::write_file(GH_TOKEN_PATH, token.as_bytes()).is_ok()
+    crate::vfs::api::write_file(GH_TOKEN_PATH, token.as_bytes()).is_ok()
 }
 
 /// GET an api.github.com endpoint through the lobster-net proxy, using the
@@ -1231,7 +1231,7 @@ pub(in crate::shell) fn cmd_gh(args: &[&str], argc: usize, out: &ShellOut) -> i3
                     0
                 }
                 "logout" => {
-                    if crate::fs::vfs::remove(GH_TOKEN_PATH).is_ok() {
+                    if crate::vfs::api::remove(GH_TOKEN_PATH).is_ok() {
                         crate::println!("Logged out. Removed /etc/github_token");
                     } else {
                         crate::println!("No token to revoke (already logged out)");

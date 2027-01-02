@@ -1,6 +1,6 @@
 //! Saves that the user hears about when they fail.
 
-use crate::fs::vfs;
+use crate::vfs::api as vfs;
 
 /// Write `data` to `path` for the app `app`. A failure raises an error
 /// notification; returns whether the file was written.

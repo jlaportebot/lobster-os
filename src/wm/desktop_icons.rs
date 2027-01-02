@@ -498,7 +498,7 @@ fn delete_selected() {
     dialog::confirm("Delete", &message);
 }
 
-fn report(result: Result<(), crate::fs::vfs::VfsError>, what: &str) {
+fn report(result: Result<(), crate::vfs::api::VfsError>, what: &str) {
     if let Err(err) = result {
         let body = alloc::format!("{} failed: {:?}", what, err);
         crate::wm::notifications::error("Desktop", &body);

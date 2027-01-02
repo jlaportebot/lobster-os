@@ -16,7 +16,7 @@ const NEW_FOLDER_NAME: &str = "New Folder";
 const NEW_FILE_STEM: &str = "New File";
 const NEW_FILE_EXT: &str = ".txt";
 /// Per-file size limit of the VFS.
-const FILE_CAP: u64 = crate::fs::vfs::MAX_FILE_DATA as u64;
+const FILE_CAP: u64 = crate::vfs::api::MAX_FILE_DATA as u64;
 
 /// Queue an error or notice dialog.
 pub fn alert(st: &mut State, title: &str, message: &str) {
@@ -344,7 +344,7 @@ fn owner_names(uid: u32, gid: u32) -> (String, String) {
 
 fn details_of(path: &str) -> Option<Details> {
     let entry = VfsFs.stat(path)?;
-    let meta = crate::fs::vfs::stat(path);
+    let meta = crate::vfs::api::stat(path);
     let (owner, group) = meta.map_or_else(
         || (String::from("-"), String::from("-")),
         |m| owner_names(m.uid, m.gid),
@@ -359,7 +359,7 @@ fn details_of(path: &str) -> Option<Details> {
         modified: (entry.mtime as i64 + local).max(0) as u64 * u64::from(entry.mtime != 0),
         owner,
         group,
-        mode: meta.map_or(0, |m| m.permissions),
+        mode: meta.map_or(0, |m| m.mode & 0o7777),
     })
 }
 

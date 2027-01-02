@@ -73,7 +73,7 @@ fn select(st: &mut State, name: &str) {
 }
 
 fn transfer(st: &mut State, dest: &str, cut: bool) {
-    let cap = crate::fs::vfs::MAX_FILE_DATA as u64;
+    let cap = crate::vfs::api::MAX_FILE_DATA as u64;
     for src in st.selected_paths() {
         let done = if cut {
             fsops::move_item(&mut fsops::VfsFs, &src, dest, cap)

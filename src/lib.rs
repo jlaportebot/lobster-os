@@ -32,6 +32,7 @@ pub mod syslog;
 pub mod terminal;
 #[cfg(all(test, feature = "std"))]
 pub(crate) mod test_support;
+pub mod vfs;
 
 // AArch64-specific modules
 #[cfg(target_arch = "aarch64")]
@@ -539,7 +540,7 @@ fn init_display() {
 fn init_filesystem() -> bool {
     // 8. Initialize filesystem
     crate::println!("[fs] Initializing VFS...");
-    crate::fs::vfs::init();
+    crate::vfs::api::init();
     crate::println!("[fs] VFS initialized");
     crate::display::splash::update_progress(2, "Filesystem ready");
 
@@ -547,30 +548,29 @@ fn init_filesystem() -> bool {
     // /root, /home, /bin onto /sd) before anything touches those paths.
     #[cfg(feature = "qemu_raspi5b")]
     let disk_mounted = crate::fs::boot_disk::mount();
-    crate::fs::virtual_fs::mount();
 
     // 8a. Embed prebuilt user programs into VFS
     // This makes `run /bin/hello` work out-of-the-box for testing EL0 execution
     {
         // Create /bin directory
-        let _ = crate::fs::vfs::create_dir("/bin");
+        let _ = crate::vfs::api::create_dir("/bin");
         // Embed the cross-compiled C hello program
         let hello_elf = include_bytes!("../tools/hello_lobster.bin");
-        match crate::fs::vfs::write_file_if_changed("/bin/hello", hello_elf) {
+        match crate::vfs::api::write_file_if_changed("/bin/hello", hello_elf) {
             Ok(_) => crate::println!("[fs] Embedded /bin/hello ({} bytes)", hello_elf.len()),
             Err(e) => crate::println!("[fs] Failed to embed /bin/hello: {:?}", e),
         }
 
         // Embed a C source file for testing in-emulator compilation
         let hello_c = include_str!("../tools/hello_cc.c");
-        match crate::fs::vfs::write_file_if_changed("/bin/hello.c", hello_c.as_bytes()) {
+        match crate::vfs::api::write_file_if_changed("/bin/hello.c", hello_c.as_bytes()) {
             Ok(_) => crate::println!("[fs] Embedded /bin/hello.c ({} bytes)", hello_c.len()),
             Err(e) => crate::println!("[fs] Failed to embed /bin/hello.c: {:?}", e),
         }
 
         // Embed a libc test source file
         let libc_test_c = include_str!("../tools/libc/test_full.c");
-        match crate::fs::vfs::write_file_if_changed("/bin/libc_test.c", libc_test_c.as_bytes()) {
+        match crate::vfs::api::write_file_if_changed("/bin/libc_test.c", libc_test_c.as_bytes()) {
             Ok(_) => crate::println!(
                 "[fs] Embedded /bin/libc_test.c ({} bytes)",
                 libc_test_c.len()
@@ -580,7 +580,7 @@ fn init_filesystem() -> bool {
 
         // Embed MicroPython interpreter binary
         let micropython_bin = include_bytes!("../tools/micropython_min.bin");
-        match crate::fs::vfs::write_file_if_changed("/bin/python", micropython_bin) {
+        match crate::vfs::api::write_file_if_changed("/bin/python", micropython_bin) {
             Ok(_) => crate::println!(
                 "[fs] Embedded /bin/python ({} bytes)",
                 micropython_bin.len()
@@ -624,9 +624,7 @@ fn init_emmc() {
         }
     }
 
-    // 18. Mount persistent /etc from ext2 partition (if available)
-    crate::println!("[ext2] Probing for persistent /etc filesystem...");
-    crate::fs::ext2::probe_and_mount_etc();
+    // 18. Persistent /sd is mounted during early boot via vfs::api + boot_disk.
 }
 
 /// Kernel initialization entry point — called by the binary
@@ -790,7 +788,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // Home directory: ensure /home/user (on disk via the prefix map), seed welcome.txt,
     // and start the shell there.
-    crate::fs::vfs::bootstrap_home();
+    crate::vfs::api::bootstrap_home();
     crate::shell::set_cwd(&crate::users::home_path());
 
     // 19. Initialize package manager repositories from /etc/pkg/repos.conf
@@ -921,7 +919,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // Session restore: open apps listed in /sd/etc/boot_open (one per line).
     // Enables "reopen on boot" for the desktop's everyday windows.
-    if let Ok(data) = crate::fs::vfs::read_file("/sd/etc/boot_open") {
+    if let Ok(data) = crate::vfs::api::read_file("/sd/etc/boot_open") {
         if let Ok(text) = core::str::from_utf8(&data) {
             for line in text.lines() {
                 let cmd = line.trim();
