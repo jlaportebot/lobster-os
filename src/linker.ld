@@ -29,6 +29,10 @@ SECTIONS
     *(.rodata .rodata.*)
     *(.data.rel.ro .data.rel.ro.*)
     *(.got .got.*)
+    . = ALIGN(8);
+    __extable_start = .;
+    KEEP(*(.extable .extable.*))
+    __extable_end = .;
   } :rodata
   . = ALIGN(4096);
   __rodata_end = .;

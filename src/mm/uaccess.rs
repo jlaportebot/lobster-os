@@ -133,3 +133,33 @@ pub fn clear_user(dst: u64, len: usize) -> Result<(), isize> {
     }
     Ok(())
 }
+
+/// Look up a faulting kernel instruction address in the `.extable` section.
+/// Returns the fixup address if `fault_pc` matches a `uaccess` instruction.
+#[cfg(target_arch = "aarch64")]
+pub fn find_extable_fixup(fault_pc: u64) -> Option<u64> {
+    extern "C" {
+        static __extable_start: ExtableEntry;
+        static __extable_end: ExtableEntry;
+    }
+    // SAFETY: `__extable_start` and `__extable_end` are linker-defined symbols
+    // bounding a contiguous read-only array of `ExtableEntry` structs.
+    unsafe {
+        let mut cur = core::ptr::addr_of!(__extable_start);
+        let end = core::ptr::addr_of!(__extable_end);
+        while cur < end {
+            let entry = *cur;
+            if entry.insn == fault_pc {
+                return Some(entry.fixup);
+            }
+            cur = cur.add(1);
+        }
+    }
+    None
+}
+
+/// Host fallback for `find_extable_fixup`.
+#[cfg(not(target_arch = "aarch64"))]
+pub fn find_extable_fixup(_fault_pc: u64) -> Option<u64> {
+    None
+}
