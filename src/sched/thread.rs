@@ -90,6 +90,7 @@ pub fn init() {
     // Thread alarms need the interrupt, with or without the old loop's tick.
     enable_timer_interrupt();
     let core = crate::smp::current_core_id() as usize;
+    super::watchdog::global().set_online(core, clock::nanos());
     let boot = Box::new(Thread {
         context: UnsafeCell::new(Context::default()),
         stack: None,
@@ -329,9 +330,39 @@ pub fn start_tick(first_us: u64) {
     });
 }
 
+/// Send a GIC SGI reschedule interrupt to `target_core` when it differs from
+/// the current core so idle secondary cores wake from `wfi` immediately.
+#[inline]
+pub fn send_resched_ipi(target_core: usize) {
+    if target_core >= super::smp_rq::MAX_CORES {
+        return;
+    }
+    let current = crate::smp::current_core_id() as usize;
+    if target_core != current && crate::smp::is_core_online(target_core) {
+        crate::smp::ipi::send_reschedule(target_core as u64);
+    }
+}
+
 /// The timer interrupt: wake what is due and set the timer again. True when
 /// the periodic tick was among it.
 pub fn on_timer_irq(taken: u64) -> bool {
+    let core = crate::smp::current_core_id() as usize;
+    let now_ns = clock::nanos();
+    super::watchdog::global().record(core, now_ns, 0, 0, 0);
+    if let Some(report) = super::watchdog::global().check_other_cores(
+        core,
+        now_ns,
+        super::watchdog::LOCKUP_TIMEOUT_NS,
+    ) {
+        crate::println!(
+            "[watchdog] core {} lockup: thread={} silent_ms={} last_pc={:#x} last_lr={:#x}",
+            report.core_id,
+            report.last_tid,
+            report.silent_ns / 1_000_000,
+            report.last_pc,
+            report.last_lr
+        );
+    }
     let tick = with(|s| {
         let now = clock::ticks();
         let mut tick = false;

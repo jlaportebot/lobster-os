@@ -294,6 +294,7 @@ pub fn secondary_entry(core_id: u64) -> ! {
 
     // Set core online
     set_core_online(core_id as usize, true);
+    sched::watchdog::global().set_online(core_id as usize, sched::clock::nanos());
 
     println!("[smp] Core {} online (GIC+Timer ready)", core_id);
 
