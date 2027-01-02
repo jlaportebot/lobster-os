@@ -24,11 +24,11 @@ mod context;
 pub mod dispatch;
 pub mod dlinker;
 pub mod elf;
+pub mod foreground;
 pub mod init;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub mod kstack;
 pub mod policy;
-pub mod preempt;
 pub mod process;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub mod schedtest;
@@ -1210,27 +1210,16 @@ pub fn on_timer_tick() {
     }
 }
 
-/// Flag to request a schedule on next exception return
-static mut NEED_SCHEDULE: bool = false;
+/// Request a schedule (no-op: thread scheduler picks next thread on yield/block/wake).
+pub fn request_schedule() {}
 
-/// Request a schedule (sets flag)
-pub fn request_schedule() {
-    unsafe {
-        NEED_SCHEDULE = true;
-    }
-}
-
-/// Check if a schedule is pending
+/// Check if a schedule is pending.
 pub fn schedule_pending() -> bool {
-    unsafe { NEED_SCHEDULE }
+    false
 }
 
-/// Clear schedule flag
-pub fn clear_schedule_flag() {
-    unsafe {
-        NEED_SCHEDULE = false;
-    }
-}
+/// Clear schedule flag (no-op).
+pub fn clear_schedule_flag() {}
 
 /// Enable the scheduler and start running tasks
 pub fn enable() {
@@ -1307,473 +1296,77 @@ pub fn exit_current(code: i64) -> ! {
     }
 }
 
-/// Set when a user process exits and we want to return to cooperative mode
-/// instead of looping forever in exit_current.
-static mut COOPERATIVE_EXIT_REQUESTED: bool = false;
+/// Global wait queue signalled whenever an EL0 user process exits.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+static EXIT_WAITQ: wait::WaitQueue = wait::WaitQueue::new();
 
-/// Saved kernel return address — when a user process exits in cooperative mode,
-/// the exception handler sets ELR_EL1 to this and SPSR_EL1 to EL1h so eret
-/// returns to the kernel code that called run_user_process().
-static mut KERNEL_RETURN_ADDR: u64 = 0;
-
-/// True while a cooperative run_and_wait trampoline owns the current
-/// task — used by syscalls (e.g. sleep) to run in "blocking" style
-/// while keeping the rest of the system alive.
-pub fn coop_active() -> bool {
-    unsafe { KERNEL_RETURN_ADDR != 0 }
+/// Notify any waiters (e.g. `wait_for_user`) that a user process exited.
+pub fn notify_process_exit() {
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    EXIT_WAITQ.wake_all();
 }
 
-/// Exit code of the most recently cooperatively-exited user process —
-/// the exception handler copies it into the trap frame's x0 so the resume
-/// trampoline returns it to run_and_wait's caller.
-static mut COOP_EXIT_CODE: i64 = 0;
-
-/// Saved kernel SP at the point run_and_wait was entered — the cooperative
-/// exit path restores it so eret resumes the caller with a sane stack.
-static mut KERNEL_SP: u64 = 0;
-
-/// Saved kernel callee-saved registers (x19-x30) at run_and_wait entry.
-/// eret-into-user clobbers all GPRs; the cooperative exit must restore these
-/// before resuming the caller, or the caller branches through garbage.
-/// (Consumed by the run_and_wait trampoline in the function below.)
+/// Spawn a dedicated kernel thread that executes EL0 process `pid` on its own
+/// 32 KiB guarded kernel stack and enters EL0 via `restore_context`.
 ///
-/// Run a user process synchronously in cooperative mode.
-///
-/// This function:
-/// 1. Saves its own return address (so we can come back after the process exits)
-/// 2. Sets CURRENT_PID to the spawned process
-/// 3. Restores the process's trap frame and does eret into EL0
-/// 4. The user process runs, calls syscalls, eventually calls sys_exit
-/// 5. The exception handler sees cooperative_exit_pending, sets SPSR=EL1h
-/// 6. eret returns to the saved kernel return address — this function returns
-///
-/// Returns the exit code of the user process.
-/// Entry trampoline for cooperative run-and-wait.
-///
-/// Saves the caller's callee-saved registers (x19-x30), SP and LR into
-/// statics, then tail-calls the body. When the user process exits, the
-/// exception handler performs eret back to `.Lcoop_resume` with the same
-/// statics restored, so the caller sees a normal function return with the
-/// exit code in x0.
-///
-/// The caller's IRQ mask state is the same on return as on entry.
-///
-/// # Safety
-/// Called from kernel context at EL1h only.
-#[cfg(target_arch = "aarch64")]
-pub unsafe fn run_and_wait(pid: u64) -> i64 {
-    // The body masks IRQs to enter EL0, and the cooperative exit resumes
-    // with everything masked.
-    let daif = crate::arch::cpu::read_daif();
-    // SAFETY: forwarded caller contract.
-    EL0_SESSIONS.fetch_add(1, core::sync::atomic::Ordering::SeqCst);
-    let code = unsafe { run_and_wait_trampoline(pid) };
-    EL0_SESSIONS.fetch_sub(1, core::sync::atomic::Ordering::SeqCst);
-    crate::arch::cpu::irq_restore(daif);
-    code
+/// The thread never returns to a cooperative trampoline: syscalls, blocking,
+/// and timer preemption run on the thread's own kernel stack, and `sys_exit`
+/// marks the task zombie, wakes waiters, and exits the thread.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub fn spawn_user_thread(pid: Pid) -> Option<policy::Tid> {
+    thread::spawn("el0-user", policy::Class::Fair, 0, move || {
+        enter_user_process(pid);
+    })
 }
 
-/// How many threads are inside [`run_and_wait`]. Its saved state is one set of
-/// statics, so a second thread must not enter meanwhile.
-static EL0_SESSIONS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
-
-/// True while a program is running or blocked in a system call.
-pub fn el0_session_live() -> bool {
-    EL0_SESSIONS.load(core::sync::atomic::Ordering::SeqCst) != 0
-}
-
-/// Registers the trampoline saves: x19-x30, then SP.
-const CALLEE_SAVE_WORDS: usize = 13;
-
-/// Written by the trampoline on entry and read back on cooperative exit. A
-/// static of its own because kernel text is not writable.
-#[cfg(target_arch = "aarch64")]
-static mut KERNEL_CALLEE_SAVE: [u64; CALLEE_SAVE_WORDS] = [0; CALLEE_SAVE_WORDS];
-
-#[cfg(target_arch = "aarch64")]
-#[unsafe(naked)]
-unsafe extern "C" fn run_and_wait_trampoline(_pid: u64) -> i64 {
-    core::arch::naked_asm!(
-        // Stash callee-saved regs + lr into statics.
-        "adrp x18, {save}",
-        "add x18, x18, :lo12:{save}",
-        "stp x19, x20, [x18, #0]",
-        "stp x21, x22, [x18, #16]",
-        "stp x23, x24, [x18, #32]",
-        "stp x25, x26, [x18, #48]",
-        "stp x27, x28, [x18, #64]",
-        "stp x29, x30, [x18, #80]",
-        "mov x1, sp",
-        "str x1, [x18, #96]", // save SP
-        "bl run_and_wait_body",
-        // Normal return path (body found no task etc.): restore and return.
-        "adrp x18, {save}",
-        "add x18, x18, :lo12:{save}",
-        "ldp x19, x20, [x18, #0]",
-        "ldp x21, x22, [x18, #16]",
-        "ldp x23, x24, [x18, #32]",
-        "ldp x25, x26, [x18, #48]",
-        "ldp x27, x28, [x18, #64]",
-        "ldp x29, x30, [x18, #80]",
-        "ret",
-        // Cooperative-exit resume target: exception handler erets here with
-        // exit code in x0. Restore regs/SP and return to the caller.
-        ".global COOP_RESUME_ADDR",
-        "COOP_RESUME_ADDR:",
-        "adrp x18, {save}",
-        "add x18, x18, :lo12:{save}",
-        "ldp x19, x20, [x18, #0]",
-        "ldp x21, x22, [x18, #16]",
-        "ldp x23, x24, [x18, #32]",
-        "ldp x25, x26, [x18, #48]",
-        "ldp x27, x28, [x18, #64]",
-        "ldp x29, x30, [x18, #80]",
-        "ldr x1, [x18, #96]",
-        "mov sp, x1",
-        "ret",
-        save = sym KERNEL_CALLEE_SAVE,
-    )
-}
-
-/// Address of the cooperative-exit resume label (set at link time via
-/// a small init that stores the label — done by `coop_resume_addr()`).
-static mut COOP_RESUME: u64 = 0;
-
-/// Body of run_and_wait: spawns nothing — the caller spawned the task; we
-/// just eret into it and (on exit) the exception handler resumes the
-/// trampoline. Returns -1 if the task vanished before we could enter it.
-#[no_mangle]
-pub unsafe extern "C" fn run_and_wait_body(_pid: u64) -> i64 {
-    let pid = _pid as Pid;
-    let idx = match find_task_index(pid) {
-        Some(i) => i,
-        None => return -1,
+/// Enter EL0 for `pid` on the calling thread's kernel stack. Returns only if
+/// the task vanished before entry.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+fn enter_user_process(pid: Pid) {
+    let Some(idx) = find_task_index(pid) else {
+        return;
     };
-
-    // Record the resume address for the exception handler once.
-    unsafe {
-        if COOP_RESUME == 0 {
-            COOP_RESUME = coop_resume_label();
-        }
-        KERNEL_RETURN_ADDR = COOP_RESUME;
-        let sp: u64;
-        core::arch::asm!("mov {}, sp", out(reg) sp);
-        KERNEL_SP = sp;
-    }
-
-    unsafe {
-        CURRENT_PID = pid;
-    }
-
+    set_current_pid(pid);
     let frame_fp = with_task_mut(idx, |task| {
         task.state = TaskState::Running;
         task.time_slice = time_slice_for(task.priority);
-        // From here to the eret an IRQ would corrupt ELR_EL1/SPSR_EL1.
-        // EL0 gets its own mask from the task's SPSR.
         crate::arch::cpu::disable_irqs();
-        preempt::begin_slice();
         enter_address_space(task);
         (task.regs, task.fp)
     });
     if let Some((frame, fp)) = frame_fp {
+        // SAFETY: `frame` and `fp` belong to this process; IRQs are masked
+        // across the FP restore and `restore_context` (`eret` to EL0).
         unsafe {
-            // Q3: put the task's FP/SIMD state back in the registers right
-            // before the eret — the kernel's NEON zero-init patterns (struct
-            // clears in memset-like paths) must not leak into user code.
             fp.restore();
-
-            // Restore context — this eret's into EL0 and never returns.
-            // When the process exits, the exception handler erets to the
-            // trampoline's resume label with the exit code in x0.
             restore_context(&frame);
         }
     }
-
-    // Unreachable — restore_context does eret (noreturn).
-    -1
 }
 
-/// Resolve the resume label address (asm helper).
-#[cfg(target_arch = "aarch64")]
-fn coop_resume_label() -> u64 {
-    let addr: u64;
-    unsafe {
-        core::arch::asm!(
-            "ldr {0}, =COOP_RESUME_ADDR",
-            out(reg) addr,
-        );
+/// Spawn a kernel thread for `pid` and block the calling thread until `pid`
+/// exits, returning its exit code.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub fn wait_for_user(pid: Pid) -> i64 {
+    if spawn_user_thread(pid).is_none() {
+        return -1;
     }
-    addr
-}
-
-/// Get the saved kernel return address (called from exception handler)
-pub fn kernel_return_address() -> u64 {
-    unsafe { KERNEL_RETURN_ADDR }
-}
-
-/// Get the saved kernel stack pointer (called from exception handler)
-pub fn kernel_sp() -> u64 {
-    unsafe { KERNEL_SP }
-}
-
-/// Restore saved kernel callee-saved registers (x19-x30) — kept for API
-/// compatibility; the naked trampoline restores them in asm now.
-pub unsafe fn restore_kernel_regs(_regs: *mut u64) {}
-
-/// Check if a cooperative exit was requested (called from exception return path)
-pub fn cooperative_exit_pending() -> bool {
-    unsafe { COOPERATIVE_EXIT_REQUESTED }
-}
-
-/// Record the exit code to deliver through the resume trampoline (x0).
-pub fn set_coop_exit_code(code: i64) {
-    unsafe {
-        COOP_EXIT_CODE = code;
-    }
-}
-
-/// Read the recorded exit code.
-pub fn coop_exit_code() -> i64 {
-    unsafe { COOP_EXIT_CODE }
-}
-
-/// Clear the cooperative exit flag
-pub fn clear_cooperative_exit() {
-    unsafe {
-        COOPERATIVE_EXIT_REQUESTED = false;
-    }
-}
-
-/// Mark that we want cooperative exit — the next exception return should
-/// go back to EL1 kernel mode instead of EL0.
-pub fn request_cooperative_exit() {
-    unsafe {
-        COOPERATIVE_EXIT_REQUESTED = true;
-    }
-}
-
-// ── Sliced cooperative multitasking (S2) ─────────────────────────────
-//
-// Background EL0 apps (spawned with `run <path> &`) never own the CPU
-// outright. Each one runs until its next SYS_SLEEP; the sleep records a
-// wake deadline and requests a SLICE YIELD — the exception handler erets
-// back to the main loop exactly like a cooperative exit, but the task
-// stays Ready instead of exiting. The main loop then picks the next
-// ready background task whose wake time has passed and runs it.
-
-/// Marker value returned through the resume trampoline when a slice ends
-/// (as opposed to a process exit). Distinct from any plausible exit code.
-/// 0x5L1CE = 'slice'-ish marker, outside plausible exit-code range.
-pub const SLICE_YIELD_MARKER: i64 = 0x5E5_0000;
-
-/// Set when a background task's slice should end at the next exception.
-static mut SLICE_YIELD_REQUESTED: bool = false;
-
-/// Set when a cooperative exit should ALSO end the slice loop (task exited).
-pub fn request_slice_yield() {
-    unsafe {
-        SLICE_YIELD_REQUESTED = true;
-    }
-}
-
-pub fn slice_yield_pending() -> bool {
-    unsafe { SLICE_YIELD_REQUESTED }
-}
-
-pub fn clear_slice_yield() {
-    unsafe {
-        SLICE_YIELD_REQUESTED = false;
-    }
-}
-
-/// True when the current cooperative run should return to the main loop
-/// (either the task exited or its slice ended). Called by the exception
-/// handler's centralized exit check — SPSR/ELR are already set for EL1
-/// return there; we only decide whether to mark it as a slice vs exit.
-pub fn slice_mode_active() -> bool {
-    let pid = unsafe { CURRENT_PID };
+    EXIT_WAITQ.wait_until(|| {
+        find_task_index(pid)
+            .and_then(|idx| with_task(idx, |t| t.state == TaskState::Zombie))
+            .unwrap_or(true)
+    });
     find_task_index(pid)
-        .and_then(|idx| with_task(idx, |t| t.bg))
-        .unwrap_or(false)
+        .and_then(|idx| with_task(idx, |t| t.exit_code))
+        .unwrap_or(-1)
 }
 
-/// Pick the next background EL0 task to run: among tasks whose wake time
-/// has arrived, the one that ran longest ago (round-robin). Returns its PID.
-pub fn pick_bg_task(now_ms: u64) -> Option<Pid> {
-    static mut NEXT_TICKET: u64 = 1;
-    let mut candidates = alloc::vec::Vec::new();
-    for_each_task(|i, t| {
-        if t.bg && t.is_user && t.state == TaskState::Ready {
-            candidates.push(preempt::Candidate {
-                index: i,
-                wake_ms: t.wake_ms,
-                ticket: t.rr_ticket,
-            });
-        }
-    });
-    let idx = preempt::pick_round_robin(&candidates, now_ms)?;
-    with_task_mut(idx, |t| {
-        unsafe {
-            t.rr_ticket = NEXT_TICKET;
-            NEXT_TICKET += 1;
-        }
-        t.pid
-    })
-}
-
-/// Run one slice of the next runnable background/foreground task (called
-/// from the main loop). Returns true if a task ran. A slice ends at the
-/// task's next SYS_SLEEP, its exit, or the timer IRQ once the slice budget
-/// is spent — all three resume the main loop through the cooperative-exit
-/// path.
-pub fn run_bg_slices() -> bool {
-    let now = crate::arch::ArchTimer::uptime_ms();
-    let Some(pid) = pick_bg_task(now) else {
-        return false;
-    };
-    // SAFETY: called from the main loop at EL1h with no EL0 task live; the
-    // task was just picked from the table, so it exists and is Ready.
-    let code = unsafe { run_and_wait(pid as u64) };
-    if code as u64 == SLICE_YIELD_MARKER as u64 {
-        mark_slice_ended(pid);
-    } else {
-        println!("[sched] bg PID {} exited with code {}", pid, code);
-        preempt::foreground_note_exit(pid, code);
-    }
-    true
-}
-
-/// True while a background program exists for the console thread to run.
-pub fn has_bg_tasks() -> bool {
-    let mut found = false;
-    for_each_task(|_i, t| {
-        if t.bg && t.is_user {
-            found = true;
-        }
-    });
-    found
-}
-
-/// A slice ended without the task exiting: make it runnable again and park
-/// CURRENT_PID so main-loop work (and tick accounting) is not billed to it.
-fn mark_slice_ended(pid: Pid) {
-    if let Some(idx) = find_task_index(pid) {
-        with_task_mut(idx, |t| {
-            if t.state == TaskState::Running {
-                t.state = TaskState::Ready;
-            }
-        });
-    }
-    set_current_pid(0);
-}
-
-/// Save the current EL0 trap frame into the task's register context so a
-/// later run_and_wait resumes exactly where the slice ended.
-/// `regs` is the exception-stack save block (x0-x30 at 0..240, SP_EL0 at
-/// 248). `elr`/`spsr` are the exception-time values (SVC ELR already
-/// points past the svc instruction).
-///
-/// `fp` is the FP/SIMD snapshot taken at IRQ entry; `None` means the vector
-/// registers still hold the task's state (syscall path) and are read live.
-pub unsafe fn save_slice_frame(
-    pid: Pid,
-    regs: *const u64,
-    elr: u64,
-    spsr: u64,
-    fp: Option<&FpSnapshot>,
-) {
-    let Some(idx) = find_task_index(pid) else {
-        return;
-    };
-    if regs.is_null() {
-        return;
-    }
-    with_task_mut(idx, |t| {
-        // Q3: snapshot the user's FP/SIMD state before the kernel runs any
-        // vector code on the next slice's behalf.
-        match fp {
-            Some(snap) => t.fp.load_snapshot(snap),
-            None => t.fp.save(),
-        }
-        let f = &mut t.regs;
-        f.x0 = *regs.add(0);
-        f.x1 = *regs.add(1);
-        f.x2 = *regs.add(2);
-        f.x3 = *regs.add(3);
-        f.x4 = *regs.add(4);
-        f.x5 = *regs.add(5);
-        f.x6 = *regs.add(6);
-        f.x7 = *regs.add(7);
-        f.x8 = *regs.add(8);
-        f.x9 = *regs.add(9);
-        f.x10 = *regs.add(10);
-        f.x11 = *regs.add(11);
-        f.x12 = *regs.add(12);
-        f.x13 = *regs.add(13);
-        f.x14 = *regs.add(14);
-        f.x15 = *regs.add(15);
-        f.x16 = *regs.add(16);
-        f.x17 = *regs.add(17);
-        f.x18 = *regs.add(18);
-        f.x19 = *regs.add(19);
-        f.x20 = *regs.add(20);
-        f.x21 = *regs.add(21);
-        f.x22 = *regs.add(22);
-        f.x23 = *regs.add(23);
-        f.x24 = *regs.add(24);
-        f.x25 = *regs.add(25);
-        f.x26 = *regs.add(26);
-        f.x27 = *regs.add(27);
-        f.x28 = *regs.add(28);
-        f.x29 = *regs.add(29);
-        f.x30 = *regs.add(30);
-        t.regs.sp = *regs.add(31);
-        t.regs.elr = elr;
-        t.regs.spsr = spsr;
-    });
-}
-
-/// Called from the EL0 timer IRQ: true when the interrupted code was EL0
-/// and the current sliced task has used up its slice budget. IRQs taken at
-/// EL1 never end a slice — kernel code is not preemptible.
-pub fn preempt_slice_due(spsr: u64) -> bool {
-    if !preempt::spsr_is_el0(spsr) || !preempt_enabled() {
-        return false;
-    }
-    if !coop_active() || !slice_mode_active() || cooperative_exit_pending() {
-        return false;
-    }
-    preempt::on_el0_tick()
-}
-
-/// S3: true once `preempt on` has enabled the architectural-timer tick.
-static mut PREEMPT_ON: bool = false;
-
-pub fn set_preempt(on: bool) {
-    unsafe {
-        PREEMPT_ON = on;
-    }
-}
-
-pub fn preempt_enabled() -> bool {
-    unsafe { PREEMPT_ON }
-}
-
-/// Re-enable IRQs if the preempt tick is active. Called from the main
-/// loop after every slice/cooperative return (which leave DAIF masked).
-pub fn reenable_preempt_irqs() {
-    if preempt_enabled() {
-        crate::arch::cpu::enable_irqs();
-    }
-}
-
-/// Mark a task as a background (sliced) EL0 task. It runs one slice per
-/// main-loop iteration until its next SYS_SLEEP, then yields.
+/// Mark a task as a background EL0 task and launch it on its own kernel thread.
 pub fn mark_bg(pid: Pid) -> bool {
     let Some(idx) = find_task_index(pid) else {
         return false;
     };
-    with_task_mut(idx, |t| {
+    let ok = with_task_mut(idx, |t| {
         if t.is_user {
             t.bg = true;
             t.wake_ms = 0;
@@ -1782,7 +1375,23 @@ pub fn mark_bg(pid: Pid) -> bool {
             false
         }
     })
-    .unwrap_or(false)
+    .unwrap_or(false);
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    if ok {
+        let _ = spawn_user_thread(pid);
+    }
+    ok
+}
+
+/// True while a background EL0 user task exists.
+pub fn has_bg_tasks() -> bool {
+    let mut found = false;
+    for_each_task(|_i, t| {
+        if t.bg && t.is_user {
+            found = true;
+        }
+    });
+    found
 }
 
 /// Kill a task by PID (SIGKILL semantics).
@@ -1806,7 +1415,8 @@ fn terminate_task(pid: Pid, sig: u64) -> bool {
         return false;
     }
     println!("[sched] PID {} killed (signal {})", pid, sig);
-    preempt::foreground_note_exit(pid, preempt::status_for_signal(sig));
+    foreground::foreground_note_exit(pid, foreground::status_for_signal(sig));
+    notify_process_exit();
     true
 }
 
@@ -1836,13 +1446,13 @@ pub fn signal_task(pid: Pid, sig: u64) -> KillResult {
             .unwrap_or(signal::SIG_DFL)
     })
     .unwrap_or(signal::SIG_DFL);
-    match preempt::signal_outcome(sig, handler) {
-        preempt::SignalOutcome::Terminate => {
+    match foreground::signal_outcome(sig, handler) {
+        foreground::SignalOutcome::Terminate => {
             terminate_task(pid, sig);
             KillResult::Terminated
         }
-        preempt::SignalOutcome::Ignore => KillResult::Ignored,
-        preempt::SignalOutcome::Queue => {
+        foreground::SignalOutcome::Ignore => KillResult::Ignored,
+        foreground::SignalOutcome::Queue => {
             signal::kill(pid, sig);
             KillResult::Queued
         }
@@ -1853,7 +1463,7 @@ pub fn signal_task(pid: Pid, sig: u64) -> KillResult {
 /// running. Reaps right away so the task's memory and windows are freed
 /// before the prompt returns.
 pub fn interrupt_foreground() -> Option<Pid> {
-    let pid = preempt::foreground_pid()?;
+    let pid = foreground::foreground_pid()?;
     signal_task(pid, signal::SIGINT);
     reap_zombies();
     Some(pid)
@@ -1896,8 +1506,7 @@ fn free_user_address_space(task: &Task) {
     crate::memory::aspace::free_user_root(task.ttbr0_phys);
 }
 
-/// Kill the current user process and force return to kernel cooperative mode.
-/// This prevents re-entering EL0 after a fatal exception (kill-loop fix).
+/// Kill the current user process, wake any waiters, and exit its kernel thread.
 pub fn kill_current_and_exit(code: i64) {
     let pid = current_pid();
     if let Some(idx) = find_task_index(pid) {
@@ -1907,8 +1516,11 @@ pub fn kill_current_and_exit(code: i64) {
             println!("[sched] PID {} killed (exit code {})", pid, code);
         });
     }
-    // Request cooperative exit so eret returns to EL1h kernel mode
-    request_cooperative_exit();
+    foreground::foreground_note_exit(pid, code);
+    notify_process_exit();
+    set_current_pid(0);
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    thread::exit();
 }
 
 /// Print scheduler status
@@ -1988,14 +1600,14 @@ where
     ));
     write_line(&alloc::format!(
         "[sched] Main loop max gap: {} ms (since last ps)",
-        preempt::take_max_loop_gap_ms()
+        foreground::take_max_loop_gap_ms()
     ));
-    preempt::restart_loop_gap_window();
+    foreground::restart_loop_gap_window();
 }
 
 /// `fg` for the foreground job, `bg` for other sliced tasks, `-` for the rest.
 fn task_mode(task: &Task) -> &'static str {
-    if preempt::foreground_pid() == Some(task.pid) {
+    if foreground::foreground_pid() == Some(task.pid) {
         "fg"
     } else if task.bg {
         "bg"

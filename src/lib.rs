@@ -1022,7 +1022,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         // so that it lands in the idle main loop, not mid-boot.
         #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
         crate::sched::thread::start_tick(FIRST_TICK_US);
-        crate::sched::set_preempt(true);
+        crate::arch::cpu::enable_irqs();
         crate::println!("[boot] QEMU build: PREEMPTIVE ticks via arch timer (PPI 29, 10ms)");
     }
 

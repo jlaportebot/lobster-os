@@ -57,14 +57,8 @@ mod run {
     fn frame() {
         let started = Timer::system_time_us();
         DAMAGE.store(false, SeqCst);
-        // While another thread is inside a program's system call, keys must
-        // not start a command here: there is room for one program at a time.
-        if sched::el0_session_live() {
-            crate::wm::tick_drawing_only();
-        } else {
-            crate::wm::tick();
-        }
-        sched::preempt::note_main_loop_iteration(crate::arch::ArchTimer::uptime_ms());
+        crate::wm::tick();
+        sched::foreground::note_main_loop_iteration(crate::arch::ArchTimer::uptime_ms());
         crate::display::splash::tick();
         #[cfg(not(feature = "qemu_raspi5b"))]
         crate::drivers::power_mgmt::PowerManager::pet_watchdog();
@@ -106,21 +100,9 @@ mod run {
 
     fn console() -> ! {
         loop {
-            // A command of the Terminal is inside a program's system call on
-            // the desktop thread: wait for it to leave.
-            if sched::el0_session_live() {
-                let _ = wait::sleep(Duration::from_millis(CONSOLE_BUSY_MS));
-                continue;
-            }
-            let ran = sched::run_bg_slices();
-            // A slice returns with interrupts masked.
-            #[cfg(feature = "qemu_raspi5b")]
-            sched::reenable_preempt_irqs();
             sched::reap_zombies();
             crate::shell::poll();
-            if ran {
-                thread::yield_now();
-            } else if !crate::drivers::serial_input::has_line() {
+            if !crate::drivers::serial_input::has_line() {
                 let pause = if sched::has_bg_tasks() {
                     CONSOLE_BUSY_MS
                 } else {

@@ -175,7 +175,6 @@ pub(in crate::shell) fn cmd_preempt(args: &[&str], argc: usize) -> i32 {
                         crate::arch::gic::Gic::set_config(crate::arch::gic::IntId(30), 0b10);
                         crate::arch::gic::Gic::set_priority_mask(0xFF);
                         crate::arch::timer::Timer::enable_virt_timer(10);
-                        crate::sched::set_preempt(true);
                         crate::arch::cpu::enable_irqs();
                         Uart10::puts("preempt: VIRTUAL timer ON (PPI 30, 10ms)\r\n");
                     } else if argc >= 3 && args[2] == "notimer" {
@@ -191,14 +190,12 @@ pub(in crate::shell) fn cmd_preempt(args: &[&str], argc: usize) -> i32 {
                         crate::arch::timer::Timer::enable_arch_timer(500);
                         Uart10::puts("preempt: architectural timer ON (PPI 29, 10ms slice)\r\n");
                     }
-                    // Unmask IRQs + record mode for the main loop
-                    crate::sched::set_preempt(true);
+                    // Unmask IRQs for the thread scheduler.
                     crate::arch::cpu::enable_irqs();
                 }
                 "off" => {
                     // Mask the timer IRQ source: CTL Imask=1, Enable=0
                     core::arch::asm!("msr CNTP_CTL_EL0, xzr");
-                    crate::sched::set_preempt(false);
                     Uart10::puts("preempt: architectural timer OFF\r\n");
                 }
                 _ => {
@@ -239,7 +236,7 @@ pub(in crate::shell) fn cmd_python(args: &[&str], argc: usize) -> i32 {
                 crate::println!("python: arguments are ignored; {} is not run", args[1]);
             }
             crate::println!("python: MicroPython REPL spawned as PID {}", pid);
-            let exit_code = unsafe { crate::sched::run_and_wait(pid as u64) };
+            let exit_code = crate::sched::wait_for_user(pid);
             crate::println!("python: interpreter exited with code {}", exit_code);
             0
         }
@@ -268,7 +265,7 @@ pub(in crate::shell) fn cmd_run(args: &[&str], argc: usize) -> i32 {
     let bg = bg || BG_PENDING.swap(false, core::sync::atomic::Ordering::Relaxed);
 
     if !bg {
-        if let Some(busy) = crate::sched::preempt::foreground_pid() {
+        if let Some(busy) = crate::sched::foreground::foreground_pid() {
             crate::println!(
                 "run: foreground job PID {} is still running (Ctrl+C or kill it, or use &)",
                 busy
