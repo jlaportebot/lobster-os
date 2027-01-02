@@ -4,6 +4,7 @@ use super::dnd::DragState;
 use super::history::History;
 use super::layout::Layout;
 use super::model::{Entry, Sort, ViewMode};
+use super::search::SearchBar;
 use super::selection::Selection;
 use super::typeahead::TypeAhead;
 use crate::wm::controls::{ControlState, Rect};
@@ -101,6 +102,7 @@ pub struct State {
     /// Screen position of the client area's top-left corner.
     pub client_origin: (u32, u32),
     pub typeahead: TypeAhead,
+    pub search: SearchBar,
 }
 
 impl State {
@@ -132,6 +134,7 @@ impl State {
             place_rects: Vec::new(),
             client_origin: (0, 0),
             typeahead: TypeAhead::new(),
+            search: SearchBar::new(),
         }
     }
 

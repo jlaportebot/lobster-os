@@ -20,6 +20,9 @@ pub struct SetupWizard {
     pub wifi_password: String,
     pub username: String,
     pub password: String,
+    pub confirm: String,
+    pub active_field: u8,
+    pub error: Option<String>,
     pub language: String,
     pub completed: bool,
 }
@@ -34,6 +37,9 @@ impl SetupWizard {
             wifi_password: String::new(),
             username: String::from("admin"),
             password: String::new(),
+            confirm: String::new(),
+            active_field: 0,
+            error: None,
             language: String::from("en_US"),
             completed: false,
         }
@@ -88,13 +94,65 @@ impl SetupWizard {
         config.push_str(&alloc::format!("language = \"{}\"\n", self.language));
         config.push_str("\n[wifi]\n");
         config.push_str(&alloc::format!("ssid = \"{}\"\n", self.wifi_ssid));
-        config.push_str("password = \"***\"\n");
         config.push_str("auto_connect = true\n");
         config.push_str("\n[user]\n");
         config.push_str(&alloc::format!("name = \"{}\"\n", self.username));
-        config.push_str("password = \"***\"\n");
+        if !self.password.is_empty() {
+            let hash = hash_password_salted(self.username.as_bytes(), self.password.as_bytes());
+            config.push_str(&alloc::format!("password_sha256 = \"{}\"\n", hash));
+        }
         config.push_str("shell = \"/bin/lobster-sh\"\n");
         config
+    }
+
+    /// Validate and submit the interactive first-boot setup form.
+    pub fn submit_interactive(&mut self) -> Result<(), SetupError> {
+        if let Err(err) = validate_credentials(&self.username, &self.password, &self.confirm) {
+            self.error = Some(String::from(setup_error_msg(err)));
+            return Err(err);
+        }
+        self.error = None;
+        self.username = String::from(self.username.trim());
+        persist_user_account(&self.username, &self.password);
+        self.completed = true;
+        self.finish();
+        Ok(())
+    }
+
+    /// Handle one HID scancode in interactive mode.
+    pub fn handle_key_interactive(&mut self, scancode: u8, shift: bool) {
+        const SC_BACKSPACE: u8 = 0x0E;
+        const SC_TAB: u8 = 0x0F;
+        const SC_ENTER: u8 = 0x1C;
+        const MAX_FIELD_LEN: usize = 64;
+
+        match scancode {
+            SC_TAB => self.active_field = (self.active_field + 1) % 3,
+            SC_ENTER => {
+                let _ = self.submit_interactive();
+            }
+            SC_BACKSPACE => {
+                self.active_field_mut().pop();
+            }
+            _ => {
+                if let Some(c) = crate::usb::hid::scancode_to_ascii(scancode, shift) {
+                    if (' '..='~').contains(&c) {
+                        let f = self.active_field_mut();
+                        if f.len() < MAX_FIELD_LEN {
+                            f.push(c);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn active_field_mut(&mut self) -> &mut String {
+        match self.active_field {
+            0 => &mut self.username,
+            1 => &mut self.password,
+            _ => &mut self.confirm,
+        }
     }
 
     /// Finish setup — write config and mark as done
@@ -108,12 +166,13 @@ impl SetupWizard {
             println!("[setup] WiFi: {} (auto-connect)", self.wifi_ssid);
         }
 
-        // Write config file to /etc/lobsteros.conf
+        // Write config file to /etc/lobsteros.conf and clear needs-setup marker.
         let config = self.generate_config();
         let path = "/etc/lobsteros.conf";
         if crate::apps::save::write_or_notify("Setup", path, config.as_bytes()) {
             println!("[setup] Config written to {}", path);
         }
+        let _ = crate::vfs::api::unlink("/etc/lobster/needs-setup");
     }
 }
 
@@ -130,26 +189,273 @@ pub fn is_first_run() -> bool {
 }
 
 /// Global wizard instance
-static mut WIZARD: Option<SetupWizard> = None;
+static WIZARD: crate::sync::Spinlock<Option<SetupWizard>> = crate::sync::Spinlock::new(None);
 
 /// Initialize and start the setup wizard (if first run)
 pub fn init() {
     if is_first_run() {
         println!("[setup] First boot detected — starting setup wizard");
-        unsafe {
-            WIZARD = Some(SetupWizard::new());
-        }
+        *WIZARD.lock() = Some(SetupWizard::new());
     } else {
         println!("[setup] Config found — skipping first-run setup");
     }
 }
 
-/// Get the wizard instance (if active)
-pub fn get_wizard() -> Option<&'static mut SetupWizard> {
-    unsafe { WIZARD.as_mut() }
+/// Start the interactive first-boot setup wizard unconditionally.
+pub fn start_interactive() {
+    println!("[setup] Starting interactive first-boot setup wizard");
+    *WIZARD.lock() = Some(SetupWizard::new());
 }
 
 /// Check if wizard is active
 pub fn is_active() -> bool {
-    unsafe { WIZARD.is_some() && WIZARD.as_ref().map(|w| !w.completed).unwrap_or(false) }
+    WIZARD.lock().as_ref().is_some_and(|w| !w.completed)
+}
+
+/// Feed one HID event to the interactive setup wizard.
+pub fn handle_hid_event(event: crate::usb::hid::HidEvent) -> bool {
+    let crate::usb::hid::HidEvent::KeyPress { scancode, .. } = event else {
+        return false;
+    };
+    let mut guard = WIZARD.lock();
+    let Some(w) = guard.as_mut() else {
+        return false;
+    };
+    if w.completed {
+        return false;
+    }
+    w.handle_key_interactive(scancode, crate::usb::hid::shift_held());
+    true
+}
+
+/// Draw the interactive setup wizard card centered on `fb`.
+pub fn draw(fb: &crate::display::fb::FramebufferInfo) {
+    use crate::display::graphics as g;
+    let guard = WIZARD.lock();
+    let Some(w) = guard.as_ref() else {
+        return;
+    };
+    let t = crate::wm::theme::current();
+    let card_w = 420u32.min(fb.width.saturating_sub(32));
+    let card_h = 260u32.min(fb.height.saturating_sub(32));
+    let x = (fb.width.saturating_sub(card_w)) / 2;
+    let y = (fb.height.saturating_sub(card_h)) / 2;
+    g::draw_rect(fb, 0, 0, fb.width, fb.height, t.panel_bg);
+    g::draw_rect(fb, x, y, card_w, card_h, t.win_bg);
+    g::draw_rect_outline(fb, x, y, card_w, card_h, t.win_border);
+    g::draw_text(
+        fb,
+        x + 16,
+        y + 14,
+        "LobsterOS First-Boot Setup",
+        t.label_text,
+        t.win_bg,
+    );
+    draw_field(
+        fb,
+        x + 16,
+        y + 52,
+        card_w - 32,
+        "Username:",
+        &w.username,
+        w.active_field == 0,
+        t,
+    );
+    let pw_mask = "*".repeat(w.password.len());
+    draw_field(
+        fb,
+        x + 16,
+        y + 102,
+        card_w - 32,
+        "Password:",
+        &pw_mask,
+        w.active_field == 1,
+        t,
+    );
+    let cf_mask = "*".repeat(w.confirm.len());
+    draw_field(
+        fb,
+        x + 16,
+        y + 152,
+        card_w - 32,
+        "Confirm:",
+        &cf_mask,
+        w.active_field == 2,
+        t,
+    );
+    let hint = w
+        .error
+        .as_deref()
+        .unwrap_or("Tab: next field  |  Enter: finish");
+    g::draw_text(fb, x + 16, y + 216, hint, t.label_text_dim, t.win_bg);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_field(
+    fb: &crate::display::fb::FramebufferInfo,
+    x: u32,
+    y: u32,
+    w: u32,
+    label: &str,
+    value: &str,
+    focused: bool,
+    t: &crate::wm::theme::Theme,
+) {
+    use crate::display::graphics as g;
+    let border = if focused {
+        t.input_selection
+    } else {
+        t.input_border
+    };
+    g::draw_text(fb, x, y, label, t.label_text_dim, t.win_bg);
+    g::draw_rect(fb, x, y + 16, w, 24, t.input_bg);
+    g::draw_rect_outline(fb, x, y + 16, w, 24, border);
+    g::draw_text(fb, x + 6, y + 22, value, t.input_text, t.input_bg);
+}
+
+fn setup_error_msg(err: SetupError) -> &'static str {
+    match err {
+        SetupError::EmptyUsername => "Username cannot be empty",
+        SetupError::InvalidUsername => "Use letters, digits, _ or -",
+        SetupError::PasswordTooShort => "Password must be at least 4 chars",
+        SetupError::PasswordMismatch => "Passwords do not match",
+    }
+}
+
+fn persist_user_account(username: &str, password: &str) {
+    let mut users = crate::users::passwd::get_all_users();
+    if !users.iter().any(|u| u.username == username) {
+        let uid = users.iter().map(|u| u.uid).max().unwrap_or(999).max(999) + 1;
+        let home = alloc::format!("/home/{username}");
+        users.push(crate::users::passwd::PasswdEntry::new(
+            username,
+            uid,
+            uid,
+            &home,
+            "/bin/lobster-sh",
+        ));
+        let _ = crate::users::passwd::write_passwd_file(&users);
+    }
+    let hash = crate::users::password::hash(password);
+    let mut shadows = crate::users::shadow::get_all_shadows();
+    if let Some(entry) = shadows.iter_mut().find(|s| s.username == username) {
+        entry.password_hash = hash;
+    } else {
+        shadows.push(crate::users::shadow::ShadowEntry::new(username, &hash));
+    }
+    let _ = crate::users::shadow::write_shadow_file(&shadows);
+}
+
+/// Interactive first-boot / user setup validation error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SetupError {
+    EmptyUsername,
+    InvalidUsername,
+    PasswordTooShort,
+    PasswordMismatch,
+}
+
+/// Minimum password length enforced by the setup wizard.
+pub const MIN_PASSWORD_LEN: usize = 4;
+
+/// Validate username and password confirmation before persisting credentials.
+pub fn validate_credentials(
+    username: &str,
+    password: &str,
+    confirm: &str,
+) -> Result<(), SetupError> {
+    let user = username.trim();
+    if user.is_empty() {
+        return Err(SetupError::EmptyUsername);
+    }
+    let valid_user = user
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-');
+    if !valid_user {
+        return Err(SetupError::InvalidUsername);
+    }
+    if password.len() < MIN_PASSWORD_LEN {
+        return Err(SetupError::PasswordTooShort);
+    }
+    if password != confirm {
+        return Err(SetupError::PasswordMismatch);
+    }
+    Ok(())
+}
+
+/// Hash a password with a deterministic salt using the kernel user hash module
+/// (or SHA-256 fallback in `no_std`).
+#[must_use]
+pub fn hash_password_salted(salt: &[u8], password: &[u8]) -> alloc::string::String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(salt);
+    hasher.update(b":");
+    hasher.update(password);
+    let digest = hasher.finalize();
+    let mut hex = alloc::string::String::with_capacity(64);
+    for byte in digest {
+        use core::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_username_and_password_confirmation() {
+        assert_eq!(
+            validate_credentials("", "secret", "secret"),
+            Err(SetupError::EmptyUsername)
+        );
+        assert_eq!(
+            validate_credentials("bad user!", "secret", "secret"),
+            Err(SetupError::InvalidUsername)
+        );
+        assert_eq!(
+            validate_credentials("john", "ab", "ab"),
+            Err(SetupError::PasswordTooShort)
+        );
+        assert_eq!(
+            validate_credentials("john", "secret1", "secret2"),
+            Err(SetupError::PasswordMismatch)
+        );
+        assert_eq!(validate_credentials("john_1", "secret", "secret"), Ok(()));
+    }
+
+    #[test]
+    fn salted_hash_round_trip_and_salt_sensitivity() {
+        let h1 = hash_password_salted(b"salt-a", b"my-pass");
+        let h2 = hash_password_salted(b"salt-a", b"my-pass");
+        let h3 = hash_password_salted(b"salt-b", b"my-pass");
+        assert_eq!(h1.len(), 64);
+        assert_eq!(h1, h2);
+        assert_ne!(h1, h3);
+    }
+
+    #[test]
+    fn interactive_submit_validates_and_completes() {
+        let mut w = SetupWizard::new();
+        w.username = String::from("alice");
+        w.password = String::from("ab");
+        w.confirm = String::from("ab");
+        assert_eq!(w.submit_interactive(), Err(SetupError::PasswordTooShort));
+        assert!(!w.completed);
+        assert!(w.error.is_some());
+
+        w.password = String::from("secret");
+        w.confirm = String::from("other");
+        assert_eq!(w.submit_interactive(), Err(SetupError::PasswordMismatch));
+        assert!(!w.completed);
+
+        w.confirm = String::from("secret");
+        w.handle_key_interactive(0x0F, false); // Tab
+        assert_eq!(w.active_field, 1);
+        assert_eq!(w.submit_interactive(), Ok(()));
+        assert!(w.completed);
+        assert!(w.error.is_none());
+    }
 }
