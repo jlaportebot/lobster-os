@@ -1,0 +1,283 @@
+//! 4-level AArch64 TTBR0 user page table helpers, batched TLB invalidation,
+//! and `CTR_EL0`-aware instruction cache maintenance.
+
+use crate::mm::vma::{VmaProt, PAGE_MASK, PAGE_SIZE};
+use alloc::vec::Vec;
+
+/// Descriptor valid bit.
+pub const PTE_VALID: u64 = 1 << 0;
+/// Descriptor table (L0..L2) or page (L3) bit.
+pub const PTE_TABLE_OR_PAGE: u64 = 1 << 1;
+/// Access flag (AF).
+pub const PTE_AF: u64 = 1 << 10;
+/// Shareability: Inner Shareable (bits [9:8] = 0b11).
+pub const PTE_SH_INNER: u64 = 0b11 << 8;
+/// Not Global bit (nG = 1 for user ASID-tagged mappings).
+pub const PTE_NG: u64 = 1 << 11;
+/// Privileged Execute-Never (PXN).
+pub const PTE_PXN: u64 = 1 << 53;
+/// Unprivileged Execute-Never (UXN).
+pub const PTE_UXN: u64 = 1 << 54;
+/// Software bit: Copy-On-Write mapping.
+pub const PTE_SW_COW: u64 = 1 << 55;
+/// Software bit: shared zero page mapping.
+pub const PTE_SW_ZERO: u64 = 1 << 56;
+/// MAIR attribute index for normal write-back cacheable memory (index 1).
+pub const PTE_ATTR_NORMAL: u64 = 1 << 2;
+/// AP[2:1] = 0b01: EL0 RW, EL1 RW.
+pub const PTE_AP_USER_RW: u64 = 0b01 << 6;
+/// AP[2:1] = 0b11: EL0 RO, EL1 RO.
+pub const PTE_AP_USER_RO: u64 = 0b11 << 6;
+/// Mask for the physical address field (bits [47:12]).
+pub const PTE_ADDR_MASK: u64 = 0x0000_FFFF_FFFF_F000;
+/// Threshold above which a `TlbBatch` upgrades to a full ASID flush.
+pub const TLB_FULL_ASID_THRESHOLD: usize = 64;
+
+/// Decoded flags of a leaf L3 page-table entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PteFlags {
+    pub read: bool,
+    pub write: bool,
+    pub exec: bool,
+    pub cow: bool,
+    pub zero: bool,
+}
+
+impl PteFlags {
+    /// Convert a [`VmaProt`] into leaf PTE flags.
+    pub const fn from_prot(prot: VmaProt, cow: bool, zero: bool) -> Self {
+        Self {
+            read: prot.is_read(),
+            write: prot.is_write() && !cow && !zero,
+            exec: prot.is_exec(),
+            cow,
+            zero,
+        }
+    }
+}
+
+/// Extract L0, L1, L2, L3 indices (9 bits each) for a 48-bit virtual address.
+#[inline]
+pub const fn va_indices(va: u64) -> [usize; 4] {
+    [
+        ((va >> 39) & 0x1FF) as usize,
+        ((va >> 30) & 0x1FF) as usize,
+        ((va >> 21) & 0x1FF) as usize,
+        ((va >> 12) & 0x1FF) as usize,
+    ]
+}
+
+/// Encode an L3 leaf page-table entry for `phys` with `flags`.
+pub const fn encode_leaf_pte(phys: u64, flags: PteFlags) -> u64 {
+    if !flags.read && !flags.write && !flags.exec {
+        return 0;
+    }
+    let mut pte = (phys & PTE_ADDR_MASK)
+        | PTE_VALID
+        | PTE_TABLE_OR_PAGE
+        | PTE_ATTR_NORMAL
+        | PTE_SH_INNER
+        | PTE_AF
+        | PTE_NG
+        | PTE_PXN;
+    if flags.write {
+        pte |= PTE_AP_USER_RW;
+    } else {
+        pte |= PTE_AP_USER_RO;
+    }
+    if !flags.exec {
+        pte |= PTE_UXN;
+    }
+    if flags.cow {
+        pte |= PTE_SW_COW;
+    }
+    if flags.zero {
+        pte |= PTE_SW_ZERO;
+    }
+    pte
+}
+
+/// Decode a valid L3 leaf PTE into `(phys_addr, PteFlags)`.
+pub const fn decode_leaf_pte(pte: u64) -> Option<(u64, PteFlags)> {
+    if (pte & PTE_VALID) == 0 || (pte & PTE_TABLE_OR_PAGE) == 0 {
+        return None;
+    }
+    let phys = pte & PTE_ADDR_MASK;
+    let ap = (pte >> 6) & 0b11;
+    let write = ap == 0b01;
+    let exec = (pte & PTE_UXN) == 0;
+    let cow = (pte & PTE_SW_COW) != 0;
+    let zero = (pte & PTE_SW_ZERO) != 0;
+    Some((
+        phys,
+        PteFlags {
+            read: true,
+            write,
+            exec,
+            cow,
+            zero,
+        },
+    ))
+}
+
+/// Batched TLB invalidation collector for a single address space.
+#[derive(Default)]
+pub struct TlbBatch {
+    addrs: Vec<u64>,
+    full_asid: bool,
+    deferred_free: Vec<u64>,
+}
+
+impl TlbBatch {
+    pub const fn new() -> Self {
+        Self {
+            addrs: Vec::new(),
+            full_asid: false,
+            deferred_free: Vec::new(),
+        }
+    }
+
+    /// Record a page VA whose mapping changed.
+    pub fn add_page(&mut self, va: u64) {
+        if self.full_asid {
+            return;
+        }
+        if self.addrs.len() >= TLB_FULL_ASID_THRESHOLD {
+            self.addrs.clear();
+            self.full_asid = true;
+            return;
+        }
+        self.addrs.push(va & !PAGE_MASK);
+    }
+
+    /// Queue a physical frame address to be freed only after TLB shootdown.
+    pub fn defer_free_phys(&mut self, phys: u64) {
+        self.deferred_free.push(phys & !PAGE_MASK);
+    }
+
+    /// Force a full ASID invalidation.
+    pub fn mark_full_asid(&mut self) {
+        self.addrs.clear();
+        self.full_asid = true;
+    }
+
+    pub fn is_full_asid(&self) -> bool {
+        self.full_asid
+    }
+
+    pub fn addrs(&self) -> &[u64] {
+        &self.addrs
+    }
+
+    pub fn take_deferred_free(&mut self) -> Vec<u64> {
+        core::mem::take(&mut self.deferred_free)
+    }
+
+    /// Issue inner-shareable TLB invalidations for this batch.
+    pub fn flush(&mut self, asid: u16) {
+        flush_tlb_entries(asid, self.full_asid, &self.addrs);
+        self.addrs.clear();
+        self.full_asid = false;
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+fn flush_tlb_entries(asid: u16, full_asid: bool, addrs: &[u64]) {
+    if !full_asid && addrs.is_empty() {
+        return;
+    }
+    let asid_bits = (asid as u64) << 48;
+    // SAFETY: DSB/TLBI/ISB only affect TLB coherency for the given ASID.
+    unsafe {
+        core::arch::asm!("dsb ishst", options(nostack, preserves_flags));
+        if full_asid {
+            core::arch::asm!("tlbi aside1is, {x}", x = in(reg) asid_bits, options(nostack, preserves_flags));
+        } else {
+            for &va in addrs {
+                let operand = asid_bits | ((va >> 12) & 0x0000_0FFF_FFFF_FFFF);
+                core::arch::asm!("tlbi vae1is, {x}", x = in(reg) operand, options(nostack, preserves_flags));
+            }
+        }
+        core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+fn flush_tlb_entries(_asid: u16, _full_asid: bool, _addrs: &[u64]) {}
+
+/// Perform `CTR_EL0`-aware D-cache clean to PoU and I-cache invalidation
+/// for one 4 KiB executable page at kernel virtual address `kvirt`.
+#[cfg(target_arch = "aarch64")]
+pub fn sync_icache_page(kvirt: u64) {
+    let ctr: u64;
+    // SAFETY: CTR_EL0 is a read-only EL1/EL0 identification register.
+    unsafe {
+        core::arch::asm!("mrs {ctr}, ctr_el0", ctr = out(reg) ctr, options(nostack, preserves_flags));
+    }
+    let dline = 4u64 << ((ctr >> 16) & 0xF);
+    let iline = 4u64 << (ctr & 0xF);
+    let start = kvirt & !PAGE_MASK;
+    let end = start + PAGE_SIZE;
+
+    let mut addr = start;
+    while addr < end {
+        // SAFETY: `kvirt` points to a valid mapped 4 KiB RAM page.
+        unsafe {
+            core::arch::asm!("dc cvau, {a}", a = in(reg) addr, options(nostack, preserves_flags));
+        }
+        addr += dline;
+    }
+    // SAFETY: Barrier orders D-cache clean before I-cache invalidation.
+    unsafe {
+        core::arch::asm!("dsb ish", options(nostack, preserves_flags));
+    }
+    addr = start;
+    while addr < end {
+        // SAFETY: `kvirt` points to a valid mapped 4 KiB RAM page.
+        unsafe {
+            core::arch::asm!("ic ivau, {a}", a = in(reg) addr, options(nostack, preserves_flags));
+        }
+        addr += iline;
+    }
+    // SAFETY: Barrier ensures instruction fetch observes invalidated lines.
+    unsafe {
+        core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags));
+    }
+}
+
+#[cfg(not(target_arch = "aarch64"))]
+pub fn sync_icache_page(_kvirt: u64) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn leaf_pte_roundtrip() {
+        let prot = VmaProt::from_bits(VmaProt::READ.bits() | VmaProt::EXEC.bits());
+        let flags = PteFlags::from_prot(prot, false, false);
+        let pte = encode_leaf_pte(0x0040_2000, flags);
+        let (phys, decoded) = decode_leaf_pte(pte).expect("valid pte");
+        assert_eq!(phys, 0x0040_2000);
+        assert!(decoded.read);
+        assert!(!decoded.write);
+        assert!(decoded.exec);
+        assert!(!decoded.cow);
+    }
+
+    #[test]
+    fn va_indices_split_48bit_address() {
+        let va = 0x0000_0001_0020_3000_u64;
+        assert_eq!(va_indices(va), [0, 4, 1, 3]);
+    }
+
+    #[test]
+    fn tlb_batch_upgrades_to_full_asid() {
+        let mut batch = TlbBatch::new();
+        for i in 0..(TLB_FULL_ASID_THRESHOLD + 2) {
+            batch.add_page((i as u64) * PAGE_SIZE);
+        }
+        assert!(batch.is_full_asid());
+        assert!(batch.addrs().is_empty());
+    }
+}

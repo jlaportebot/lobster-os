@@ -22,6 +22,7 @@ pub mod console;
 pub mod ipc;
 pub mod klog;
 pub mod memory;
+pub mod mm;
 pub mod net;
 pub mod panic_handler;
 #[cfg(target_arch = "aarch64")]
