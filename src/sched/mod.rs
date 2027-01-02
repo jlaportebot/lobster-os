@@ -1078,7 +1078,6 @@ pub unsafe fn do_context_switch() {
         if let Some(regs) = next_regs {
             restore_context(&regs);
         }
-        }
     }
     // If no ready task, current task continues
 }
