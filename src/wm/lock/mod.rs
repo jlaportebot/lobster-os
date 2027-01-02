@@ -95,7 +95,6 @@ fn hide() {
     ACTIVE.store(false, Ordering::Release);
     crate::wm::compositor::mark_full_redraw();
     crate::wm::dirty::mark();
-    #[cfg(feature = "qemu_raspi5b")]
     crate::wm::scene::damage_all();
 }
 

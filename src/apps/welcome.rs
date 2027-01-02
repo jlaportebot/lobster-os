@@ -15,7 +15,7 @@ const WELCOME_MARKER: &str = "/etc/lobster_welcome_seen";
 const WELCOME_TITLE: &str = "Welcome to LobsterOS";
 /// Outer window size.
 const WELCOME_W: u32 = 500;
-const WELCOME_H: u32 = 350;
+const WELCOME_H: u32 = 356;
 
 /// Check if the welcome window has already been shown
 pub fn is_welcome_seen() -> bool {
@@ -54,7 +54,6 @@ pub fn init() {
 }
 
 /// Layout of the welcome content inside the client area (client-local).
-#[cfg(any(test, feature = "qemu_raspi5b"))]
 mod layout {
     /// Padding around the content.
     pub const PAD: u32 = 24;
@@ -94,7 +93,6 @@ mod layout {
     }
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 mod view {
     use super::{layout, window, WELCOME_TITLE};
     use crate::display::fb::FramebufferInfo;
@@ -232,7 +230,6 @@ mod view {
     }
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 pub use view::render_to_windows;
 
 #[cfg(all(test, feature = "std"))]
@@ -246,7 +243,7 @@ mod tests {
 
     #[test]
     fn button_sits_inside_the_client_area_at_the_bottom_right() {
-        let (cw, ch) = (WELCOME_W - 4, WELCOME_H - 28);
+        let (cw, ch) = (WELCOME_W - 4, WELCOME_H - 34);
         let (x, y, w, h) = layout::button(cw, ch);
         assert!(x + w <= cw && y + h <= ch);
         assert!(x > cw / 2 && y > ch / 2);
@@ -254,7 +251,7 @@ mod tests {
 
     #[test]
     fn tip_rows_do_not_overlap_each_other_or_the_button() {
-        let (cw, ch) = (WELCOME_W - 4, WELCOME_H - 28);
+        let (cw, ch) = (WELCOME_W - 4, WELCOME_H - 34);
         for i in 0..layout::TIP_COUNT - 1 {
             let (_, y) = layout::tip_origin(i);
             let (_, next) = layout::tip_origin(i + 1);

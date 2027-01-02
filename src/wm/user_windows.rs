@@ -300,7 +300,7 @@ pub fn sys_win_create(x: u64, y: u64, w: u64, h: u64, title_ptr: u64) -> u64 {
             // Register a WM window so it gets chrome + input like any app
             let t = core::str::from_utf8(&slot.title[..tlen]).unwrap_or("EL0 App");
             slot.wm_id =
-                crate::wm::window::create(x as u32, y as u32, w as u32 + 8, h as u32 + 34, t);
+                crate::wm::window::create(x as u32, y as u32, w as u32 + 8, h as u32 + 40, t);
             crate::wm::dirty::mark();
             return (slot_index(slot) + 1) as u64; // 1-based id
         }
@@ -509,11 +509,11 @@ pub fn hit_test(sx: u32, sy: u32) -> Option<(u64, u32, u32, bool)> {
                 continue;
             }
             let id = (i + 1) as u64;
-            // Frame chrome: border (2px) + title bar (24px)
-            if sx < wx + 2 || sy < wy + 26 {
+            let (left, top) = crate::wm::window_frame::client_origin(wx, wy);
+            if sx < left || sy < top {
                 return Some((id, 0, 0, false));
             }
-            let (cx, cy) = (sx - (wx + 2), sy - (wy + 26));
+            let (cx, cy) = (sx - left, sy - top);
             if cx >= slot.buf_w || cy >= slot.buf_h {
                 return Some((id, 0, 0, false));
             }

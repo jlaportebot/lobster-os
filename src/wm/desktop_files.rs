@@ -116,26 +116,13 @@ pub fn open_path(path: &str, is_dir: bool) {
     crate::wm::compositor::mark_full_redraw();
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 fn open_image(path: &str) {
     if let Err(err) = crate::apps::image_viewer::open_image(path) {
         crate::wm::notifications::error("Images", err);
     }
 }
 
-#[cfg(not(feature = "qemu_raspi5b"))]
-fn open_image(path: &str) {
-    open_text(path);
-}
-
-#[cfg(feature = "qemu_raspi5b")]
 fn open_text(path: &str) {
     // A failure is reported to the user by the editor.
     let _ = crate::apps::editor::open_file(path);
-}
-
-/// The tabbed editor only exists in the QEMU/GUI build.
-#[cfg(not(feature = "qemu_raspi5b"))]
-fn open_text(path: &str) {
-    crate::println!("[desktop] no editor in this build for {}", path);
 }

@@ -22,6 +22,8 @@ pub struct Config {
     /// Fit mode for a picture wallpaper (`fill`, `fit`, `center`, `stretch`).
     pub wallpaper_mode: String,
     pub large_text: bool,
+    /// Window animations are off.
+    pub reduced_motion: bool,
     pub clock_24h: bool,
     /// Output volume in percent, 0..=100.
     pub volume: u32,
@@ -36,6 +38,7 @@ impl Default for Config {
             wallpaper: String::from("Nord Dusk"),
             wallpaper_mode: String::from("fill"),
             large_text: false,
+            reduced_motion: false,
             clock_24h: true,
             volume: 70,
             muted: false,
@@ -80,6 +83,9 @@ fn apply(config: &mut Config, key: &str, value: &str) {
         "wallpaper" if !value.is_empty() => config.wallpaper = String::from(value),
         "wallpaper_mode" => config.wallpaper_mode = parse_wallpaper_mode(value),
         "large_text" => config.large_text = parse_bool(value).unwrap_or(config.large_text),
+        "reduced_motion" => {
+            config.reduced_motion = parse_bool(value).unwrap_or(config.reduced_motion);
+        }
         "clock_24h" => config.clock_24h = parse_bool(value).unwrap_or(config.clock_24h),
         "volume" => match value.parse::<u32>() {
             Ok(v) if v <= MAX_VOLUME => config.volume = v,
@@ -115,7 +121,7 @@ pub fn serialize(config: &Config) -> String {
         ThemeId::Light => "light",
     };
     alloc::format!(
-        "# LobsterOS settings\ntheme={}\naccent={:#010x}\nwallpaper={}\nwallpaper_mode={}\nlarge_text={}\nclock_24h={}\nvolume={}\nmuted={}\n",
+        "# LobsterOS settings\ntheme={}\naccent={:#010x}\nwallpaper={}\nwallpaper_mode={}\nlarge_text={}\nclock_24h={}\nvolume={}\nmuted={}\nreduced_motion={}\n",
         theme,
         config.accent,
         config.wallpaper,
@@ -123,7 +129,8 @@ pub fn serialize(config: &Config) -> String {
         config.large_text,
         config.clock_24h,
         config.volume,
-        config.muted
+        config.muted,
+        config.reduced_motion
     )
 }
 #[cfg(all(test, feature = "std"))]
@@ -138,6 +145,7 @@ mod tests {
             wallpaper: String::from("Deep Ocean"),
             wallpaper_mode: String::from("fill"),
             large_text: true,
+            reduced_motion: true,
             clock_24h: false,
             volume: 35,
             muted: true,
@@ -228,6 +236,7 @@ pub fn snapshot() -> Config {
         clock_24h: crate::clock::use_24_hour(),
         volume: crate::wm::tray_popups::volume_level(),
         muted: super::sound::is_muted(),
+        reduced_motion: crate::wm::config::reduced_motion(),
     }
 }
 
@@ -257,6 +266,7 @@ pub fn apply_config(config: &Config) {
     crate::clock::set_use_24_hour(config.clock_24h);
     super::sound::set_volume(config.volume);
     super::sound::set_muted(config.muted);
+    crate::wm::config::set_reduced_motion(config.reduced_motion);
     LOADING.store(false, Ordering::Relaxed);
 }
 

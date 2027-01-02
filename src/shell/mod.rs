@@ -581,14 +581,17 @@ fn cmd_frametimes(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) -> i32 {
     let report = frame_probe::report();
     let (interval, work) = (report.interval, report.work);
     out.puts(&alloc::format!(
-        "frametimes: n={} interval_us p50={} p95={} max={} work_us p50={} p95={} max={}\r\n",
+        "frametimes: n={} interval_us p50={} p95={} max={} work_us p50={} p95={} max={} painted_px p50={} p95={} max={}\r\n",
         report.frames,
         interval.p50,
         interval.p95,
         interval.max,
         work.p50,
         work.p95,
-        work.max
+        work.max,
+        report.painted.p50,
+        report.painted.p95,
+        report.painted.max
     ));
     0
 }
@@ -1590,8 +1593,8 @@ fn cmd_clear(out: &ShellOut) {
 /// pointer position. Format:
 ///   cursor: shape=<arrow|ibeam|hand|busy|resize_ew|resize_ns|resize_nwse|resize_nesw> hotspot=<x>,<y> pos=<x>,<y>
 fn cmd_cursor(out: &ShellOut) {
-    let shape = crate::wm::compositor::cursor_shape();
-    let (hx, hy) = crate::wm::compositor::cursor_hotspot();
+    let shape = crate::wm::cursor::cursor_shape();
+    let (hx, hy) = crate::wm::cursor::cursor_hotspot();
     let (px, py) = crate::wm::input::cursor_pos();
     out.puts(&alloc::format!(
         "cursor: shape={} hotspot={},{}, pos={},{}\r\n",
@@ -2307,7 +2310,7 @@ fn cmd_dns(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
 #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
 fn cmd_wm(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
     if argc < 2 {
-        out.puts("Usage: wm <info|theme|composite|wallpaper>\r\n");
+        out.puts("Usage: wm <info|theme|wallpaper>\r\n");
         return;
     }
     match args[1] {
@@ -2337,17 +2340,13 @@ fn cmd_wm(args: [&str; MAX_ARGS], argc: usize, out: &ShellOut) {
             let name = crate::wm::theme::current_name();
             out.puts(&alloc::format!("Current theme: {}\r\n", name));
         }
-        "composite" => {
-            crate::wm::compositor::composite();
-            out.puts("Composited.\r\n");
-        }
         "wallpaper" => {
             out.puts(&alloc::format!(
                 "{}\r\n",
                 crate::wm::wallpaper::shell_command(&args[1..argc])
             ));
         }
-        _ => Uart10::puts("Usage: wm <info|theme|composite|wallpaper>\\r\\r\\n"),
+        _ => Uart10::puts("Usage: wm <info|theme|wallpaper>\\r\\r\\n"),
     }
 }
 

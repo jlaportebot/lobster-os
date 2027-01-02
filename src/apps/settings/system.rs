@@ -64,7 +64,6 @@ pub const fn machine() -> &'static str {
 /// Network link description for the Network page.
 #[must_use]
 pub fn link_status() -> &'static str {
-    #[cfg(feature = "qemu_raspi5b")]
     {
         if crate::drivers::lobster_net::is_available() {
             return "Connected through the host";
