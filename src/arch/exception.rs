@@ -315,9 +315,7 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             if n < 5 {
                 crate::println!("[irq] timer tick #{}", n);
             }
-            if crate::platform::board().is_qemu_compat() {
-                crate::arch::timer::Timer::handle_arch_timer_irq();
-            } else {
+            if !crate::platform::board().is_qemu_compat() {
                 crate::arch::timer::Timer::handle_irq();
             }
             // Drive scheduler from timer tick
