@@ -100,6 +100,16 @@ pub fn classify_fault(mm: &Mm, addr: u64, kind: FaultKind, is_cow_present: bool)
     }
 }
 
+/// Map a classified [`FaultAction`] to its high-level [`FaultResult`].
+pub const fn action_result(action: FaultAction) -> FaultResult {
+    match action {
+        FaultAction::SegvMapErr => FaultResult::SigSegvMapErr,
+        FaultAction::SegvAccErr => FaultResult::SigSegvAccErr,
+        FaultAction::BusError => FaultResult::SigBus,
+        _ => FaultResult::Handled,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

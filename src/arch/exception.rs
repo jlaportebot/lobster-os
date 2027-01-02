@@ -183,30 +183,32 @@ pub unsafe extern "C" fn handle_sync_exception_el0(
         }
         EC_DATA_ABORT_LOW => {
             let wnr = (iss >> 6) & 1;
-            let access_type = if wnr != 0 { "write" } else { "read" };
-            println!(
-                "[exception] EL0 Data Abort ({}) at ELR={:#018x} FAR={:#018x}",
-                access_type, elr, far
-            );
-            // Route to page fault handler
             let is_write = wnr != 0;
+            let kind = if is_write {
+                crate::mm::fault::FaultKind::Write
+            } else {
+                crate::mm::fault::FaultKind::Read
+            };
+            println!(
+                "[exception] EL0 Data Abort ({:?}) at ELR={:#018x} FAR={:#018x}",
+                kind, elr, far
+            );
             if !crate::sched::process::handle_page_fault(far, is_write) {
-                // Could not handle - kill the process and return to kernel
                 println!(
-                    "[exception] Unhandled page fault, killing PID {}",
+                    "[exception] Unhandled page fault (SIGSEGV), killing PID {}",
                     sched::current_pid()
                 );
-                sched::kill_current_and_exit(-1);
+                sched::kill_current_and_exit(-11);
             }
         }
         EC_INSN_ABORT_LOW => {
+            let kind = crate::mm::fault::FaultKind::Exec;
             println!(
-                "[exception] EL0 Instruction Abort at ELR={:#018x} FAR={:#018x}",
-                elr, far
+                "[exception] EL0 Instruction Abort ({:?}) at ELR={:#018x} FAR={:#018x}",
+                kind, elr, far
             );
-            // This could be a page fault on instruction fetch
             if !crate::sched::process::handle_page_fault(far, false) {
-                sched::kill_current_and_exit(-1);
+                sched::kill_current_and_exit(-11);
             }
         }
         EC_PC_ALIGN | EC_SP_ALIGN => {
