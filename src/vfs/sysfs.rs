@@ -65,8 +65,6 @@ struct SysFsInner {
 
 /// A `/sys` file system instance holding a tree of generated attributes.
 pub struct SysFs {
-    dev: u64,
-    cache: Arc<PageCache>,
     root: Arc<Inode>,
     inner: Arc<Spinlock<SysFsInner>>,
 }
@@ -98,12 +96,7 @@ impl SysFs {
                 max_pages: 0,
             },
         );
-        Arc::new(SysFs {
-            dev,
-            cache,
-            root,
-            inner,
-        })
+        Arc::new(SysFs { root, inner })
     }
 
     /// Register an attribute at a relative slash-separated path such as

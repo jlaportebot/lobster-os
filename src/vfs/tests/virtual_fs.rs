@@ -36,7 +36,14 @@ fn make_vfs() -> (Vfs, Arc<PageCache>) {
         Box::new(HeapFrames::new(TEST_CACHE_BYTES / 4096)),
         Arc::new(ZeroClock),
     );
-    let root = TmpFs::new(cache.clone(), Limits::default(), 0o755);
+    let root = TmpFs::new(
+        cache.clone(),
+        Limits {
+            pages: 64,
+            inodes: 64,
+        },
+        0o755,
+    );
     let vfs = Vfs::new(
         cache.clone(),
         root,
