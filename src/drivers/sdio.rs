@@ -22,7 +22,7 @@ use crate::memory::devmap::{mmio, SDIO2_PHYS};
 const SDIO2_VIRT_BASE: u64 = mmio(SDIO2_PHYS);
 
 /// GIC SPI number for SDIO2 on BCM2712
-const SDIO2_IRQ: u32 = 274;
+pub const SDIO2_IRQ: crate::arch::gic::SpiId = crate::arch::gic::SpiId(274);
 
 // ─── Clock frequencies ──────────────────────────────────────────────
 const EXTFREQ: u32 = 200_000_000; // External clock (200 MHz on Pi 5)
@@ -950,7 +950,7 @@ pub unsafe fn handle_interrupt() {
     reg_write(INTERRUPT, irpts);
 
     // Acknowledge GIC
-    Gic::end_of_interrupt(SDIO2_IRQ);
+    Gic::end_of_interrupt(SDIO2_IRQ.intid().0);
 }
 
 // ─── Public API ─────────────────────────────────────────────────────
@@ -963,11 +963,11 @@ pub unsafe fn init() -> Result<(), SdioError> {
     configure_gpio_pins();
 
     // 2. Register GIC interrupt handler
-    Gic::set_config(SDIO2_IRQ, 0b10); // Edge-triggered
-    Gic::set_priority(SDIO2_IRQ, 0xA0); // Medium-high priority
-    Gic::set_target(SDIO2_IRQ, 0x01); // Route to core 0
+    Gic::set_config(SDIO2_IRQ.intid(), 0b10); // Edge-triggered
+    Gic::set_priority(SDIO2_IRQ.intid(), 0xA0); // Medium-high priority
+    Gic::set_target(SDIO2_IRQ.intid(), 0x01); // Route to core 0
     Gic::enable_spi(SDIO2_IRQ);
-    crate::println!("[sdio] GIC SPI {} registered", SDIO2_IRQ);
+    crate::println!("[sdio] GIC SPI {} registered", SDIO2_IRQ.0);
 
     // 3. Reset the SDIO controller
     controller_reset();

@@ -157,7 +157,7 @@ pub fn poll() -> bool {
     // On QEMU, the UART RX interrupt (SPI 121) doesn't fire reliably.
     // Poll the UART directly for input bytes instead.
     // One line at a time: what follows it stays in the FIFO until the next call.
-    serial_input::take_input(crate::drivers::uart::Uart10::read_byte_nb);
+    serial_input::take_input(crate::drivers::console_rx::read_byte);
 
     let mut line_buf = [0u8; MAX_CMD_LEN];
     // has_line() distinguishes "no complete line yet" from "an empty line

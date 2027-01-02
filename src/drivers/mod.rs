@@ -5,6 +5,7 @@ pub mod audio;
 pub mod audio_mixer;
 #[cfg(target_arch = "aarch64")]
 pub mod bluetooth;
+pub mod console_rx;
 #[cfg(target_arch = "aarch64")]
 pub mod emmc;
 #[cfg(target_arch = "aarch64")]

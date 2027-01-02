@@ -8,9 +8,11 @@ use crate::usb::hid;
 use crate::wm::{cursor, input, lock};
 
 /// True when the greeter should be shown at boot: more than one login
-/// account, or any login account protected by a password.
+/// account, any login account protected by a password, or first-boot setup
+/// marker `/etc/lobster/needs-setup` is present.
 pub fn needed() -> bool {
-    lock::greeter_needed()
+    let needs_setup = crate::vfs::api::stat("/etc/lobster/needs-setup").is_some();
+    needs_setup || lock::greeter_needed()
 }
 
 fn feed(event: hid::HidEvent) {
@@ -23,6 +25,20 @@ pub fn run() {
     let info = fb::get_info();
     if info.width == 0 {
         return;
+    }
+    if crate::vfs::api::stat("/etc/lobster/needs-setup").is_some() {
+        crate::apps::setup_wizard::start_interactive();
+        crate::apps::setup_wizard::draw(&info);
+        while crate::apps::setup_wizard::is_active() {
+            let mut changed = false;
+            while let Some(event) = hid::poll() {
+                changed |= crate::apps::setup_wizard::handle_hid_event(event);
+            }
+            if changed && crate::apps::setup_wizard::is_active() {
+                crate::apps::setup_wizard::draw(&info);
+            }
+            core::hint::spin_loop();
+        }
     }
     lock::begin_boot_greeter();
     crate::println!("[greeter] waiting for login");

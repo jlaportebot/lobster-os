@@ -21,6 +21,7 @@ pub mod ops;
 pub mod paths;
 pub mod properties;
 mod render;
+pub mod search;
 pub mod selection;
 pub mod state;
 pub mod targets;

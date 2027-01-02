@@ -356,11 +356,6 @@ pub fn handle_timer_irq() {
 
     // Drive scheduler
     crate::sched::on_timer_tick();
-
-    // Drive SMP per-core timer accounting
-    let core_id = crate::smp::current_core_id() as usize;
-    crate::smp::runqueue::on_core_timer_tick(core_id);
-    crate::smp::balance::on_timer_tick();
 }
 
 /// Handle spurious interrupt

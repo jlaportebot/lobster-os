@@ -523,11 +523,11 @@ mod tests {
     #[test]
     fn ctrl_c_during_a_job_discards_the_hidden_text() {
         let _guard = crate::test_support::serial_guard();
-        assert!(crate::sched::preempt::foreground_start(4242));
+        assert!(crate::sched::foreground::foreground_start(4242));
         set_line_for_test("rm /sd/x");
         cancel_line();
         let left = current_line();
-        crate::sched::preempt::foreground_reset();
+        crate::sched::foreground::foreground_reset();
         assert_eq!(left, "");
     }
 

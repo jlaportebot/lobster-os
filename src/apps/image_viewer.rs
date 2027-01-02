@@ -34,11 +34,21 @@ impl ImageViewer {
 
     /// Load a BMP image from VFS
     pub fn load_bmp(&mut self, path: &str) -> Result<(), &'static str> {
+        self.load_file(path)
+    }
+
+    /// Load and decode a PNG, JPEG, or BMP file from the VFS.
+    pub fn load_file(&mut self, path: &str) -> Result<(), &'static str> {
+        let data = crate::vfs::api::read_file(path).map_err(|_| "failed to read image file")?;
+        self.load_bytes(path, &data)
+    }
+
+    /// Decode PNG, JPEG, or BMP bytes held in memory.
+    pub fn load_bytes(&mut self, path: &str, data: &[u8]) -> Result<(), &'static str> {
+        let img = decode_any(data).map_err(image_error_str)?;
         self.file_path = String::from(path);
-        // BMP loading would use VFS read
-        // For now, set a placeholder size
-        self.image_w = 320;
-        self.image_h = 240;
+        self.image_w = img.width;
+        self.image_h = img.height;
         Ok(())
     }
 
@@ -247,11 +257,72 @@ pub mod bmp_view {
 
     static mut IMAGE: Option<BmpImage> = None;
     static mut SOURCE: alloc::string::String = alloc::string::String::new();
+    static DIALOG: crate::sync::Spinlock<Option<crate::wm::file_dialog::FileDialog>> =
+        crate::sync::Spinlock::new(None);
 
-    /// Load a BMP from disk into the viewer (creates the window if needed).
+    /// Open the modal Open File dialog for Image Viewer.
+    pub fn open_dialog(dir: &str) {
+        let mut dlg = crate::wm::file_dialog::FileDialog::new(
+            crate::wm::file_dialog::DialogMode::Open,
+            dir,
+            "",
+        );
+        dlg.populate_from_vfs(dir);
+        *DIALOG.lock() = Some(dlg);
+        crate::wm::dirty::mark();
+    }
+
+    /// Handle one HID scancode when Image Viewer is the focused window.
+    pub fn handle_key(scancode: u8) -> bool {
+        use crate::usb::hid;
+        use crate::wm::file_dialog::DialogAction;
+        if window::get_title(window::focused_id()) != super::APP_NAME {
+            return false;
+        }
+        const SC_O: u8 = 0x18;
+        let action = {
+            let mut guard = DIALOG.lock();
+            match guard.as_mut() {
+                Some(dlg) => {
+                    let act = dlg.handle_key(scancode, hid::shift_held());
+                    if matches!(act, DialogAction::NavigateDir(_)) {
+                        if let DialogAction::NavigateDir(ref dir) = act {
+                            dlg.populate_from_vfs(dir);
+                        }
+                    } else if !matches!(act, DialogAction::None) {
+                        *guard = None;
+                    }
+                    Some(act)
+                }
+                None => None,
+            }
+        };
+        if let Some(act) = action {
+            if let DialogAction::OpenFile(path) = act {
+                if let Err(err) = open(&path) {
+                    let msg = alloc::format!("{path}: {err}");
+                    crate::wm::notifications::error(super::APP_NAME, &msg);
+                }
+            }
+            crate::wm::dirty::mark();
+            return true;
+        }
+        if hid::ctrl_held() && scancode == SC_O {
+            open_dialog(&crate::users::home_path());
+            return true;
+        }
+        false
+    }
+
+    /// Load a PNG, JPEG, or BMP from disk into the viewer (creates the window if needed).
     pub fn open(path: &str) -> Result<(), &'static str> {
         let data = crate::vfs::api::read_file(path).map_err(|_| "cannot read file")?;
-        let img = parse_bmp(&data).ok_or("unsupported format (need 24/32-bit BMP)")?;
+        let decoded = super::decode_any(&data).map_err(super::image_error_str)?;
+        let img = BmpImage {
+            width: decoded.width,
+            height: decoded.height,
+            pixels: decoded.pixels,
+        };
         unsafe {
             IMAGE = Some(img);
             SOURCE = alloc::string::String::from(path);
@@ -320,10 +391,74 @@ pub mod bmp_view {
                 }
             }
         }
+        if let Some(dlg) = DIALOG.lock().as_ref() {
+            let dw = cw.min(480);
+            let dh = ch.min(320);
+            let dx = cx + (cw.saturating_sub(dw)) / 2;
+            let dy = cy + (ch.saturating_sub(dh)) / 2;
+            crate::wm::file_dialog_draw::draw(fb, dlg, dx, dy, dw, dh);
+        }
     }
 }
 
-/// Shell: load a BMP into the viewer.
+/// Shell: load an image into the viewer.
 pub fn open_image(path: &str) -> Result<(), &'static str> {
     bmp_view::open(path)
+}
+
+/// Keyboard routing for the focused Image Viewer window.
+pub fn handle_key(scancode: u8) -> bool {
+    bmp_view::handle_key(scancode)
+}
+
+/// Decode a PNG, JPEG, or uncompressed 24/32-bit BMP image held in memory.
+pub fn decode_any(
+    data: &[u8],
+) -> Result<crate::display::image::Image, crate::display::image::ImageError> {
+    if data.starts_with(b"BM") {
+        let bmp = bmp_view::parse_bmp(data)
+            .ok_or(crate::display::image::ImageError::Corrupt("invalid BMP"))?;
+        return Ok(crate::display::image::Image {
+            width: bmp.width,
+            height: bmp.height,
+            pixels: bmp.pixels,
+        });
+    }
+    crate::display::image::decode(data)
+}
+
+fn image_error_str(err: crate::display::image::ImageError) -> &'static str {
+    use crate::display::image::ImageError;
+    match err {
+        ImageError::NotRecognised => "unrecognised image format",
+        ImageError::Truncated => "truncated image file",
+        ImageError::Corrupt(msg) => msg,
+        ImageError::Unsupported(msg) => msg,
+        ImageError::TooLarge => "image too large",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn round_trips_png_encode_output() {
+        let pixels = alloc::vec![0xFFFF0000u32, 0xFF00FF00, 0xFF0000FF, 0xFFFFFFFF];
+        let png = crate::display::png_encode::encode_argb(2, 2, &pixels);
+        let decoded = decode_any(&png).expect("png should decode");
+        assert_eq!(decoded.width, 2);
+        assert_eq!(decoded.height, 2);
+        assert_eq!(decoded.pixels.len(), 4);
+    }
+
+    #[test]
+    fn rejects_corrupt_header_and_bad_bmp() {
+        assert!(decode_any(b"NOT_AN_IMAGE").is_err());
+        assert!(decode_any(b"BMshort").is_err());
+        let mut viewer = ImageViewer::new();
+        assert!(viewer
+            .load_bytes("/sd/bad.png", b"\x89PNG\r\n\x1a\n")
+            .is_err());
+    }
 }

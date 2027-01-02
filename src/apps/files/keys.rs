@@ -10,6 +10,7 @@ const SC_BACKSPACE: u8 = 0x0E;
 const SC_ENTER: u8 = 0x1C;
 const SC_A: u8 = 0x1E;
 const SC_C: u8 = 0x2E;
+const SC_F: u8 = 0x21;
 const SC_X: u8 = 0x2D;
 const SC_V: u8 = 0x2F;
 const SC_N: u8 = 0x31;
@@ -50,6 +51,13 @@ pub fn handle(st: &mut State, scancode: u8) -> bool {
     if st.props.is_some() {
         return close_props_key(st, scancode);
     }
+    if st.search.active && !ctrl && !alt {
+        let consumed = search_key(st, scancode, shift);
+        if consumed {
+            crate::wm::dirty::mark();
+        }
+        return consumed;
+    }
     let consumed = if ctrl {
         ctrl_key(st, scancode, shift)
     } else if alt {
@@ -70,10 +78,24 @@ fn ctrl_key(st: &mut State, scancode: u8, shift: bool) -> bool {
         SC_X => ops::copy_selection(st, true),
         SC_V => ops::paste(st),
         SC_N if shift => ops::ask_new(st, true),
+        SC_F => st.search.open(),
         SC_H => st.toggle_hidden_files(),
         _ => return false,
     }
     true
+}
+
+fn search_key(st: &mut State, scancode: u8, shift: bool) -> bool {
+    if scancode == SC_ESC {
+        st.search.clear();
+        return true;
+    }
+    if scancode == SC_ENTER {
+        st.search.active = false;
+        return true;
+    }
+    let ch = hid::scancode_to_ascii(scancode, shift);
+    st.search.field.key(scancode, ch, shift, false)
 }
 
 fn close_props_key(st: &mut State, scancode: u8) -> bool {

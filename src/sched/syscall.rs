@@ -1025,29 +1025,24 @@ fn sys_getrandom(buf_ptr: u64, len: usize, _flags: u32) -> u64 {
 // Classic process syscalls
 // ═══════════════════════════════════════════════
 
-/// sys_exit(code) — terminate the current process
-/// In cooperative (QEMU) mode: marks task as zombie and requests cooperative exit
-/// In preemptive mode: marks task as zombie and loops forever
+/// sys_exit(code) — terminate the current process and exit its kernel thread.
 fn sys_exit(code: i64) -> u64 {
-    println!("[syscall] exit({}) from PID {}", code, sched::current_pid());
-
     let pid = sched::current_pid();
+    println!("[syscall] exit({}) from PID {}", code, pid);
     if let Some(idx) = sched::find_task_index(pid) {
-        unsafe {
-            if let Some(ref mut task) = crate::sched::TASK_TABLE[idx] {
-                task.state = crate::sched::TaskState::Zombie;
-                task.exit_code = code;
-                crate::sched::set_coop_exit_code(code);
-                println!("[sched] PID {} exited with code {}", pid, code);
-            }
-        }
+        crate::sched::with_task_mut(idx, |task| {
+            task.state = crate::sched::TaskState::Zombie;
+            task.exit_code = code;
+            println!("[sched] PID {} exited with code {}", pid, code);
+        });
     }
-
-    // Request cooperative exit — the exception handler will set SPSR to EL1h
-    // so eret returns to kernel mode instead of EL0
-    crate::sched::request_cooperative_exit();
-
-    0 // exit doesn't really return, but we return 0 to satisfy the type
+    crate::sched::foreground::foreground_note_exit(pid, code);
+    crate::sched::notify_process_exit();
+    crate::sched::set_current_pid(0);
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    crate::sched::thread::exit();
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+    0
 }
 
 /// Most supplementary groups a process may hold.
@@ -1245,7 +1240,7 @@ fn end_keyboard_reader(pid: u64) -> u64 {
 fn read_uart_to_user(buf_ptr: u64, len: usize) -> u64 {
     let mut line = alloc::vec::Vec::new();
     while line.len() < len {
-        match crate::drivers::uart::Uart10::read_byte_nb() {
+        match crate::drivers::console_rx::read_byte() {
             Some(byte) if crate::drivers::serial_input::is_crlf_tail(byte) => {}
             Some(byte) => {
                 line.push(byte);
@@ -1295,51 +1290,12 @@ fn sys_getpid() -> u64 {
     sched::current_pid()
 }
 
-/// sys_sleep(ms) — sleep for N milliseconds
+/// sys_sleep(ms) — sleep for N milliseconds on the current thread.
 fn sys_sleep(ms: u64) {
-    // Cooperative mode (run_and_wait): the caller blocks, so make the
-    // wait REAL — advance the CNTVCT clock while keeping the desktop
-    // alive with WM ticks (~60fps). Preemptive mode falls back to a
-    // yield. KERNEL_RETURN_ADDR is only set while a cooperative
-    // run_and_wait trampoline owns the current task.
-    //
-    // S2: for BACKGROUND tasks (spawned with `&`), don't busy-wait at
-    // all — record the wake deadline and end the slice. The main loop
-    // keeps running (shell stays live) and resumes the task later.
-    if sched::coop_active() && sched::slice_mode_active() {
-        let now = crate::arch::ArchTimer::uptime_ms();
-        let pid = sched::current_pid();
-        if let Some(idx) = sched::find_task_index(pid) {
-            unsafe {
-                if let Some(ref mut task) = crate::sched::TASK_TABLE[idx] {
-                    task.wake_ms = now.saturating_add(ms);
-                    task.state = crate::sched::TaskState::Ready; // stays runnable
-                }
-            }
-        }
-        sched::request_slice_yield();
-        sched::request_cooperative_exit();
-        return;
-    }
-    if sched::coop_active() {
-        let start = crate::arch::ArchTimer::uptime_ms();
-        let mut now = start;
-        let mut last_tick_ms = start;
-        while now.saturating_sub(start) < ms {
-            if now.saturating_sub(last_tick_ms) >= 16 {
-                if crate::platform::board().is_qemu_compat() {
-                    crate::wm::tick();
-                }
-                last_tick_ms = now;
-            }
-            crate::arch::cpu::relax();
-            now = crate::arch::ArchTimer::uptime_ms();
-        }
-        return;
-    }
-    let target_tick = sched::tick_count() + (ms / sched::TICK_MS);
-    let _ = target_tick;
-    sched::yield_task();
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    let _ = crate::sched::wait::sleep(core::time::Duration::from_millis(ms));
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+    let _ = ms;
 }
 
 /// sys_fork() — create a child process
@@ -1493,13 +1449,9 @@ fn sys_kill(pid: u64, sig: u32) -> u64 {
         if pid != 0 && pid != my_pid {
             // Cross-process kill — check permission
             let my_uid = crate::security::sys_getuid();
-            let target_uid = unsafe {
-                crate::sched::TASK_TABLE
-                    .iter()
-                    .find(|t| t.as_ref().is_some_and(|t| t.pid as u64 == pid))
-                    .and_then(|t| t.as_ref().map(|t| t.uid))
-                    .unwrap_or(u32::MAX)
-            };
+            let target_uid = crate::sched::snapshot_of(pid as crate::sched::Pid)
+                .map(|t| t.uid)
+                .unwrap_or(u32::MAX);
             if my_uid != 0
                 && my_uid != target_uid
                 && !crate::security::has_capability(crate::security::CAP_KILL)

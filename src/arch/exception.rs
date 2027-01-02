@@ -216,85 +216,12 @@ pub unsafe extern "C" fn handle_sync_exception_el0(
             sched::kill_current_and_exit(-1);
         }
     }
-
-    // Centralized cooperative exit check — runs for ALL exception types.
-    // When set (by SYS_EXIT or kill_current_and_exit), the trap frame is
-    // rewritten to return to the kernel code that launched the process.
-    if crate::sched::cooperative_exit_pending() {
-        crate::sched::clear_cooperative_exit();
-        let is_slice = crate::sched::slice_yield_pending();
-        crate::sched::clear_slice_yield();
-        finish_cooperative_return(regs, elr, spsr, is_slice, None);
-    }
-}
-
-/// EL1h, all DAIF masked (M=0b0101, DAIF=0xF): the SPSR used to resume the
-/// kernel after a cooperative return.
-const SPSR_KERNEL_RESUME: u64 = 0x3C5;
-
-/// Trap-frame word index of ELR (byte offset 256). `regs` is `*mut u64`, so
-/// `add()` counts elements, not bytes.
-const FRAME_ELR_WORD: usize = 32;
-
-/// Trap-frame word index of SPSR (byte offset 264).
-const FRAME_SPSR_WORD: usize = 33;
-
-/// Rewrite the EL0 trap frame so the eret lands back in the kernel main
-/// loop (inside `run_and_wait`'s resume trampoline) instead of EL0.
-///
-/// For a slice end (`is_slice`) the EL0 context is persisted first so the
-/// next `run_and_wait` resumes the app exactly where it stopped, and the
-/// slice marker is returned; otherwise the exit code is returned and the
-/// task is parked. `fp` carries an FP/SIMD snapshot taken at IRQ entry
-/// (None when the vector registers are still the task's own).
-///
-/// # Safety
-/// `regs` must be null or the live trap frame on the exception stack.
-unsafe fn finish_cooperative_return(
-    regs: *mut u64,
-    elr: u64,
-    spsr: u64,
-    is_slice: bool,
-    fp: Option<&sched::FpSnapshot>,
-) {
-    // S3: hard-mask IRQs for the ELR/SPSR rewrite + eret window. The arch
-    // timer can otherwise land between the frame rewrite and the eret,
-    // producing a PSTATE.IL-class UNDEF loop at the IRQ vector body. The
-    // main loop re-enables IRQs after run_and_wait returns.
-    // SAFETY: masking DAIF is always sound at EL1.
-    unsafe {
-        core::arch::asm!("msr DAIFSet, #0xF");
-    }
-    let kr = crate::sched::kernel_return_address();
-    // SAFETY: caller guarantees `regs` is the live frame (or null).
-    unsafe {
-        if is_slice {
-            crate::sched::save_slice_frame(crate::sched::current_pid(), regs, elr, spsr, fp);
-        }
-        if regs.is_null() {
-            return;
-        }
-        // The resume trampoline returns this x0 to run_and_wait's caller.
-        *regs.add(0) = if is_slice {
-            crate::sched::SLICE_YIELD_MARKER as u64
-        } else {
-            crate::sched::coop_exit_code() as u64
-        };
-        // RESTORE_CONTEXT (boot.S) reloads ELR/SPSR from the frame, so the
-        // kernel return must be written into the FRAME, not live msr's.
-        *regs.add(FRAME_ELR_WORD) = kr;
-        *regs.add(FRAME_SPSR_WORD) = SPSR_KERNEL_RESUME;
-    }
-    // Slices keep the task alive and parked too: main-loop work and tick
-    // accounting must not be billed to the task that just yielded.
-    crate::sched::set_current_pid(0);
 }
 
 /// IRQ taken from EL0 (boot.S saves FP/SIMD into `fp` first, because the
 /// kernel is built with NEON and its own code would clobber the task's
-/// vector registers). Services the interrupt exactly like `handle_irq`;
-/// if it was the arch timer tick and the task's slice budget is spent,
-/// ends the slice and returns to the main loop (O5.2).
+/// vector registers). Services the interrupt and yields the user thread on
+/// a timer tick so other threads stay responsive.
 ///
 /// # Safety
 /// Called from the IRQ-lower-EL vector with a valid frame and FP snapshot.
@@ -305,22 +232,44 @@ pub unsafe extern "C" fn handle_irq_el0(
     esr: u64,
     far: u64,
     regs: *mut u64,
-    fp: *const sched::FpSnapshot,
+    _fp: *const sched::FpSnapshot,
 ) {
     // SAFETY: forwarded unchanged from our own caller.
     let irq_id = unsafe { service_irq(spsr, elr, esr, far, regs) };
-    if irq_id != TIMER_PPI || !sched::preempt_slice_due(spsr) {
-        return;
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    if irq_id == TIMER_PPI {
+        sched::thread::yield_now();
     }
-    // SAFETY: `fp` points at the snapshot boot.S just stored on the
-    // exception stack; it outlives this call.
-    let snapshot = unsafe { fp.as_ref() };
-    // SAFETY: `regs` is the live frame passed by the vector.
-    unsafe { finish_cooperative_return(regs, elr, spsr, true, snapshot) };
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+    let _ = irq_id;
 }
 
-/// GIC PPI carrying the EL1 physical timer (CNTP) on QEMU raspi5b.
-const TIMER_PPI: u32 = 29;
+/// GIC interrupt of the EL1 physical timer (CNTP): QEMU's raspi5b wires it to
+/// PPI 29, a BCM2712 to the architectural PPI 30.
+#[must_use]
+pub fn timer_ppi() -> u32 {
+    if crate::platform::board().is_qemu_compat() {
+        29
+    } else {
+        30
+    }
+}
+pub const TIMER_PPI: u32 = 29;
+
+/// The timer woke what was due; true when the old loop's tick was among it.
+fn timer_alarms(taken: u64) -> bool {
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    return sched::thread::on_timer_irq(taken);
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+    false
+}
+
+/// INTIDs of the shared peripheral interrupts this handler serves.
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+const UART_IRQ: u32 = crate::drivers::console_rx::UART_SPI.intid().0;
+const BCM_TIMER_FIRST: u32 = gic::SpiId(64).intid().0;
+const BCM_TIMER_LAST: u32 = gic::SpiId(67).intid().0;
+const SDIO_IRQ: u32 = crate::drivers::sdio::SDIO2_IRQ.intid().0;
 
 /// IRQ handler for IRQs taken at EL1 — hardware interrupts + timer ticks.
 /// Kernel code is never preempted by the timer: this path always resumes
@@ -334,20 +283,29 @@ pub unsafe extern "C" fn handle_irq(spsr: u64, elr: u64, esr: u64, far: u64, reg
 /// Acknowledge, dispatch and EOI one IRQ. Returns the IRQ id, or
 /// `u32::MAX` if the acknowledge was spurious.
 unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u64) -> u32 {
+    // Read first: `schedtest` measures wake latency from here.
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    let taken = sched::clock::ticks();
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+    let taken = 0;
     let irq_id = gic::Gic::acknowledge();
 
     if irq_id >= 1020 {
         return u32::MAX;
     }
 
-    let _is_timer_irq = irq_id == 29 || (64..=67).contains(&irq_id);
+    let _is_timer_irq = irq_id == TIMER_PPI || (64..=67).contains(&irq_id);
 
     match irq_id {
         0..=15 => {
             // SGI (Software Generated Interrupt) — these are IPIs
             crate::smp::handle_ipi(irq_id);
         }
-        29 => {
+        TIMER_PPI => {
+            if !timer_alarms(taken) {
+                gic::Gic::end_of_interrupt(irq_id);
+                return u32::MAX;
+            }
             // On QEMU raspi5b the bcm2712 wiring routes the EL1 physical
             // timer (CNTP) to PPI 29 — the BCM system-timer MMIO does not
             // exist there. On real hardware this is the BCM timer.
@@ -364,33 +322,21 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             }
             // Drive scheduler from timer tick
             sched::on_timer_tick();
-            // Drive SMP per-core timer accounting + load balancing
-            let core_id = crate::smp::current_core_id() as usize;
-            crate::smp::runqueue::on_core_timer_tick(core_id);
-            crate::smp::balance::on_timer_tick();
         }
-        30 => {
+        30 if crate::platform::board().is_qemu_compat() => {
             // Virtual timer (CNTV) — bcm2712 wiring routes it to PPI 30.
             // Used when 'preempt on virt' selects the virtual timer.
             crate::arch::timer::Timer::handle_virt_timer_irq();
             sched::on_timer_tick();
-            let core_id = crate::smp::current_core_id() as usize;
-            crate::smp::runqueue::on_core_timer_tick(core_id);
         }
-        121 => {
-            // UART10 RX interrupt
-            crate::drivers::serial_input::handle_irq();
-        }
-        64..=67 => {
-            crate::arch::timer::Timer::handle_bcm_timer_irq(irq_id);
+        #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+        UART_IRQ => crate::drivers::console_rx::on_irq(),
+        BCM_TIMER_FIRST..=BCM_TIMER_LAST => {
+            crate::arch::timer::Timer::handle_bcm_timer_irq(irq_id - gic::SpiId(0).intid().0);
             // Also drive scheduler from BCM timer
             sched::on_timer_tick();
-            // Drive SMP per-core timer accounting + load balancing
-            let core_id = crate::smp::current_core_id() as usize;
-            crate::smp::runqueue::on_core_timer_tick(core_id);
-            crate::smp::balance::on_timer_tick();
         }
-        274 => {
+        SDIO_IRQ => {
             // SDIO2 interrupt (WiFi)
             crate::drivers::sdio::handle_interrupt();
             crate::drivers::wifi::handle_interrupt();

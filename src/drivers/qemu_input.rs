@@ -134,6 +134,16 @@ pub fn poll() -> Option<HidEvent> {
     }
 }
 
+/// True while events wait in the ring (real devices are read every time).
+pub fn has_events() -> bool {
+    if !crate::platform::board().is_qemu_compat() {
+        return true;
+    }
+    // SAFETY: reads two registers of the present device.
+    is_present()
+        && unsafe { mmio_read32(INPUT_MMIO_BASE + 0x0C) != mmio_read32(INPUT_MMIO_BASE + 0x10) }
+}
+
 /// Convert one raw ring-buffer slot into a HidEvent. Pure: no MMIO access,
 /// so it can be unit-tested on the host.
 /// Read fields individually to avoid alignment issues with the packed struct.
