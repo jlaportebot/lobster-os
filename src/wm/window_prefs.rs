@@ -193,7 +193,7 @@ pub fn save_to_disk(prefs: &WindowPrefs) -> Result<(), &'static str> {
 }
 
 /// Process-wide cached preferences (lazily loaded from [`PREFS_PATH`]).
-static CACHE: spin::Mutex<Option<WindowPrefs>> = spin::Mutex::new(None);
+static CACHE: crate::sync::SpinLock<Option<WindowPrefs>> = crate::sync::SpinLock::new(None);
 
 /// Look up a remembered window preference, loading from disk on first access.
 #[must_use]
