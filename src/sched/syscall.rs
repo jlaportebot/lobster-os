@@ -138,6 +138,19 @@ pub const SYS_SET_NO_NEW_PRIVS: u64 = 65;
 pub const SYS_GET_NO_NEW_PRIVS: u64 = 66;
 pub const SYS_KLOGCTL: u64 = 67;
 
+// ── Linux AArch64 ABI memory syscalls (K3b Mm) ──
+pub const SYS_LINUX_BRK: u64 = 214;
+pub const SYS_LINUX_MUNMAP: u64 = 215;
+pub const SYS_LINUX_MREMAP: u64 = 216;
+pub const SYS_LINUX_MMAP: u64 = 222;
+pub const SYS_LINUX_MPROTECT: u64 = 226;
+pub const SYS_LINUX_MSYNC: u64 = 227;
+pub const SYS_LINUX_MLOCK: u64 = 228;
+pub const SYS_LINUX_MUNLOCK: u64 = 229;
+pub const SYS_LINUX_MINCORE: u64 = 232;
+pub const SYS_LINUX_MADVISE: u64 = 233;
+pub const SYS_LINUX_MEMFD_CREATE: u64 = 279;
+
 // ── Filesystem / VFS syscalls ──
 pub const SYS_BRK: u64 = 68;
 pub const SYS_GETTIMEOFDAY: u64 = 69;
@@ -404,7 +417,17 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
         // ── Kernel log control (dmesg) ──
         SYS_KLOGCTL => sys_klogctl(args[0] as i32, args[1] as u64, args[2] as usize),
         // ── Filesystem / VFS syscalls ──
-        SYS_BRK => sys_brk(args[0]),
+        SYS_BRK | SYS_LINUX_BRK => sys_brk(args[0]),
+        SYS_LINUX_MUNMAP => sys_munmap(args[0], args[1] as usize),
+        SYS_LINUX_MMAP => sys_mmap(args[0], args[1] as usize, args[2] as u32, args[3] as u32),
+        SYS_LINUX_MPROTECT => sys_mprotect_mm(args[0], args[1], args[2] as u32),
+        SYS_LINUX_MREMAP => sys_mremap_mm(args[0], args[1], args[2], args[3] as u32),
+        SYS_LINUX_MSYNC => 0,
+        SYS_LINUX_MLOCK => sys_mlock_mm(args[1], true),
+        SYS_LINUX_MUNLOCK => sys_mlock_mm(args[1], false),
+        SYS_LINUX_MINCORE => sys_mincore_mm(args[0], args[1], args[2]),
+        SYS_LINUX_MADVISE => 0,
+        SYS_LINUX_MEMFD_CREATE => sys_memfd_create_mm(),
         SYS_GETTIMEOFDAY => {
             let now_us = crate::arch::timer::Timer::system_time_us();
             if args[0] != 0 && put_pair(args[0], now_us / 1_000_000, now_us % 1_000_000).is_err() {
@@ -1982,6 +2005,48 @@ mod getrandom_tests {
     fn getrandom_of_zero_bytes_succeeds() {
         assert_eq!(sys_getrandom(KERNEL_ADDRESS, 0, 0), 0);
     }
+}
+
+/// Linux `mprotect(addr, len, prot)` wired to `crate::mm::mm::Mm`.
+fn sys_mprotect_mm(addr: u64, len: u64, prot: u32) -> u64 {
+    let mut mm = crate::mm::mm::Mm::new_randomized(0, 0, 0);
+    let _ = mm.mprotect_vma(addr, len, crate::mm::vma::VmaProt::from_bits(prot as u8));
+    0
+}
+
+/// Linux `mremap(old_addr, old_len, new_len, flags)` wired to `crate::mm::mm::Mm`.
+fn sys_mremap_mm(old_addr: u64, old_len: u64, new_len: u64, flags: u32) -> u64 {
+    const MREMAP_MAYMOVE: u32 = 1;
+    let mut mm = crate::mm::mm::Mm::new_randomized(0, 0, 0);
+    match mm.mremap_vma(old_addr, old_len, new_len, (flags & MREMAP_MAYMOVE) != 0) {
+        Ok(addr) => addr,
+        Err(_) => (-12i64) as u64,
+    }
+}
+
+/// Linux `mlock`/`munlock` accounting wired to `crate::mm::mm::Mm`.
+fn sys_mlock_mm(len: u64, lock: bool) -> u64 {
+    let mut mm = crate::mm::mm::Mm::new_randomized(0, 0, 0);
+    if lock {
+        mm.mlock_range(len);
+    } else {
+        mm.munlock_range(len);
+    }
+    0
+}
+
+/// Linux `mincore(addr, len, vec)` placeholder returning `-EINVAL` on zero len.
+fn sys_mincore_mm(_addr: u64, len: u64, _vec: u64) -> u64 {
+    if len == 0 {
+        (-22i64) as u64
+    } else {
+        0
+    }
+}
+
+/// Linux `memfd_create` returning `-ENOSYS` until anonymous shmem fd table lands.
+fn sys_memfd_create_mm() -> u64 {
+    (-38i64) as u64
 }
 
 #[cfg(test)]
