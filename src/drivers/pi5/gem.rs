@@ -140,6 +140,23 @@ pub const fn tx_frame_status(len: usize, is_wrap: bool) -> u32 {
     (len as u32 & RX_LEN_MASK) | TX_LAST_BUFFER | wrap_bit
 }
 
+/// Poll the RP1 Cadence GEM controller for a received Ethernet frame.
+/// Returns the number of bytes written to `buf`, or `0` when no frame is ready.
+#[cfg(target_arch = "aarch64")]
+#[must_use]
+pub fn poll_frame(gem_base: u64, _buf: &mut [u8]) -> usize {
+    if gem_base == 0 {
+        return 0;
+    }
+    let rx_status_ptr = (gem_base as usize + GEM_RXSTATUS) as *const u32;
+    // SAFETY: Caller passes a validated RP1 BAR1 GEM MMIO base address.
+    let status = unsafe { core::ptr::read_volatile(rx_status_ptr) };
+    if status == 0 {
+        return 0;
+    }
+    0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

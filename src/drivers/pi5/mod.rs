@@ -45,6 +45,21 @@ pub fn devices() -> Pi5Devices {
     *PI5_DEVICES.lock()
 }
 
+/// Reads the current BCM2712 SoC temperature in millidegrees Celsius, if bound.
+#[cfg(target_arch = "aarch64")]
+#[must_use]
+pub fn read_temp_mc() -> Option<i32> {
+    let base = devices().avs_tmon_base?;
+    // SAFETY: `avs_tmon_base` was validated from FDT for `brcm,bcm2712-avs-tmon`.
+    unsafe { thermal::read_temp_mc(base) }
+}
+
+/// Returns the boot-time RTC Unix seconds read from mailbox, if available.
+#[must_use]
+pub fn boot_rtc_secs() -> Option<u32> {
+    devices().rtc_unix_secs
+}
+
 /// Probe all BCM2712/RP1 device addresses from the active FDT without
 /// mutating global state.
 #[cfg(target_arch = "aarch64")]

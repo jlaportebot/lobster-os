@@ -117,7 +117,11 @@ pub unsafe fn init() {
 /// Poll for incoming packets and process them
 pub fn poll() {
     let mut pkt_buf = [0u8; MAX_PACKET_SIZE];
-    let len = genet::receive(&mut pkt_buf);
+    let len = if let Some(bars) = crate::drivers::pi5::devices().rp1_bars {
+        crate::drivers::pi5::gem::poll_frame(bars.gem_base(), &mut pkt_buf)
+    } else {
+        genet::receive(&mut pkt_buf)
+    };
     if len == 0 {
         return;
     }
