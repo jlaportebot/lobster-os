@@ -3,13 +3,11 @@
 use crate::shell::prelude::*;
 
 /// The commands of this group.
-pub(in crate::shell) const BUILTINS: &[Builtin] = &[
-    Builtin {
-        names: &["vi", "ed", "nano", "code"],
-        run: bi_vi,
-        io: Io::Console,
-    },
-];
+pub(in crate::shell) const BUILTINS: &[Builtin] = &[Builtin {
+    names: &["vi", "ed", "nano", "code"],
+    run: bi_vi,
+    io: Io::Console,
+}];
 
 /// Read `path` into the line editor and list it. `None`, with the reason
 /// printed, when the file exists but cannot be edited.
