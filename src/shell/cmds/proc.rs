@@ -234,8 +234,8 @@ pub(in crate::shell) fn spawn_run_target(
     argc_eff: usize,
 ) -> Option<(crate::sched::Pid, String)> {
     if args[1] == "demo" {
-        let pid = crate::sched::spawn_demo()?;
-        return Some((pid, String::from("hello-EL0 demo")));
+        crate::println!("run: built-in demo removed; provide an ELF path (e.g. /bin/hello)");
+        return None;
     }
     let priority = if argc_eff >= 3 {
         match args[2] {

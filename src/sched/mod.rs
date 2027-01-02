@@ -866,24 +866,8 @@ pub fn spawn_init() -> Option<Pid> {
         }
     }
 
-    // Fallback: use the built-in hello-EL0 demo as init
-    println!("[sched] spawn_init: /sbin/init not found, using hello-EL0 demo");
-    let demo_data = elf::build_hello_elf();
-    let pid = spawn_user_process(demo_data, Priority::High)?;
-    println!("[sched] spawn_init: demo init → PID {}", pid);
-    Some(pid)
-}
-
-/// Spawn the built-in hello-EL0 demo as a user process.
-///
-/// Uses the hand-crafted ELF binary in `elf::build_hello_elf()`.
-/// Returns the new PID on success, or None on failure.
-pub fn spawn_demo() -> Option<Pid> {
-    let elf_data = elf::build_hello_elf();
-    let pid = spawn_user_process(elf_data, Priority::High)?;
-
-    println!("[sched] spawn_demo: hello-EL0 → PID {}", pid);
-    Some(pid)
+    println!("[sched] spawn_init: /sbin/init not found");
+    None
 }
 
 /// Find the next ready task to run (round-robin with priority boost)
