@@ -95,7 +95,6 @@ fn hide() {
     ACTIVE.store(false, Ordering::Release);
     crate::wm::compositor::mark_full_redraw();
     crate::wm::dirty::mark();
-    #[cfg(feature = "qemu_raspi5b")]
     crate::wm::scene::damage_all();
 }
 
@@ -124,14 +123,30 @@ pub fn lock() {
 /// End the session: close every window, stop the user's processes, clear
 /// per-session state, then show the greeter.
 pub fn log_out() {
+    crate::wm::close_guard::request(crate::wm::close_guard::Ending::LogOut);
+}
+
+/// Announce the greeter on serial so the emulator and harness can stop waiting.
+fn announce_greeter_ready() {
+    #[cfg(not(test))]
+    {
+        let now_us = crate::arch::timer::Timer::system_time_us();
+        crate::println!("greeter-ready t_ms={}", now_us / 1_000);
+    }
+}
+
+/// Log out without asking: [`log_out`] has already done that.
+pub(crate) fn log_out_now() {
     dismiss_desktop_surfaces();
     session::end_current();
     show(Overlay::greeter(accounts()));
+    announce_greeter_ready();
 }
 
 /// Show the greeter before the desktop exists (boot).
 pub fn begin_boot_greeter() {
     show(Overlay::greeter(accounts()));
+    announce_greeter_ready();
 }
 
 /// Deliver one HID event while the boot greeter runs.

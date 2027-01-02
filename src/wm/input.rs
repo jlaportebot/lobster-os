@@ -157,21 +157,19 @@ pub fn cursor_pos() -> (u32, u32) {
 /// Match a resize zone to its cursor shape.
 /// Left/Right ↔ horizontal, Top/Bottom ↔ vertical, TL/BR ↔ `\`, TR/BL ↔ `/`.
 #[must_use]
-fn resize_cursor_for_zone(
-    zone: crate::wm::window::ResizeZone,
-) -> crate::wm::compositor::CursorShape {
+fn resize_cursor_for_zone(zone: crate::wm::window::ResizeZone) -> crate::wm::cursor::CursorShape {
     match zone {
         crate::wm::window::ResizeZone::Left | crate::wm::window::ResizeZone::Right => {
-            crate::wm::compositor::CursorShape::ResizeEw
+            crate::wm::cursor::CursorShape::ResizeEw
         }
         crate::wm::window::ResizeZone::Top | crate::wm::window::ResizeZone::Bottom => {
-            crate::wm::compositor::CursorShape::ResizeNs
+            crate::wm::cursor::CursorShape::ResizeNs
         }
         crate::wm::window::ResizeZone::TopLeft | crate::wm::window::ResizeZone::BottomRight => {
-            crate::wm::compositor::CursorShape::ResizeNwse
+            crate::wm::cursor::CursorShape::ResizeNwse
         }
         crate::wm::window::ResizeZone::TopRight | crate::wm::window::ResizeZone::BottomLeft => {
-            crate::wm::compositor::CursorShape::ResizeNesw
+            crate::wm::cursor::CursorShape::ResizeNesw
         }
     }
 }
@@ -186,27 +184,28 @@ pub fn update_cursor_shape() {
     // A live resize keeps its cursor for the duration of the drag, even if
     // the pointer leaves the window.
     if crate::wm::window::is_resizing() {
-        crate::wm::compositor::set_cursor_shape(resize_cursor_for_zone(
+        crate::wm::cursor::set_cursor_shape(resize_cursor_for_zone(
             crate::wm::window::resize_zone(),
         ));
         return;
     }
 
     // Shape follows the window under the pointer (not only the focused one).
-    let mut shape = crate::wm::compositor::CursorShape::Arrow;
+    let mut shape = crate::wm::cursor::CursorShape::Arrow;
     if let Some((_id, x, y, w, h)) = crate::wm::window::window_at(cx, cy) {
         match crate::wm::window::resize_zone_at(cx, cy, x, y, w, h) {
             Some(zone) => shape = resize_cursor_for_zone(zone),
             None => {
-                let in_client = cx >= x + 2 && cy >= y + 26 && cx < x + w && cy < y + h;
+                let (left, top) = crate::wm::window_frame::client_origin(x, y);
+                let in_client = cx >= left && cy >= top && cx < x + w && cy < y + h;
                 let title = crate::wm::window::get_title(_id);
                 if in_client && (title == "Terminal" || title == "Editor" || title == "Notes") {
-                    shape = crate::wm::compositor::CursorShape::IBeam;
+                    shape = crate::wm::cursor::CursorShape::IBeam;
                 }
             }
         }
     }
-    crate::wm::compositor::set_cursor_shape(shape);
+    crate::wm::cursor::set_cursor_shape(shape);
 }
 
 // ─── Restricted pump (nested ticks during EL0 app run) ──────────────
@@ -232,7 +231,6 @@ fn move_cursor_only(dx: i16, dy: i16) {
             new_y
         };
     }
-    compositor::set_hardware_cursor_pos(unsafe { CURSOR_X }, unsafe { CURSOR_Y });
 }
 
 /// Deliver press/release edges to user-window *content* only — no panel/
@@ -333,7 +331,7 @@ const SC_LEFT_GUI: u8 = 0x5B;
 const SC_RIGHT_GUI: u8 = 0x5C;
 
 /// Handle a key press event
-fn handle_key_press(scancode: u8, _extended: bool) {
+fn handle_key_press(scancode: u8, extended: bool) {
     // Super+L: lock the session before any other shortcut sees the key.
     if crate::wm::lock::is_lock_chord(scancode, hid::gui_held()) {
         crate::wm::lock::lock();
@@ -342,6 +340,12 @@ fn handle_key_press(scancode: u8, _extended: bool) {
     // Get ASCII character from scancode (respecting shift state)
     let shift = hid::shift_held();
     let ch = hid::scancode_to_ascii(scancode, shift);
+
+    // Area selection cancel on Escape
+    if scancode == crate::wm::shortcuts::SC_ESC && crate::wm::area_select::cancel() {
+        crate::wm::dirty::mark();
+        return;
+    }
 
     // Modal dialog: consumes all keys when open
     if crate::wm::dialog::is_open() && crate::wm::dialog::handle_key(scancode) {
@@ -431,7 +435,7 @@ fn handle_key_press(scancode: u8, _extended: bool) {
     }
 
     // WM keyboard shortcuts (Super+arrow, Super+D, Alt+F4, Alt+1-4)
-    crate::wm::handle_shortcut(scancode);
+    crate::wm::handle_shortcut_ext(scancode, extended);
 
     // GUI shell: capture typing when the Terminal window is focused.
     // Echoed chars + command output mirror into the window's VT.
@@ -490,12 +494,15 @@ fn handle_mouse_move(dx: i16, dy: i16) {
         };
     }
 
-    // Update hardware cursor position
-    compositor::set_hardware_cursor_pos(unsafe { CURSOR_X }, unsafe { CURSOR_Y });
     update_cursor_shape();
 
-    // Handle quick settings slider drag
+    // Handle area selection drag
     let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+    if crate::wm::area_select::on_move(cx, cy) {
+        crate::wm::dirty::mark();
+        return;
+    }
+    // Handle quick settings slider drag
     if crate::wm::controls::drag::on_pointer_move(cx, cy) {
         return;
     }
@@ -580,6 +587,13 @@ fn handle_mouse_button(left: bool, right: bool, middle: bool) {
     // pending state stuck.
     if !left && prev_left {
         let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+        if crate::wm::area_select::is_active() {
+            if let Some(rect) = crate::wm::area_select::on_release(cx, cy) {
+                crate::wm::save_screenshot(Some(rect));
+            }
+            crate::wm::dirty::mark();
+            return;
+        }
         // Ends a quick-settings slider drag; a no-op unless that popup is open.
         tray_popups::handle_release(cx, cy);
         crate::wm::controls::drag::end();
@@ -587,6 +601,11 @@ fn handle_mouse_button(left: bool, right: bool, middle: bool) {
     }
 
     let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+
+    if left && !prev_left && crate::wm::area_select::on_press(cx, cy) {
+        crate::wm::dirty::mark();
+        return;
+    }
 
     // Right-click gesture: handled ahead of the routing table.
     if right && !prev_right {

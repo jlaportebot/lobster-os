@@ -3,148 +3,79 @@
 //! Every window owns an off-screen surface. Apps draw into their surface
 //! (through [`window_target`]) using ordinary screen coordinates; nothing
 //! but this module writes window pixels to the screen. A frame is built
-//! into a back buffer — wallpaper, desktop icons, windows bottom-to-top,
-//! then the shell overlays — and only the damaged rectangles are rebuilt
-//! and copied to the device framebuffer, so stacking is always correct and
-//! the screen never shows a half-drawn frame.
+//! into a back buffer — wallpaper, desktop icons, windows bottom-to-top with
+//! their shadows ([`paint`]), then the shell overlays — and only the damaged
+//! rectangles are rebuilt and copied to the device framebuffer, so stacking is
+//! always correct and the screen never shows a half-drawn frame.
+//!
+//! Surfaces hold framebuffer-native premultiplied `0xAABBGGRR` pixels
+//! (matching `graphics::fx`): 0 is transparent, drawing primitives write
+//! opaque pixels, and each `Surface`/`WindowView` carries an explicit `stride`
+//! (in pixels). Wayland K8 `WL_SHM_FORMAT_ARGB8888` (`0xAARRGGBB`) clients
+//! convert once on upload via `display::simd::copy_argb8888_to_fb_row`.
 
 use alloc::vec::Vec;
 
+pub mod anim;
+mod corners;
+mod motion;
+mod paint;
+#[cfg(all(test, feature = "std"))]
+mod paint_tests;
+mod region;
+mod shadow;
+
+pub use anim::Motion;
+use anim::Pose;
+use motion::{Motions, Subject};
+use paint::{Edge, WindowView};
+pub use region::{DamageList, Rect};
+use shadow::Shadow;
+
 use crate::display::fb::{self, FramebufferInfo};
 use crate::display::graphics;
-use crate::wm::{compositor, window};
+use crate::wm::{compositor, theme, window};
 
-const MAX_DAMAGE_RECTS: usize = 8;
-/// Drop shadow: offset and darkness of the two strips beside each window.
-const SHADOW_OFFSET: u32 = 6;
-const SHADOW_ALPHA: u8 = 70;
-const SHADOW_COLOR: u32 = 0xFF00_0000;
+/// Windows painted in one frame, the fading ones included.
+const MAX_VIEWS: usize = 2 * compositor::MAX_LAYERS;
 
-/// A screen rectangle: `x0,y0` inclusive, `x1,y1` exclusive.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Rect {
-    pub x0: u32,
-    pub y0: u32,
-    pub x1: u32,
-    pub y1: u32,
-}
+/// Tint and strength of the drag-to-edge snap preview.
+const SNAP_PREVIEW_COLOR: u32 = 0x007ACC;
+const SNAP_PREVIEW_ALPHA: u8 = 90;
 
-impl Rect {
-    #[must_use]
-    pub fn from_xywh(x: u32, y: u32, w: u32, h: u32) -> Self {
-        Self {
-            x0: x,
-            y0: y,
-            x1: x.saturating_add(w),
-            y1: y.saturating_add(h),
-        }
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.x0 >= self.x1 || self.y0 >= self.y1
-    }
-
-    #[must_use]
-    pub fn intersects(&self, other: &Rect) -> bool {
-        self.x0 < other.x1 && other.x0 < self.x1 && self.y0 < other.y1 && other.y0 < self.y1
-    }
-
-    #[must_use]
-    pub fn union(&self, other: &Rect) -> Rect {
-        Rect {
-            x0: self.x0.min(other.x0),
-            y0: self.y0.min(other.y0),
-            x1: self.x1.max(other.x1),
-            y1: self.y1.max(other.y1),
-        }
-    }
-
-    #[must_use]
-    pub fn clamp_to(&self, w: u32, h: u32) -> Rect {
-        Rect {
-            x0: self.x0.min(w),
-            y0: self.y0.min(h),
-            x1: self.x1.min(w),
-            y1: self.y1.min(h),
-        }
-    }
-}
-
-/// Pending screen damage: a short list of disjoint rectangles.
-pub struct DamageList {
-    rects: [Rect; MAX_DAMAGE_RECTS],
-    len: usize,
-}
-
-impl DamageList {
-    #[must_use]
-    pub const fn new() -> Self {
-        const EMPTY: Rect = Rect {
-            x0: 0,
-            y0: 0,
-            x1: 0,
-            y1: 0,
-        };
-        Self {
-            rects: [EMPTY; MAX_DAMAGE_RECTS],
-            len: 0,
-        }
-    }
-
-    /// Add a rectangle, merging it with any it overlaps. When the list is
-    /// full everything collapses into one bounding box.
-    pub fn add(&mut self, rect: Rect) {
-        if rect.is_empty() {
-            return;
-        }
-        let mut merged = rect;
-        let mut index = 0;
-        while index < self.len {
-            if self.rects[index].intersects(&merged) {
-                merged = merged.union(&self.rects[index]);
-                self.len -= 1;
-                self.rects[index] = self.rects[self.len];
-                index = 0;
-            } else {
-                index += 1;
-            }
-        }
-        if self.len == MAX_DAMAGE_RECTS {
-            for other in &self.rects[..self.len] {
-                merged = merged.union(other);
-            }
-            self.len = 0;
-        }
-        self.rects[self.len] = merged;
-        self.len += 1;
-    }
-
-    /// Remove and return all pending rectangles.
-    pub fn take(&mut self) -> ([Rect; MAX_DAMAGE_RECTS], usize) {
-        let taken = (self.rects, self.len);
-        self.len = 0;
-        taken
-    }
-
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
-    }
-}
-
-impl Default for DamageList {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-/// One window's off-screen pixels (stored framebuffer format; 0 = empty).
+/// One window's off-screen pixels.
 struct Surface {
     window_id: u32,
     width: u32,
     height: u32,
+    stride: u32,
     pixels: Vec<u32>,
+    /// Every pixel has full alpha, so the window hides what is under it.
+    is_opaque: bool,
+    /// Drawn to since `is_opaque` was last measured.
+    is_stale: bool,
+}
+
+/// Fallible zeroed pixel buffer allocation (returns `None` on OOM).
+fn alloc_pixels(count: usize) -> Option<Vec<u32>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(count).ok()?;
+    buf.resize(count, 0);
+    Some(buf)
+}
+
+impl Surface {
+    fn measure(&mut self) {
+        if self.is_stale {
+            self.is_opaque = self.pixels.iter().all(|pixel| pixel >> 24 == 0xFF);
+            self.is_stale = false;
+        }
+    }
+}
+
+struct Shadows {
+    focused: Shadow,
+    unfocused: Shadow,
 }
 
 struct Scene {
@@ -153,14 +84,55 @@ struct Scene {
     back: Vec<u32>,
     surfaces: Vec<Surface>,
     damage: DamageList,
+    shadows: Shadows,
+    /// The window painted with the focused look in the last frame.
+    focused: u32,
+    motions: Motions,
+    scratch: Scratch,
 }
 
-static mut SCENE: Option<Scene> = None;
+/// `(stacking order, window id, animated pose)` of a window to paint.
+type Order = Vec<(u32, u32, Option<Pose>)>;
+
+/// The lists a frame is built from. They live on the heap, reserved once: on
+/// the stack they would be 10 KiB, and a frame must not allocate.
+struct Scratch {
+    /// Windows to paint, bottom-most first; empty between frames.
+    views: Vec<WindowView<'static>>,
+    /// The same windows while they are being sorted.
+    order: Order,
+}
+
+impl Scratch {
+    fn new() -> Self {
+        Self {
+            views: Vec::with_capacity(MAX_VIEWS),
+            order: Vec::with_capacity(MAX_VIEWS),
+        }
+    }
+}
+
+/// Empty the list and give it back for the next frame: collecting an emptied
+/// vector's own iterator into the same element layout keeps its buffer.
+// `filter` would keep the lifetime of the elements; only a new element type
+// (the same one, borrowing for longer) frees the list from this frame.
+#[allow(clippy::unnecessary_filter_map)]
+fn recycle(mut views: Vec<WindowView<'_>>) -> Vec<WindowView<'static>> {
+    views.clear();
+    views.into_iter().filter_map(|_| None).collect()
+}
+
+struct SceneSlot(core::cell::UnsafeCell<Option<Scene>>);
+
+// SAFETY: `Scene` is created once by `init` and only accessed from the
+// kernel's single render thread (the main loop and syscalls it runs).
+unsafe impl Sync for SceneSlot {}
+
+static SCENE: SceneSlot = SceneSlot(core::cell::UnsafeCell::new(None));
 
 fn scene() -> Option<&'static mut Scene> {
-    // SAFETY: the scene is created once by `init` and only touched from the
-    // kernel's single render thread (the main loop and syscalls it runs).
-    unsafe { (*core::ptr::addr_of_mut!(SCENE)).as_mut() }
+    // SAFETY: single render-thread owner invariant documented on `SceneSlot`.
+    unsafe { (*SCENE.0.get()).as_mut() }
 }
 
 /// Create (or re-create after a mode change) the back buffer.
@@ -170,21 +142,36 @@ pub fn init() {
         return;
     }
     let pixel_count = screen.width as usize * screen.height as usize;
-    let surfaces = scene()
-        .map(|old| core::mem::take(&mut old.surfaces))
+    let (surfaces, motions) = scene()
+        .map(|old| {
+            (
+                core::mem::take(&mut old.surfaces),
+                core::mem::take(&mut old.motions),
+            )
+        })
         .unwrap_or_default();
     let mut damage = DamageList::new();
     damage.add(Rect::from_xywh(0, 0, screen.width, screen.height));
+    let Some(back) = alloc_pixels(pixel_count) else {
+        return;
+    };
     let new_scene = Scene {
         screen_w: screen.width,
         screen_h: screen.height,
-        back: alloc::vec![0u32; pixel_count],
+        back,
         surfaces,
         damage,
+        shadows: Shadows {
+            focused: Shadow::new(shadow::FOCUSED),
+            unfocused: Shadow::new(shadow::UNFOCUSED),
+        },
+        focused: 0,
+        motions,
+        scratch: Scratch::new(),
     };
     // SAFETY: single render thread; see `scene`.
     unsafe {
-        *core::ptr::addr_of_mut!(SCENE) = Some(new_scene);
+        *SCENE.0.get() = Some(new_scene);
     }
 }
 
@@ -210,16 +197,64 @@ pub fn damage_all() {
     }
 }
 
-/// Screen area a window occupies, including its drop shadow.
-fn window_extent(x: u32, y: u32, w: u32, h: u32) -> Rect {
-    Rect::from_xywh(x, y, w + SHADOW_OFFSET, h + SHADOW_OFFSET)
+/// Damage the screen area of a window at `bounds`, shadow included.
+pub fn damage_window_area(bounds: Rect) {
+    let (w, h) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    damage(shadow::damage_extent(bounds.x0, bounds.y0, w, h));
+}
+
+/// Damage a local sub-rectangle inside a window (e.g. a blinking caret)
+/// without repainting the entire window and its shadow.
+pub fn damage_window_rect(window_id: u32, local: Rect) {
+    if let Some((x, y, w, h)) = window::get_info(window_id) {
+        let screen_rect = Rect {
+            x0: x.saturating_add(local.x0.min(w)),
+            y0: y.saturating_add(local.y0.min(h)),
+            x1: x.saturating_add(local.x1.min(w)),
+            y1: y.saturating_add(local.y1.min(h)),
+        };
+        damage(screen_rect);
+    }
 }
 
 /// Damage the area a window occupies (call before and after moving it).
 pub fn damage_window(window_id: u32) {
     if let Some((x, y, w, h)) = window::get_info(window_id) {
-        damage(window_extent(x, y, w, h));
+        damage(shadow::damage_extent(x, y, w, h));
     }
+}
+
+/// The window's surface, created or resized to `size`; returns its index and
+/// the size it had before.
+fn surface_for(
+    surfaces: &mut Vec<Surface>,
+    window_id: u32,
+    size: (u32, u32),
+) -> Option<(usize, (u32, u32))> {
+    let index = match surfaces.iter().position(|s| s.window_id == window_id) {
+        Some(index) => index,
+        None => {
+            let pixels = alloc_pixels(size.0 as usize * size.1 as usize)?;
+            surfaces.push(Surface {
+                window_id,
+                width: size.0,
+                height: size.1,
+                stride: size.0,
+                pixels,
+                is_opaque: false,
+                is_stale: true,
+            });
+            surfaces.len() - 1
+        }
+    };
+    let surface = &mut surfaces[index];
+    let old = (surface.width, surface.height);
+    if old != size {
+        surface.pixels = alloc_pixels(size.0 as usize * size.1 as usize)?;
+        (surface.width, surface.height) = size;
+        surface.stride = size.0;
+    }
+    Some((index, old))
 }
 
 /// The render target for a window's content. Drawing uses screen
@@ -238,26 +273,22 @@ pub fn window_target(window_id: u32, fallback: &FramebufferInfo) -> FramebufferI
     if w == 0 || h == 0 {
         return fallback.clipped(0, 0, 0, 0);
     }
-    let index = match scene.surfaces.iter().position(|s| s.window_id == window_id) {
-        Some(index) => index,
-        None => {
-            scene.surfaces.push(Surface {
-                window_id,
-                width: 0,
-                height: 0,
-                pixels: Vec::new(),
-            });
-            scene.surfaces.len() - 1
-        }
-    };
-    let surface = &mut scene.surfaces[index];
-    if surface.width != w || surface.height != h {
-        surface.pixels = alloc::vec![0u32; w as usize * h as usize];
-        surface.width = w;
-        surface.height = h;
+    // Skip hidden/minimised windows so the 1 s heartbeat does not damage them.
+    if compositor::layer(window_id).is_some_and(|l| !l.visible) {
+        return fallback.clipped(0, 0, 0, 0);
     }
-    let extent = window_extent(x, y, w, h).clamp_to(scene.screen_w, scene.screen_h);
-    scene.damage.add(extent);
+    let Some((surface_index, old)) = surface_for(&mut scene.surfaces, window_id, (w, h)) else {
+        return fallback.clipped(0, 0, 0, 0);
+    };
+    // A resized surface may have been larger than the window is now.
+    for (width, height) in [old, (w, h)] {
+        let extent = shadow::damage_extent(x, y, width, height);
+        scene
+            .damage
+            .add(extent.clamp_to(scene.screen_w, scene.screen_h));
+    }
+    let surface = &mut scene.surfaces[surface_index];
+    surface.is_stale = true;
     let screen = fb::device_info();
     // SAFETY: the surface holds exactly w*h pixels and lives in the scene
     // until the window is released; targets are used within one render call.
@@ -273,75 +304,177 @@ pub fn end_window_render() {
     fb::set_render_target(None);
 }
 
-/// Forget a window's surface (call when the window is destroyed, while its
-/// geometry is still known so the vacated area gets repainted).
+/// Forget a window's surface (call when the window is destroyed, while it is
+/// still in the stack). A visible one is kept until it has faded out.
 pub fn release_window(window_id: u32) {
     damage_window(window_id);
+    animate(window_id, Motion::Close, Rect::EMPTY);
     if let Some(scene) = scene() {
-        scene.surfaces.retain(|s| s.window_id != window_id);
-    }
-}
-
-/// Copy one window's surface into the frame, skipping empty pixels on rows
-/// that are not fully covered (rounded corners, animation margins).
-fn blit_surface(target: &FramebufferInfo, surface: &Surface, x: u32, y: u32) {
-    let width = surface.width as usize;
-    let first_row = target.clip_y0.saturating_sub(y);
-    let last_row = target.clip_y1.saturating_sub(y).min(surface.height);
-    for row in first_row..last_row {
-        let start = row as usize * width;
-        let line = &surface.pixels[start..start + width];
-        let is_solid = line[0] != 0 && line[width - 1] != 0;
-        if is_solid {
-            graphics::blit_stored(target, x, y + row, line, surface.width, 1);
-        } else {
-            graphics::blit_stored_keyed(target, x, y + row, line);
+        if scene.motions.get(window_id).is_none() {
+            scene.surfaces.retain(|s| s.window_id != window_id);
         }
     }
 }
 
-fn draw_shadow(target: &FramebufferInfo, x: u32, y: u32, w: u32, h: u32) {
-    graphics::blend_rect(
-        target,
-        x + w,
-        y + SHADOW_OFFSET,
-        SHADOW_OFFSET,
-        h,
-        SHADOW_COLOR,
-        SHADOW_ALPHA,
-    );
-    graphics::blend_rect(
-        target,
-        x + SHADOW_OFFSET,
-        y + h,
-        w.saturating_sub(SHADOW_OFFSET),
-        SHADOW_OFFSET,
-        SHADOW_COLOR,
-        SHADOW_ALPHA,
-    );
-}
-
-/// Draw every visible window into `target`, bottom-most first.
-fn draw_windows(scene: &Scene, target: &FramebufferInfo) {
-    let clip = Rect {
-        x0: target.clip_x0,
-        y0: target.clip_y0,
-        x1: target.clip_x1,
-        y1: target.clip_y1,
+/// Animate a window of the stack. `other` is its old place for
+/// [`Motion::Morph`] and its taskbar button for minimise and restore. A window
+/// leaving must still be visible, one arriving already be.
+pub fn animate(window_id: u32, motion: Motion, other: Rect) {
+    let Some(layer) = compositor::layer(window_id) else {
+        return;
     };
-    for layer in compositor::visible_layers_bottom_to_top() {
-        if !window_extent(layer.x, layer.y, layer.w, layer.h).intersects(&clip) {
-            continue;
+    let Some(scene) = scene() else {
+        return;
+    };
+    if crate::wm::config::reduced_motion() || !layer.visible {
+        if let Some(pose) = scene.motions.cancel(window_id) {
+            damage_pose(pose);
         }
-        let Some(surface) = scene.surfaces.iter().find(|s| s.window_id == layer.id) else {
+        return;
+    }
+    let subject = Subject {
+        id: window_id,
+        window: Rect::from_xywh(layer.x, layer.y, layer.w, layer.h),
+        other,
+        z_order: layer.z_order,
+    };
+    let now = crate::arch::ArchTimer::uptime_ms();
+    scene.motions.start(subject, motion, now);
+}
+
+fn damage_pose(pose: Pose) {
+    damage_window_area(pose.rect);
+}
+
+/// Move the animations on, damaging where each window was and now is.
+fn advance_motions(scene: &mut Scene, now_ms: u64) {
+    let Scene {
+        motions,
+        surfaces,
+        damage,
+        screen_w,
+        screen_h,
+        ..
+    } = scene;
+    motions.advance(
+        now_ms,
+        |rect| {
+            let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+            let extent = shadow::damage_extent(rect.x0, rect.y0, w, h);
+            damage.add(extent.clamp_to(*screen_w, *screen_h));
+        },
+        |track| {
+            if track.motion == Motion::Close {
+                surfaces.retain(|s| s.window_id != track.id);
+            }
+        },
+    );
+}
+
+/// A window filling the top of the screen down to at least the panel, against
+/// a side: maximised or snapped. It gets square corners.
+fn is_docked(window: Rect, screen: (u32, u32)) -> bool {
+    let full_height = screen.1.saturating_sub(crate::wm::panel::PANEL_HEIGHT);
+    let at_side = window.x0 == 0 || window.x1 >= screen.0;
+    window.y0 == 0 && window.y1 >= full_height && at_side
+}
+
+/// Damage both windows whose look changes when the focus moves.
+fn follow_focus() {
+    let now = window::focused_id();
+    let Some(before) = scene().map(|scene| core::mem::replace(&mut scene.focused, now)) else {
+        return;
+    };
+    if before != now {
+        damage_window(before);
+        damage_window(now);
+    }
+}
+
+/// Fill `views` with the windows to paint, bottom-most first: the visible
+/// ones of the stack and those still fading away. Returns how many.
+#[inline(never)]
+fn window_views<'a>(
+    scene_parts: (&'a [Surface], &'a Shadows, &Motions),
+    focused: u32,
+    screen: (u32, u32),
+    (order, views): (&mut Order, &mut Vec<WindowView<'a>>),
+) {
+    let (surfaces, shadows, motions) = scene_parts;
+    let layers = compositor::visible_layers_bottom_to_top();
+    let resting = layers.iter().map(|layer| {
+        let bounds = Rect::from_xywh(layer.x, layer.y, layer.w, layer.h);
+        // A window moved since its animation began is shown where it is.
+        let pose = motions
+            .get(layer.id)
+            .filter(|track| !track.motion.is_leaving() && track.anim.to.rect == bounds)
+            .map(|track| track.pose);
+        (layer.z_order, layer.id, pose)
+    });
+    let leaving = motions
+        .tracks()
+        .iter()
+        .filter(|track| track.motion.is_leaving())
+        .map(|track| (track.z_order, track.id, Some(track.pose)));
+    order.clear();
+    order.extend(resting.chain(leaving).take(MAX_VIEWS));
+    order.sort_unstable_by_key(|entry| entry.0);
+    for &(_, id, pose) in order.iter() {
+        let Some(surface) = surfaces.iter().find(|s| s.window_id == id) else {
             continue;
         };
-        draw_shadow(target, layer.x, layer.y, surface.width, surface.height);
-        blit_surface(target, surface, layer.x, layer.y);
+        let pose = pose.unwrap_or_else(|| {
+            let layer = layers.iter().find(|layer| layer.id == id);
+            let (x, y) = layer.map_or((0, 0), |layer| (layer.x, layer.y));
+            Pose::solid(Rect::from_xywh(x, y, surface.width, surface.height))
+        });
+        views.push(view_of(surface, shadows, pose, id == focused, screen));
     }
+}
+
+fn view_of<'a>(
+    surface: &'a Surface,
+    shadows: &'a Shadows,
+    pose: Pose,
+    is_focused: bool,
+    screen: (u32, u32),
+) -> WindowView<'a> {
+    let theme = theme::current();
+    let (color, shadow) = if is_focused {
+        (theme.win_border, &shadows.focused)
+    } else {
+        (theme.win_border_unfocused, &shadows.unfocused)
+    };
+    let rect = pose.rect;
+    let source = (surface.width, surface.height);
+    let (w, h) = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+    WindowView {
+        x: rect.x0,
+        y: rect.y0,
+        w,
+        h,
+        source,
+        stride: surface.stride,
+        alpha: pose.alpha,
+        pixels: &surface.pixels,
+        is_opaque: surface.is_opaque,
+        is_rounded: !is_docked(rect, screen),
+        edge: Edge { color, alpha: 255 },
+        shadow,
+    }
+}
+
+/// Blend the drag-to-edge snap preview, if one is showing, between the
+/// windows and the shell overlays.
+fn draw_snap_preview(target: &FramebufferInfo) {
+    let Some((x, y, w, h)) = window::snap_preview() else {
+        return;
+    };
+    graphics::blend_rect(target, x, y, w, h, SNAP_PREVIEW_COLOR, SNAP_PREVIEW_ALPHA);
 }
 
 /// Shell layers drawn above the windows.
+#[inline(never)]
 fn draw_overlays(target: &FramebufferInfo) {
     crate::wm::panel::draw(target);
     crate::wm::start_menu::draw(target);
@@ -351,122 +484,89 @@ fn draw_overlays(target: &FramebufferInfo) {
     crate::wm::popup_list::draw(target);
     crate::wm::context_menu::draw(target);
     crate::wm::dialog::draw(target);
+    crate::wm::area_select::draw(target);
 }
 
 /// Copy a finished rectangle of the back buffer to the device.
-fn present(scene: &Scene, device: &FramebufferInfo, rect: &Rect) {
-    let width = scene.screen_w as usize;
+fn present(back: &[u32], screen_w: u32, device: &FramebufferInfo, rect: &Rect) {
+    let width = screen_w as usize;
     for row in rect.y0..rect.y1 {
         let start = row as usize * width + rect.x0 as usize;
-        let line = &scene.back[start..start + (rect.x1 - rect.x0) as usize];
+        let line = &back[start..start + (rect.x1 - rect.x0) as usize];
         graphics::blit_stored(device, rect.x0, row, line, rect.x1 - rect.x0, 1);
     }
 }
 
-/// Rebuild and show every damaged part of the screen. Returns true if
-/// anything was drawn.
-pub fn compose() -> bool {
-    let Some(scene) = scene() else {
-        return false;
-    };
-    if scene.damage.is_empty() {
-        return false;
+/// Rebuild one damaged rectangle of the back buffer.
+#[inline(never)]
+fn draw_frame(target: &FramebufferInfo, windows: &[WindowView]) {
+    if crate::wm::lock::is_active() {
+        crate::wm::lock::draw(target);
+        return;
     }
+    paint::compose(target, windows, &mut |background| {
+        crate::wm::wallpaper::paint_into(background);
+        crate::wm::desktop_icons::draw(background);
+    });
+    draw_snap_preview(target);
+    draw_overlays(target);
+}
+
+/// Rebuild and show every damaged part of the screen. Returns how many
+/// pixels were repainted.
+pub fn compose() -> u64 {
+    follow_focus();
+    let Some(scene) = scene() else {
+        return 0;
+    };
+    advance_motions(scene, crate::arch::ArchTimer::uptime_ms());
+    if scene.damage.is_empty() {
+        return 0;
+    }
+    scene.surfaces.iter_mut().for_each(Surface::measure);
     let device = fb::device_info();
+    let size = (scene.screen_w, scene.screen_h);
     // SAFETY: the back buffer holds screen_w*screen_h pixels and outlives
     // this function; the target is dropped before `scene.back` is touched
     // through any other path.
-    let back = unsafe {
-        device.surface(
-            scene.back.as_mut_ptr(),
-            0,
-            0,
-            scene.screen_w,
-            scene.screen_h,
-        )
-    };
-    let (rects, count) = scene.damage.take();
-    for rect in &rects[..count] {
+    let back = unsafe { device.surface(scene.back.as_mut_ptr(), 0, 0, size.0, size.1) };
+    let mut views: Vec<WindowView> = core::mem::take(&mut scene.scratch.views);
+    let parts = (&scene.surfaces[..], &scene.shadows, &scene.motions);
+    let lists = (&mut scene.scratch.order, &mut views);
+    window_views(parts, scene.focused, size, lists);
+    let (rects, rect_count) = scene.damage.take();
+    let mut painted = 0;
+    for rect in &rects[..rect_count] {
+        painted += rect.area();
         let target = back.clipped(rect.x0, rect.y0, rect.x1, rect.y1);
         fb::set_render_target(Some(target));
-        if crate::wm::lock::is_active() {
-            crate::wm::lock::draw(&target);
-        } else {
-            crate::wm::wallpaper::paint_into(&target);
-            crate::wm::desktop_icons::draw(&target);
-            draw_windows(scene, &target);
-            compositor::draw_snap_preview(&target);
-            draw_overlays(&target);
-        }
+        draw_frame(&target, &views);
         fb::set_render_target(None);
-        present(scene, &device, rect);
+        present(&scene.back, size.0, &device, rect);
     }
-    true
+    scene.scratch.views = recycle(views);
+    painted
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    fn rect(x0: u32, y0: u32, x1: u32, y1: u32) -> Rect {
-        Rect { x0, y0, x1, y1 }
+    #[test]
+    fn the_view_list_keeps_its_buffer_from_frame_to_frame() {
+        let views = Scratch::new().views;
+        let buffer = views.as_ptr();
+        let again = recycle(views);
+        assert_eq!((again.as_ptr(), again.capacity()), (buffer, MAX_VIEWS));
     }
 
     #[test]
-    fn empty_rects_are_ignored() {
-        let mut list = DamageList::new();
-        list.add(rect(5, 5, 5, 9));
-        assert!(list.is_empty());
-    }
-
-    #[test]
-    fn disjoint_rects_stay_separate() {
-        let mut list = DamageList::new();
-        list.add(rect(0, 0, 10, 10));
-        list.add(rect(100, 100, 110, 110));
-        let (rects, count) = list.take();
-        assert_eq!(count, 2);
-        assert_eq!(rects[0], rect(0, 0, 10, 10));
-        assert_eq!(rects[1], rect(100, 100, 110, 110));
-        assert!(list.is_empty());
-    }
-
-    #[test]
-    fn overlapping_rects_merge_into_their_bounding_box() {
-        let mut list = DamageList::new();
-        list.add(rect(0, 0, 10, 10));
-        list.add(rect(5, 5, 20, 20));
-        let (rects, count) = list.take();
-        assert_eq!(count, 1);
-        assert_eq!(rects[0], rect(0, 0, 20, 20));
-    }
-
-    #[test]
-    fn a_bridging_rect_merges_transitively() {
-        let mut list = DamageList::new();
-        list.add(rect(0, 0, 10, 10));
-        list.add(rect(20, 0, 30, 10));
-        list.add(rect(8, 0, 22, 10));
-        let (rects, count) = list.take();
-        assert_eq!(count, 1);
-        assert_eq!(rects[0], rect(0, 0, 30, 10));
-    }
-
-    #[test]
-    fn overflow_collapses_to_one_bounding_box() {
-        let mut list = DamageList::new();
-        for i in 0..=MAX_DAMAGE_RECTS as u32 {
-            list.add(rect(i * 100, 0, i * 100 + 10, 10));
-        }
-        let (rects, count) = list.take();
-        assert_eq!(count, 1);
-        assert_eq!(rects[0], rect(0, 0, MAX_DAMAGE_RECTS as u32 * 100 + 10, 10));
-    }
-
-    #[test]
-    fn clamp_limits_a_rect_to_the_screen() {
-        let clamped = rect(1900, 1000, 2500, 1300).clamp_to(1920, 1080);
-        assert_eq!(clamped, rect(1900, 1000, 1920, 1080));
-        assert!(rect(3000, 0, 3100, 10).clamp_to(1920, 1080).is_empty());
+    fn maximised_and_snapped_windows_are_docked() {
+        let screen = (1920, 1080);
+        let usable = 1080 - crate::wm::panel::PANEL_HEIGHT;
+        assert!(is_docked(Rect::from_xywh(0, 0, 1920, usable), screen));
+        assert!(is_docked(Rect::from_xywh(960, 0, 960, 1080), screen));
+        assert!(!is_docked(Rect::from_xywh(0, 0, 640, 480), screen));
+        assert!(!is_docked(Rect::from_xywh(300, 0, 640, usable), screen));
     }
 }

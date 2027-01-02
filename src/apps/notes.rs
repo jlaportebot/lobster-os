@@ -190,17 +190,23 @@ impl Notes {
                 theme.menu_bg
             };
             g::fill_rounded_rect(fb, cx + 4, ny, side_w - 8, 22, 4, bg);
-            g::draw_text(
-                fb,
-                cx + 10,
-                ny + 4,
-                &self.titles[i],
-                if sel {
+            let max_title_w = side_w.saturating_sub(20);
+            let title_style = crate::display::text::TextStyle {
+                face: crate::display::text::Face::Ui,
+                size: 13,
+                color: if sel {
                     theme.label_text
                 } else {
                     theme.label_text_dim
                 },
-                bg,
+            };
+            crate::display::text::draw_fitted(
+                fb,
+                cx + 10,
+                ny + 4,
+                max_title_w,
+                &self.titles[i],
+                &title_style,
             );
             ny += 26;
         }
@@ -218,23 +224,23 @@ impl Notes {
         ch: u32,
     ) {
         let theme = theme::current();
-        g::draw_rect(fb, main_x, cy, main_w, ch, 0xFFFFF8E7);
+        g::draw_rect(fb, main_x, cy, main_w, ch, theme.win_bg);
         g::draw_rect(fb, main_x, cy, 1, ch, theme.menu_border);
 
-        // Wrap-free simple line render
+        // Wrap-free simple line render with 12 px left/right margins.
         let char_h = 16u32;
-        let rows = (ch / char_h) as usize;
-        let cols = (main_w / 8 - 2) as usize;
+        let rows = (ch.saturating_sub(8) / char_h) as usize;
+        let cols = (main_w.saturating_sub(24) / 8) as usize;
         let body = self.problem.as_deref().unwrap_or(&self.content);
         for (i, line) in body.lines().take(rows).enumerate() {
             let text: alloc::string::String = line.chars().take(cols).collect();
             g::draw_text(
                 fb,
-                main_x + 10,
+                main_x + 12,
                 cy + 4 + i as u32 * char_h,
                 &text,
-                0xFF3B3020,
-                0xFFFFF8E7,
+                theme.label_text,
+                theme.win_bg,
             );
         }
     }
@@ -302,7 +308,6 @@ pub fn init() {
     crate::println!("[notes] Notes app initialized");
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
     let Some(win_id) = crate::wm::window::find_by_title("Notes") else {
         return;
@@ -462,3 +467,36 @@ mod tests {
         assert_eq!(crate::wm::notifications::total_posted(), before + 2);
     }
 }
+
+fn unsaved() -> alloc::vec::Vec<alloc::string::String> {
+    match instance().filter(|notes| notes.save_failed) {
+        Some(notes) => alloc::vec![notes.titles[notes.selected].clone()],
+        None => alloc::vec::Vec::new(),
+    }
+}
+
+fn save_again() -> Result<(), alloc::string::String> {
+    let Some(notes) = instance() else {
+        return Ok(());
+    };
+    notes.save_selected();
+    match notes.save_failed {
+        true => Err("the note could not be written".into()),
+        false => Ok(()),
+    }
+}
+
+fn discard() {
+    if let Some(notes) = instance() {
+        notes.save_failed = false;
+        notes.refresh();
+    }
+}
+
+/// Notes saves as you type; it has unsaved work only when that failed.
+pub const DOCUMENT: crate::wm::close_guard::Document = crate::wm::close_guard::Document {
+    title: TITLE,
+    unsaved,
+    save: save_again,
+    discard,
+};

@@ -102,6 +102,16 @@ pub fn post(title: &str, body: &str, level: Level) {
                 break;
             }
         }
+        // Deduplicate: if an active toast has the same title & body, refresh it
+        // instead of stacking duplicate banners.
+        for (i, entry) in TOASTS.iter().enumerate() {
+            if let Some(t) = entry {
+                if t.notif.title == notif.title && t.notif.body == notif.body {
+                    slot = Some(i);
+                    break;
+                }
+            }
+        }
         if slot.is_none() {
             // Recycle slot 0 (simplest)
             slot = Some(0);

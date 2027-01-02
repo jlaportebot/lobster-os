@@ -37,7 +37,7 @@ pub fn draw(ui: &mut Ui, flow: &mut Flow, st: &mut State) {
         ui,
         flow,
         "Display scale",
-        "Scaling arrives with the display scale work (O2.9)",
+        "Display scaling is not available yet",
         DROPDOWN_W,
     );
     ui.dropdown(0, scale, "100%", false);
