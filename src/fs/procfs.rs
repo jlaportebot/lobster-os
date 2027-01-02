@@ -20,6 +20,7 @@ use crate::sched::{self, Pid, TaskState, MAX_TASKS, TASK_TABLE};
 pub enum ProcEntry {
     Cpuinfo,
     Meminfo,
+    Slabinfo,
     Uptime,
     Version,
     Cmdline,
@@ -85,6 +86,7 @@ pub fn build_root_listing() {
         let statics: &[(&str, ProcEntry)] = &[
             ("cpuinfo", ProcEntry::Cpuinfo),
             ("meminfo", ProcEntry::Meminfo),
+            ("slabinfo", ProcEntry::Slabinfo),
             ("uptime", ProcEntry::Uptime),
             ("version", ProcEntry::Version),
             ("cmdline", ProcEntry::Cmdline),
@@ -153,6 +155,7 @@ pub fn read_proc_file(entry: ProcEntry, pid: Pid, buf: &mut [u8]) -> usize {
     match entry {
         ProcEntry::Cpuinfo => generate_cpuinfo(buf),
         ProcEntry::Meminfo => generate_meminfo(buf),
+        ProcEntry::Slabinfo => generate_slabinfo(buf),
         ProcEntry::Uptime => generate_uptime(buf),
         ProcEntry::Version => generate_version(buf),
         ProcEntry::Cmdline => generate_cmdline(buf),
@@ -248,6 +251,14 @@ fn generate_meminfo(buf: &mut [u8]) -> usize {
     off += write_str(buf, off, "SwapTotal:\t0 kB\n");
     off += write_str(buf, off, "SwapFree:\t0 kB\n");
     off
+}
+
+fn generate_slabinfo(buf: &mut [u8]) -> usize {
+    let text = crate::memory::slab::format_slabinfo();
+    let bytes = text.as_bytes();
+    let len = bytes.len().min(buf.len());
+    buf[..len].copy_from_slice(&bytes[..len]);
+    len
 }
 
 fn generate_uptime(buf: &mut [u8]) -> usize {

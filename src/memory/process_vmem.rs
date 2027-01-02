@@ -99,92 +99,22 @@ pub struct AddressSpace {
     /// Current program break (top of heap)
     pub brk: u64,
 }
-// Page refcounts for COW tracking: we use a compact reference count table
-// (defined below) rather than a full per-frame array, since 8GB RAM would
-// need 2M entries × 1 byte = 2MB which we can't afford statically.
-
-/// Maximum tracked COW frames (compact table)
-const MAX_COW_FRAMES: usize = 256;
-
-/// COW frame reference count entry
-#[derive(Clone, Copy)]
-struct CowEntry {
-    paddr: u64,
-    refcount: u16,
-    in_use: bool,
-}
-
-/// Global COW reference count table
-static mut COW_TABLE: [CowEntry; MAX_COW_FRAMES] = [CowEntry {
-    paddr: 0,
-    refcount: 0,
-    in_use: false,
-}; MAX_COW_FRAMES];
-static mut COW_COUNT: usize = 0;
-
-/// Look up or create a COW entry for a physical frame
-fn cow_get(paddr: u64) -> usize {
-    unsafe {
-        // Search existing
-        for i in 0..COW_COUNT {
-            if COW_TABLE[i].in_use && COW_TABLE[i].paddr == paddr {
-                return i;
-            }
-        }
-        // Create new entry
-        if COW_COUNT < MAX_COW_FRAMES {
-            let idx = COW_COUNT;
-            COW_TABLE[idx] = CowEntry {
-                paddr,
-                refcount: 1,
-                in_use: true,
-            };
-            COW_COUNT += 1;
-            return idx;
-        }
-        // Table full — can't track, treat as unshared
-        usize::MAX
-    }
-}
+// COW reference counting is backed directly by per-frame `PageDesc` refcounts
+// in `crate::memory::page` (no fixed table limit, no UAF on >256 shared frames).
 
 /// Increment refcount for a COW frame
 pub fn cow_ref(paddr: u64) {
-    let idx = cow_get(paddr);
-    if idx != usize::MAX {
-        unsafe {
-            COW_TABLE[idx].refcount += 1;
-        }
-    }
+    crate::memory::page::cow_ref(paddr);
 }
 
 /// Decrement refcount for a COW frame, return true if last reference
 pub fn cow_deref(paddr: u64) -> bool {
-    unsafe {
-        for i in 0..COW_COUNT {
-            if COW_TABLE[i].in_use && COW_TABLE[i].paddr == paddr {
-                if COW_TABLE[i].refcount > 1 {
-                    COW_TABLE[i].refcount -= 1;
-                    return false; // Still shared
-                } else {
-                    COW_TABLE[i].in_use = false;
-                    return true; // Last reference — free the frame
-                }
-            }
-        }
-        true // Not tracked — assume last reference
-    }
+    crate::memory::page::cow_deref(paddr)
 }
 
 /// Check if a physical frame has multiple references (is COW-shared)
 pub fn cow_is_shared(paddr: u64) -> bool {
-    unsafe {
-        for i in 0..COW_COUNT {
-            if COW_TABLE[i].in_use && COW_TABLE[i].paddr == paddr {
-                return COW_TABLE[i].refcount > 1;
-            }
-        }
-        false
-    }
+    crate::memory::page::cow_is_shared(paddr)
 }
 
 /// Allocate a new (empty) address space: a process root that already holds
@@ -212,14 +142,11 @@ pub fn destroy_address_space(space: &AddressSpace) {
     super::aspace::free_user_root(space.ttbr0_phys);
 }
 
-/// Release the frame behind one valid user leaf descriptor, honouring COW
-/// reference counts.
+/// Release the frame behind one valid user leaf descriptor, honouring
+/// `PageDesc.refcount` for both writable COW pages and shared read-only pages.
 pub fn release_leaf(entry: u64) {
-    let pa = entry & !(PAGE_SIZE - 1) & 0x0000_FFFF_FFFF_FFFF;
-    if entry & PTE_COW != 0 && !cow_deref(pa) {
-        return;
-    }
-    frame_alloc::deallocate_frame(PhysAddr::new(pa));
+    let pa = entry & ADDR_MASK;
+    crate::memory::page::put_frame(PhysAddr::new(pa));
 }
 
 /// Invalidate the translation of the user page at `va` in every address space.
@@ -280,12 +207,12 @@ pub unsafe fn cow_mark_all(ttbr0_phys: u64) {
 }
 
 /// The copy-on-write form of a user leaf; read-only leaves stay as they are.
+/// Refcount bumping happens once in [`copy_page_tables`] when the leaf is shared.
 fn cow_marked(entry: u64) -> u64 {
     let writable = entry & AP_READ_ONLY_BIT == 0;
     if entry & PTE_NG == 0 || entry & PTE_COW != 0 || !writable {
         return entry;
     }
-    cow_ref(entry & ADDR_MASK);
     (entry & !AP_MASK) | AP_EL0_RO | PTE_COW
 }
 
@@ -295,53 +222,38 @@ fn cow_marked(entry: u64) -> u64 {
 /// 3. Map the new frame as writable (clear COW bit)
 ///
 /// Returns true if the fault was handled, false if it was a genuine fault
-pub fn handle_cow_fault(ttbr0_phys: u64, va: u64) -> bool {
-    // Get the current PTE
-    let pte = match unsafe { get_user_pte(ttbr0_phys, va) } {
-        Some(pte) => pte,
-        None => return false,
+fn copy_and_remap_cow(ttbr0_phys: u64, va_aligned: u64, old_pa: u64) -> bool {
+    let Some(new_frame) = frame_alloc::allocate_frame() else {
+        println!("[vmem] COW fault: out of frames!");
+        return false;
     };
+    let src_virt = (crate::memory::PHYS_MAP_OFFSET + old_pa) as *const u8;
+    let dst_virt = (crate::memory::PHYS_MAP_OFFSET + new_frame.0) as *mut u8;
+    // SAFETY: `old_pa` and `new_frame` are valid linear-mapped 4 KiB frames.
+    unsafe {
+        core::ptr::copy_nonoverlapping(src_virt, dst_virt, PAGE_SIZE as usize);
+        crate::arch::cpu::dsb();
+        map_user_page(ttbr0_phys, va_aligned, new_frame.0, PTE_USER_RW);
+    }
+    crate::memory::page::put_frame(PhysAddr::new(old_pa));
+    true
+}
 
-    // Check if this is a COW page
+pub fn handle_cow_fault(ttbr0_phys: u64, va: u64) -> bool {
+    let Some(pte) = (unsafe { get_user_pte(ttbr0_phys, va) }) else {
+        return false;
+    };
     if pte & PTE_COW == 0 {
         return false;
     }
-
-    let old_pa = pte & !(PAGE_SIZE - 1);
-
-    // Allocate a new frame
-    let new_frame = match frame_alloc::allocate_frame() {
-        Some(f) => f,
-        None => {
-            println!("[vmem] COW fault: out of frames!");
-            return false;
-        }
-    };
-
-    // Copy the page data from old to new
-    let src_virt = (crate::memory::PHYS_MAP_OFFSET + old_pa) as *const u8;
-    let dst_virt = (crate::memory::PHYS_MAP_OFFSET + new_frame.0) as *mut u8;
-    unsafe {
-        for i in 0..(PAGE_SIZE as usize) {
-            core::ptr::write_volatile(dst_virt.add(i), core::ptr::read_volatile(src_virt.add(i)));
-        }
-        crate::arch::cpu::dsb();
-    }
-
-    // Decrement refcount on old frame
-    if cow_deref(old_pa) {
-        // Last reference — we could free it, but since we just copied from it,
-        // another process might still need it. Don't free here.
-    }
-
-    // Map the new frame as writable (clear COW)
+    let old_pa = pte & ADDR_MASK;
     let va_aligned = va & !(PAGE_SIZE - 1);
-    unsafe {
-        unmap_user_page(ttbr0_phys, va_aligned);
-        map_user_page(ttbr0_phys, va_aligned, new_frame.0, PTE_USER_RW);
+    if !crate::memory::page::cow_is_shared(old_pa) {
+        // SAFETY: `va_aligned` is a valid user page in `ttbr0_phys`.
+        unsafe { map_user_page(ttbr0_phys, va_aligned, old_pa, PTE_USER_RW) };
+        return true;
     }
-
-    true
+    copy_and_remap_cow(ttbr0_phys, va_aligned, old_pa)
 }
 
 /// Add a VMA to an address space
@@ -415,6 +327,20 @@ fn copy_page_tables(src_ttbr0: u64, dst_ttbr0: u64) -> Option<()> {
 /// Handle a user-space page fault
 ///
 /// Returns: PageFaultResult indicating what to do
+fn map_zeroed_user_page(ttbr0_phys: u64, va_page: u64) -> PageFaultResult {
+    let Some(frame) = frame_alloc::allocate_frame() else {
+        return PageFaultResult::OutOfMemory;
+    };
+    // SAFETY: `frame` is a valid newly allocated linear-mapped 4 KiB frame.
+    unsafe {
+        let virt = (crate::memory::PHYS_MAP_OFFSET + frame.0) as *mut u8;
+        core::ptr::write_bytes(virt, 0, PAGE_SIZE as usize);
+        crate::arch::cpu::dsb();
+        map_user_page(ttbr0_phys, va_page, frame.0, PTE_USER_RW);
+    }
+    PageFaultResult::Handled
+}
+
 pub fn handle_page_fault(
     ttbr0_phys: u64,
     va: u64,
@@ -422,60 +348,16 @@ pub fn handle_page_fault(
     _is_exec: bool,
 ) -> PageFaultResult {
     let va_page = va & !(PAGE_SIZE - 1);
-
-    // Check if this address is in a valid VMA
-    // (We'd need the AddressSpace pointer — for now use heuristic checks)
-
-    // 1. Stack guard page check — if va is below stack but above heap
     if (USER_STACK_TOP - 0x1000_0000..USER_STACK_TOP).contains(&va) {
-        // Stack growth region — automatically extend stack
-        // Map a new page as writable
-        let frame = match frame_alloc::allocate_frame() {
-            Some(f) => f,
-            None => return PageFaultResult::OutOfMemory,
-        };
-        unsafe {
-            // Zero the page (security — don't leak kernel data)
-            let virt = (crate::memory::PHYS_MAP_OFFSET + frame.0) as *mut u8;
-            for i in 0..(PAGE_SIZE as usize) {
-                core::ptr::write_volatile(virt.add(i), 0);
-            }
-            crate::arch::cpu::dsb();
-            map_user_page(ttbr0_phys, va_page, frame.0, PTE_USER_RW);
-        }
-        return PageFaultResult::Handled;
+        return map_zeroed_user_page(ttbr0_phys, va_page);
     }
-
-    // 2. COW fault — if the page is marked COW and this is a write
     if is_write && handle_cow_fault(ttbr0_phys, va) {
         return PageFaultResult::Handled;
     }
-
-    // 3. Demand paging — if the VMA exists but no page is mapped yet
-    // (For anonymous mmap regions)
-    // Check if PTE is absent but VMA is valid
     let pte = unsafe { get_user_pte(ttbr0_phys, va) };
-    if pte.is_none() {
-        // No page mapped — check if it's in a valid region
-        if (USER_HEAP_START..USER_STACK_TOP).contains(&va) {
-            // Anonymous page — allocate and map
-            let frame = match frame_alloc::allocate_frame() {
-                Some(f) => f,
-                None => return PageFaultResult::OutOfMemory,
-            };
-            unsafe {
-                let virt = (crate::memory::PHYS_MAP_OFFSET + frame.0) as *mut u8;
-                for i in 0..(PAGE_SIZE as usize) {
-                    core::ptr::write_volatile(virt.add(i), 0);
-                }
-                crate::arch::cpu::dsb();
-                map_user_page(ttbr0_phys, va_page, frame.0, PTE_USER_RW);
-            }
-            return PageFaultResult::Handled;
-        }
+    if pte.is_none() && (USER_HEAP_START..USER_STACK_TOP).contains(&va) {
+        return map_zeroed_user_page(ttbr0_phys, va_page);
     }
-
-    // 4. Genuine fault — kill the process
     PageFaultResult::KillProcess
 }
 
