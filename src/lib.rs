@@ -776,6 +776,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         "[platform] refined kind={:?}",
         crate::platform::board().kind
     );
+    let _ = crate::dtb::with_fdt(crate::drivers::pi5::init_from_fdt);
 
     init_display();
 

@@ -4,6 +4,8 @@
 //! [`crate::platform::match_compatible`] and cleanly no-ops on legacy QEMU
 //! `raspi5b` compatibility machines that lack the corresponding hardware.
 
+use crate::sync::spinlock::Spinlock;
+
 pub mod gem;
 pub mod mip;
 pub mod pcie;
@@ -20,6 +22,7 @@ pub struct Pi5Devices {
     pub rp1_bars: Option<rp1::Rp1Bars>,
     pub sdhci_base: Option<u64>,
     pub avs_tmon_base: Option<u64>,
+    pub rtc_unix_secs: Option<u32>,
 }
 
 impl Pi5Devices {
@@ -30,10 +33,20 @@ impl Pi5Devices {
         rp1_bars: None,
         sdhci_base: None,
         avs_tmon_base: None,
+        rtc_unix_secs: None,
     };
 }
 
-/// Probe all BCM2712/RP1 device addresses from the active FDT.
+static PI5_DEVICES: Spinlock<Pi5Devices> = Spinlock::new(Pi5Devices::EMPTY);
+
+/// Returns a `Copy` snapshot of the discovered Pi 5 devices.
+#[must_use]
+pub fn devices() -> Pi5Devices {
+    *PI5_DEVICES.lock()
+}
+
+/// Probe all BCM2712/RP1 device addresses from the active FDT without
+/// mutating global state.
 #[cfg(target_arch = "aarch64")]
 #[must_use]
 pub fn probe_from_fdt(fdt: &crate::dtb::Fdt<'_>) -> Pi5Devices {
@@ -41,17 +54,42 @@ pub fn probe_from_fdt(fdt: &crate::dtb::Fdt<'_>) -> Pi5Devices {
     let mip_base = mip::discover_base(fdt);
     let sdhci_base = sdhci::discover_base(fdt);
     let avs_tmon_base = thermal::discover_base(fdt);
-    let rp1_bars = pcie_base.and_then(|base| {
-        if crate::platform::board().is_qemu_compat() {
-            return None;
-        }
-        rp1::probe_bars_mmio(base)
-    });
+    let is_compat = crate::platform::board().is_qemu_compat();
+    let rp1_bars = if is_compat {
+        None
+    } else {
+        pcie_base.and_then(rp1::probe_bars_mmio)
+    };
+    let rtc_unix_secs = if is_compat {
+        None
+    } else {
+        rtc::read_unix_seconds()
+    };
     Pi5Devices {
         pcie_base,
         mip_base,
         rp1_bars,
         sdhci_base,
         avs_tmon_base,
+        rtc_unix_secs,
     }
+}
+
+/// Discover and store Pi 5 hardware devices from the active FDT and log them.
+#[cfg(target_arch = "aarch64")]
+pub fn init_from_fdt(fdt: &crate::dtb::Fdt<'_>) {
+    if crate::platform::board().is_qemu_compat() {
+        return;
+    }
+    let devs = probe_from_fdt(fdt);
+    *PI5_DEVICES.lock() = devs;
+    crate::println!(
+        "[pi5] pcie={:?} mip={:?} rp1={:?} sdhci={:?} tmon={:?} rtc={:?}",
+        devs.pcie_base,
+        devs.mip_base,
+        devs.rp1_bars.map(|b| b.bar1),
+        devs.sdhci_base,
+        devs.avs_tmon_base,
+        devs.rtc_unix_secs,
+    );
 }

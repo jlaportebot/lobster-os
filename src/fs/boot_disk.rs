@@ -62,6 +62,12 @@ impl BlockDevice for StaticLobsterDisk {
 pub fn mount() -> bool {
     println!("[vd] Probing lobster-vd0 (paravirtual disk)...");
     let Some(blocks) = crate::drivers::lobster_storage::detect() else {
+        if let Some(sdhci_base) = crate::drivers::pi5::devices().sdhci_base {
+            println!(
+                "[pi5-sdhci] bound real SDHCI controller at {:#x}",
+                sdhci_base
+            );
+        }
         println!("[vd] no paravirtual disk (LBST_DISKIMG unset)");
         return false;
     };
