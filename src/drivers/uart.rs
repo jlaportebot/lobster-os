@@ -253,8 +253,7 @@ mod aarch64_uart {
         // On QEMU raspi5b, mirror serial output to the graphical terminal screen buffer
         // ONLY when the console mirror gate is enabled (shell output, prompt echo, etc.).
         // Kernel println!/print! output (mirror gate OFF) goes to serial + klog only.
-        if crate::platform::board().is_qemu_compat()
-            && crate::console::mirror_to_terminal_enabled()
+        if crate::platform::board().is_qemu_compat() && crate::console::mirror_to_terminal_enabled()
         {
             crate::apps::terminal::mirror_serial_byte(c);
         }

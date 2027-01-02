@@ -594,12 +594,9 @@ pub(in crate::shell) fn cmd_wifi(args: &[&str], argc: usize, out: &ShellOut) {
 
 /// Check if networking is available on this platform
 pub(in crate::shell) fn net_available() -> bool {
-    if crate::platform::board().is_qemu_compat()
-    {
+    if crate::platform::board().is_qemu_compat() {
         crate::drivers::lobster_net::is_available()
-    }
-    if !crate::platform::board().is_qemu_compat()
-    {
+    } else {
         true
     }
 }
@@ -679,25 +676,25 @@ pub(in crate::shell) fn cmd_curl(args: &[&str], argc: usize) -> i32 {
     }
 
     // Fetch via appropriate backend
-    if !crate::platform::board().is_qemu_compat()
-    let body_opt = crate::net::http::http_get(url).map(|resp| {
-        if !silent {
-            crate::println!("curl: HTTP {} ({} bytes)", resp.status_code, resp.body_len);
-        }
-        (
-            resp.status_code,
-            alloc::vec::Vec::from(&resp.body[..resp.body_len]),
-        )
-    });
-
-    if crate::platform::board().is_qemu_compat()
-    let body_opt = crate::drivers::lobster_net::http_fetch(url).map(|body| {
-        let len = body.len();
-        if !silent {
-            crate::println!("curl: HTTP 200 ({} bytes)", len);
-        }
-        (200, body)
-    });
+    let body_opt = if crate::platform::board().is_qemu_compat() {
+        crate::drivers::lobster_net::http_fetch(url).map(|body| {
+            let len = body.len();
+            if !silent {
+                crate::println!("curl: HTTP 200 ({} bytes)", len);
+            }
+            (200, body)
+        })
+    } else {
+        crate::net::http::http_get(url).map(|resp| {
+            if !silent {
+                crate::println!("curl: HTTP {} ({} bytes)", resp.status_code, resp.body_len);
+            }
+            (
+                resp.status_code,
+                alloc::vec::Vec::from(&resp.body[..resp.body_len]),
+            )
+        })
+    };
 
     match body_opt {
         Some((_status_code, body)) => {
@@ -797,16 +794,16 @@ pub(in crate::shell) fn cmd_wget(args: &[&str], argc: usize) -> i32 {
     }
 
     // Fetch via appropriate backend
-    if !crate::platform::board().is_qemu_compat()
-    let body_opt = crate::net::http::http_get(url).map(|resp| {
-        (
-            resp.status_code,
-            alloc::vec::Vec::from(&resp.body[..resp.body_len]),
-        )
-    });
-
-    if crate::platform::board().is_qemu_compat()
-    let body_opt = crate::drivers::lobster_net::http_fetch(url).map(|body| (200, body));
+    let body_opt = if crate::platform::board().is_qemu_compat() {
+        crate::drivers::lobster_net::http_fetch(url).map(|body| (200, body))
+    } else {
+        crate::net::http::http_get(url).map(|resp| {
+            (
+                resp.status_code,
+                alloc::vec::Vec::from(&resp.body[..resp.body_len]),
+            )
+        })
+    };
 
     match body_opt {
         Some((status_code, body)) => {
@@ -852,8 +849,7 @@ pub(in crate::shell) fn cmd_ip(args: &[&str], argc: usize) -> i32 {
                 net_unavailable_msg("ip link");
                 return 1;
             }
-            if !crate::platform::board().is_qemu_compat()
-            {
+            if !crate::platform::board().is_qemu_compat() {
                 let mac = crate::net::genet::mac_addr();
                 crate::println!(
                     "eth0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc pfifo_fast state UP",
@@ -875,8 +871,7 @@ pub(in crate::shell) fn cmd_ip(args: &[&str], argc: usize) -> i32 {
                 net_unavailable_msg("ip route");
                 return 1;
             }
-            if !crate::platform::board().is_qemu_compat()
-            {
+            if !crate::platform::board().is_qemu_compat() {
                 crate::println!("default via {} dev eth0", "?.?.?.?"); // gateway
                 crate::println!(
                     "{} dev eth0 proto kernel scope link src ?.?.?.?",
@@ -913,8 +908,7 @@ pub(in crate::shell) fn cmd_ifconfig(_args: &[&str], argc: usize) -> i32 {
         return 0;
     }
 
-    if !crate::platform::board().is_qemu_compat()
-    {
+    if !crate::platform::board().is_qemu_compat() {
         let mac = crate::net::genet::mac_addr();
 
         crate::println!("eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500");
@@ -957,8 +951,7 @@ pub(in crate::shell) fn cmd_ping(args: &[&str], argc: usize) -> i32 {
         return 1;
     }
 
-    if !crate::platform::board().is_qemu_compat()
-    {
+    if !crate::platform::board().is_qemu_compat() {
         let mut count: u32 = 4;
         let mut host: Option<&str> = None;
 
@@ -1026,9 +1019,7 @@ pub(in crate::shell) fn cmd_ping(args: &[&str], argc: usize) -> i32 {
                 1
             }
         }
-    }
-    if crate::platform::board().is_qemu_compat()
-    {
+    } else {
         let _ = (args, argc);
         crate::println_terminal!("ping: ICMP echo is not available on this target");
         1
@@ -1047,8 +1038,7 @@ pub(in crate::shell) fn cmd_host(args: &[&str], argc: usize) -> i32 {
         return 1;
     }
 
-    if !crate::platform::board().is_qemu_compat()
-    {
+    if !crate::platform::board().is_qemu_compat() {
         let hostname = args[1];
         crate::println!("Host {}:", hostname);
 
@@ -1063,9 +1053,7 @@ pub(in crate::shell) fn cmd_host(args: &[&str], argc: usize) -> i32 {
                 1
             }
         }
-    }
-    if crate::platform::board().is_qemu_compat()
-    {
+    } else {
         // In QEMU mode, do a simple HTTP connectivity check
         let hostname = args[1];
         crate::println!("Host {}:", hostname);
@@ -1102,16 +1090,14 @@ pub(in crate::shell) fn cmd_netstat() -> i32 {
         return 0;
     }
 
-    if !crate::platform::board().is_qemu_compat()
-    {
+    if !crate::platform::board().is_qemu_compat() {
         crate::println!("Active Internet connections (w/o servers)");
         crate::println!("Proto Recv-Q Send-Q Local Address     Foreign Address    State");
         crate::println!("Active UNIX domain sockets (w/o servers)");
         crate::println!("Proto RefCnt Flags   Type    State    I-Node  Path");
     }
 
-    if crate::platform::board().is_qemu_compat()
-    {
+    if crate::platform::board().is_qemu_compat() {
         crate::println!("Active Internet connections (w/o servers)");
         crate::println!("Proto Recv-Q Send-Q Local Address     Foreign Address    State");
         crate::println!("  lobster-net MMIO proxy at 0x7D009000  http://*          ESTABLISHED");

@@ -205,10 +205,7 @@ fn nested_ranges_translation_and_disabled_filter() {
     b.prop("compatible", b"arm,pl011\0arm,primecell\0");
     b.prop("status", b"okay\0");
     b.prop("reg", &[0x7d, 0x00, 0x20, 0x00, 0x00, 0x00, 0x02, 0x00]);
-    b.prop(
-        "interrupts",
-        &[0, 0, 0, 0, 0, 0, 0, 121, 0, 0, 0, 4],
-    );
+    b.prop("interrupts", &[0, 0, 0, 0, 0, 0, 0, 121, 0, 0, 0, 4]);
     b.end_node();
 
     b.end_node();
@@ -237,5 +234,7 @@ fn parses_real_pi5_dtb_if_present() {
     assert!(fdt.cpu_count() >= 4);
     assert!(fdt.find_compatible("arm,gic-400").is_some());
     assert!(fdt.find_compatible("arm,pl011").is_some());
-    assert!(fdt.find_compatible("raspberrypi,bcm2835-firmware").is_some());
+    assert!(fdt
+        .find_compatible("raspberrypi,bcm2835-firmware")
+        .is_some());
 }

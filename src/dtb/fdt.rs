@@ -82,13 +82,21 @@ impl<'a> Fdt<'a> {
         if (off_struct & 3) != 0 {
             return Err(FdtError::BadAlignment);
         }
-        let struct_end = off_struct.checked_add(size_struct).ok_or(FdtError::InvalidOffset)?;
-        let strings_end = off_strings.checked_add(size_strings).ok_or(FdtError::InvalidOffset)?;
+        let struct_end = off_struct
+            .checked_add(size_struct)
+            .ok_or(FdtError::InvalidOffset)?;
+        let strings_end = off_strings
+            .checked_add(size_strings)
+            .ok_or(FdtError::InvalidOffset)?;
         if struct_end > totalsize || strings_end > totalsize || off_rsvmap > totalsize {
             return Err(FdtError::InvalidOffset);
         }
-        let struct_slice = data.get(off_struct..struct_end).ok_or(FdtError::InvalidOffset)?;
-        let strings_slice = data.get(off_strings..strings_end).ok_or(FdtError::InvalidOffset)?;
+        let struct_slice = data
+            .get(off_struct..struct_end)
+            .ok_or(FdtError::InvalidOffset)?;
+        let strings_slice = data
+            .get(off_strings..strings_end)
+            .ok_or(FdtError::InvalidOffset)?;
         Ok(Self {
             data,
             struct_slice,
@@ -152,7 +160,11 @@ impl<'a> Fdt<'a> {
     #[must_use]
     pub fn total_memory_size(&self) -> u64 {
         let (ranges, count) = self.memory_ranges();
-        let sum: u64 = ranges.iter().take(count).map(|r| r.size).fold(0u64, u64::saturating_add);
+        let sum: u64 = ranges
+            .iter()
+            .take(count)
+            .map(|r| r.size)
+            .fold(0u64, u64::saturating_add);
         if sum > 0 {
             return sum;
         }
@@ -382,7 +394,11 @@ impl<'a> NodeView<'a> {
     #[must_use]
     pub fn first_reg(&self) -> Option<PhysReg> {
         let (regs, count) = self.reg_ranges();
-        if count > 0 { Some(regs[0]) } else { None }
+        if count > 0 {
+            Some(regs[0])
+        } else {
+            None
+        }
     }
 
     /// Translate a child bus address up through all ancestor `ranges` tables.
@@ -573,7 +589,10 @@ impl<'a> TreeCursor<'a> {
 }
 
 fn parse_ranges_into(bus: &mut BusLevel, val: &[u8], cac: usize, pac: usize, csc: usize) {
-    let entry_bytes = cac.saturating_add(pac).saturating_add(csc).saturating_mul(CELL_BYTES);
+    let entry_bytes = cac
+        .saturating_add(pac)
+        .saturating_add(csc)
+        .saturating_mul(CELL_BYTES);
     if entry_bytes == 0 {
         return;
     }

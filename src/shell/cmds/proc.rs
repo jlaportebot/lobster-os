@@ -151,6 +151,9 @@ pub(in crate::shell) fn cmd_preempt(args: &[&str], argc: usize) -> i32 {
             }
         }
         0
+    } else {
+        let _ = (args, argc);
+        0
     }
     #[cfg(not(target_arch = "aarch64"))]
     {
