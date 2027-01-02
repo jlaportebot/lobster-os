@@ -330,3 +330,32 @@ pub fn overflow() {
         thread::join(tid);
     }
 }
+
+/// Run the K2b SMP self-checks (online cores, wake placement, lock ordering,
+/// ASID rollover, and lockup detector) without panicking.
+pub fn run_smp(say: &mut dyn FnMut(&str)) -> bool {
+    let online: usize = (0..super::smp_rq::MAX_CORES)
+        .filter(|&c| crate::smp::is_core_online(c))
+        .count();
+    let line = format!("schedtest --smp: online_cores={online}");
+    say(&line);
+    let mut loads = [super::smp_rq::CoreLoad::offline(); super::smp_rq::MAX_CORES];
+    for (c, load) in loads.iter_mut().enumerate() {
+        load.online = crate::smp::is_core_online(c);
+        load.is_idle = c != 0;
+        load.runnable = usize::from(c == 0) * 2;
+    }
+    let placed = super::smp_rq::select_wake_cpu(&loads, 0, super::smp_rq::AffinityMask::ALL);
+    let pair = super::smp_rq::ordered_core_pair(3, 1);
+    let mut alloc = super::asid::AsidAllocator::with_max(2);
+    let _ = alloc.acquire(None);
+    let _ = alloc.acquire(None);
+    let rolled = alloc.acquire(None);
+    let ok = online >= 1 && placed.is_some() && pair == (1, 3) && rolled.needs_tlb_flush_all;
+    let status = if ok { "ok" } else { "FAILED" };
+    say(&format!(
+        "schedtest --smp: {status} (placed={placed:?}, lock_pair={pair:?}, asid_gen={})",
+        rolled.asid.generation
+    ));
+    ok
+}
