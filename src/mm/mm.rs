@@ -121,6 +121,100 @@ impl Mm {
         }
         out
     }
+
+    /// Map an anonymous or file-backed VMA (supports `MAP_FIXED` and `MAP_FIXED_NOREPLACE`).
+    pub fn mmap_vma(
+        &mut self,
+        hint: u64,
+        len: u64,
+        prot: crate::mm::vma::VmaProt,
+        flags: crate::mm::vma::VmaFlags,
+        backing: crate::mm::vma::VmaBacking,
+    ) -> Result<u64, crate::mm::vma::VmaError> {
+        let size = (len
+            .checked_add(PAGE_SIZE - 1)
+            .ok_or(crate::mm::vma::VmaError::Overflow)?)
+            & !PAGE_MASK;
+        if size == 0 {
+            return Err(crate::mm::vma::VmaError::InvalidRange);
+        }
+        let fixed = flags.contains(crate::mm::vma::VmaFlags::FIXED);
+        let noreplace = flags.contains(crate::mm::vma::VmaFlags::FIXED_NOREPLACE);
+        let start = if fixed || noreplace {
+            hint & !PAGE_MASK
+        } else {
+            self.vmas
+                .find_gap_top_down(size, self.mmap_base, PAGE_SIZE)
+                .ok_or(crate::mm::vma::VmaError::NoSpace)?
+        };
+        if fixed {
+            self.vmas.unmap(start, start.saturating_add(size));
+        } else if noreplace && self.vmas.overlaps(start, start.saturating_add(size)) {
+            return Err(crate::mm::vma::VmaError::Overlap);
+        }
+        let vma = crate::mm::vma::Vma {
+            start,
+            end: start.saturating_add(size),
+            prot,
+            flags,
+            backing,
+        };
+        self.vmas.insert(vma)?;
+        Ok(start)
+    }
+
+    /// Unmap `[addr, addr + len)` from the VMA tree.
+    pub fn munmap_vma(&mut self, addr: u64, len: u64) -> bool {
+        if len == 0 {
+            return false;
+        }
+        let start = addr & !PAGE_MASK;
+        let end = start.saturating_add((len + PAGE_SIZE - 1) & !PAGE_MASK);
+        self.vmas.unmap(start, end);
+        true
+    }
+
+    /// Change protection flags on `[addr, addr + len)`.
+    pub fn mprotect_vma(
+        &mut self,
+        addr: u64,
+        len: u64,
+        prot: crate::mm::vma::VmaProt,
+    ) -> Result<(), crate::mm::vma::VmaError> {
+        if len == 0 || (addr & PAGE_MASK) != 0 {
+            return Err(crate::mm::vma::VmaError::InvalidRange);
+        }
+        let end = addr.saturating_add((len + PAGE_SIZE - 1) & !PAGE_MASK);
+        self.vmas.protect(addr, end, prot)
+    }
+
+    /// Resize or move a mapping via `mremap`.
+    pub fn mremap_vma(
+        &mut self,
+        old_addr: u64,
+        old_len: u64,
+        new_len: u64,
+        may_move: bool,
+    ) -> Result<u64, crate::mm::vma::VmaError> {
+        let old_aligned = (old_len + PAGE_SIZE - 1) & !PAGE_MASK;
+        let new_aligned = (new_len + PAGE_SIZE - 1) & !PAGE_MASK;
+        self.vmas
+            .mremap(old_addr, old_aligned, new_aligned, may_move, self.mmap_base)
+    }
+
+    /// Account locked pages for `mlock(addr, len)`.
+    pub fn mlock_range(&mut self, len: u64) -> u64 {
+        let pages = (len.saturating_add(PAGE_SIZE - 1)) / PAGE_SIZE;
+        self.mlock_pages = self.mlock_pages.saturating_add(pages);
+        self.mlock_pages
+    }
+
+    /// Release accounted locked pages for `munlock(addr, len)`.
+    pub fn munlock_range(&mut self, len: u64) -> u64 {
+        let pages = (len.saturating_add(PAGE_SIZE - 1)) / PAGE_SIZE;
+        self.mlock_pages = self.mlock_pages.saturating_sub(pages);
+        self.mlock_pages
+    }
 }
 
 /// Candidate process evaluated by the OOM killer.
@@ -208,5 +302,34 @@ mod tests {
             mm.truncated_file_ranges(42, PAGE_SIZE),
             alloc::vec![(0x5_1000, 3 * PAGE_SIZE)]
         );
+    }
+
+    #[test]
+    fn mm_syscall_helpers_roundtrip() {
+        use crate::mm::vma::{VmaBacking, VmaFlags, VmaProt};
+        let mut mm = Mm::new_randomized(0x1000, 1, 0);
+        let addr = mm
+            .mmap_vma(
+                0x20_0000,
+                2 * PAGE_SIZE,
+                VmaProt::READ.union(VmaProt::WRITE),
+                VmaFlags::PRIVATE.union(VmaFlags::FIXED_NOREPLACE),
+                VmaBacking::Anon,
+            )
+            .expect("fixed noreplace map");
+        assert_eq!(addr, 0x20_0000);
+        assert!(mm
+            .mmap_vma(
+                0x20_0000,
+                PAGE_SIZE,
+                VmaProt::READ,
+                VmaFlags::PRIVATE.union(VmaFlags::FIXED_NOREPLACE),
+                VmaBacking::Anon,
+            )
+            .is_err());
+        assert!(mm.mprotect_vma(0x20_0000, PAGE_SIZE, VmaProt::READ).is_ok());
+        assert_eq!(mm.mlock_range(2 * PAGE_SIZE), 2);
+        assert_eq!(mm.munlock_range(PAGE_SIZE), 1);
+        assert!(mm.munmap_vma(0x20_0000, 2 * PAGE_SIZE));
     }
 }
