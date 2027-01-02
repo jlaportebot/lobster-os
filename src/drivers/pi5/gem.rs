@@ -154,6 +154,12 @@ pub struct GemRings {
     pub rx_tail: usize,
 }
 
+impl Default for GemRings {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GemRings {
     /// Initializes all TX descriptors as software-owned (`TX_USED`) and RX as hardware-owned.
     #[must_use]
