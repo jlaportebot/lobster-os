@@ -195,7 +195,10 @@ pub fn init() {
 }
 
 fn mount_virtual(vfs: &Vfs, ctx: &Ctx, cache: Arc<PageCache>) {
-    let proc_fs = ProcFs::new(cache.clone(), Arc::new(DefaultProcProvider));
+    let proc_fs = ProcFs::new(
+        cache.clone(),
+        Arc::new(crate::vfs::procfs::LinuxProcProvider::new(4)),
+    );
     let _ = vfs.mount(ctx, ctx.path("/proc"), proc_fs, MountFlags::default());
     let dev_fs = DevFs::new(cache.clone());
     let _ = vfs.mount(ctx, ctx.path("/dev"), dev_fs, MountFlags::default());

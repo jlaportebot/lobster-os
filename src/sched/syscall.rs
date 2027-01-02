@@ -211,12 +211,10 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
         return sys_getrandom(args[0], args[1] as usize, args[2] as u32);
     }
     if syscall_num > MAX_SYSCALL {
-        println!(
-            "[syscall] Invalid syscall #{} from PID {}",
-            syscall_num,
-            sched::current_pid()
-        );
-        return u64::MAX; // -1
+        let pid = sched::current_pid();
+        let mut ctx = crate::abi::table::SyscallCtx::new(pid, pid, "el0");
+        let res = crate::abi::dispatch(&mut ctx, syscall_num as usize, *args);
+        return crate::abi::errno::result_to_u64(res);
     }
 
     match syscall_num {
