@@ -5,9 +5,13 @@
 //! host Pi 5 Linux headers (`types`), the typed dispatch table (`table`), and
 //! thin handler modules for all 7 syscall groups.
 
+pub mod epoll;
 pub mod errno;
+pub mod eventfd;
 pub mod files;
+pub mod futex;
 pub mod nr;
+pub mod pipe;
 pub mod proc;
 pub mod procfs;
 pub mod signal;
@@ -136,5 +140,81 @@ mod tests {
         let mut ctx = SyscallCtx::new(123, 456, "init");
         assert_eq!(dispatch(&mut ctx, SYS_GETPID, [0; 6]), Ok(123));
         assert_eq!(dispatch(&mut ctx, SYS_GETTID, [0; 6]), Ok(456));
+    }
+
+    #[test]
+    fn futex_wait_wake_bitset_and_requeue() {
+        use super::futex::{FutexKey, FutexTable};
+        use super::proc::{FUTEX_BITSET_MATCH_ANY, FUTEX_PRIVATE_FLAG};
+
+        let table = FutexTable::new();
+        assert_eq!(FutexKey::new(1, 0x1002, FUTEX_PRIVATE_FLAG), Err(Errno::EINVAL));
+        let k1 = FutexKey::new(1, 0x1000, FUTEX_PRIVATE_FLAG).unwrap_or(FutexKey { space: 0, addr: 0 });
+        let k2 = FutexKey::new(1, 0x2000, FUTEX_PRIVATE_FLAG).unwrap_or(FutexKey { space: 0, addr: 0 });
+        assert_eq!(table.enqueue_if_eq(k1, 10, 5, 6, 0x1), Err(Errno::EAGAIN));
+        assert_eq!(table.enqueue_if_eq(k1, 10, 5, 5, 0x1), Ok(()));
+        assert_eq!(table.enqueue_if_eq(k1, 20, 5, 5, 0x2), Ok(()));
+        assert_eq!(table.wake(k1, 1, 0x2), Ok(alloc::vec![20]));
+        assert_eq!(table.requeue(k1, k2, 0, 1, Some((5, 5))), Ok((alloc::vec![], 1)));
+        assert_eq!(table.waiter_count(k1), 0);
+        assert_eq!(table.waiter_count(k2), 1);
+        assert_eq!(table.wake(k2, 1, FUTEX_BITSET_MATCH_ANY), Ok(alloc::vec![10]));
+    }
+
+    #[test]
+    fn pipe_buffer_roundtrip_epipe_and_eof() {
+        use super::pipe::PipeBuffer;
+
+        let mut p = PipeBuffer::new(true);
+        assert_eq!(p.capacity(), wait::DEFAULT_PIPE_CAPACITY);
+        assert_eq!(p.write(b"hello"), Ok(5));
+        assert_eq!(p.available(), 5);
+        let mut buf = [0_u8; 8];
+        assert_eq!(p.read(&mut buf), Ok(5));
+        assert_eq!(&buf[..5], b"hello");
+        assert_eq!(p.read(&mut buf), Err(Errno::EAGAIN));
+        p.close_writer();
+        assert_eq!(p.read(&mut buf), Ok(0));
+        p.close_reader();
+        assert_eq!(p.write(b"x"), Err(Errno::EPIPE));
+    }
+
+    #[test]
+    fn eventfd_normal_and_semaphore_modes() {
+        use super::eventfd::EventFd;
+
+        let mut e = EventFd::new(0, false, true);
+        assert_eq!(e.read(), Err(Errno::EAGAIN));
+        assert_eq!(e.write(u64::MAX), Err(Errno::EINVAL));
+        assert_eq!(e.write(5), Ok(()));
+        assert_eq!(e.read(), Ok(5));
+        assert_eq!(e.value(), 0);
+
+        let mut s = EventFd::new(2, true, true);
+        assert_eq!(s.read(), Ok(1));
+        assert_eq!(s.value(), 1);
+    }
+
+    #[test]
+    fn epoll_level_edge_and_oneshot() {
+        use super::epoll::{
+            EpollTable, EPOLLET, EPOLLIN, EPOLLONESHOT, EPOLL_CTL_ADD, EPOLL_CTL_DEL, EPOLL_CTL_MOD,
+        };
+        use super::types::EpollEvent;
+
+        let mut ep = EpollTable::new();
+        let ev = EpollEvent { events: EPOLLIN | EPOLLET, _pad: 0, data: 7 };
+        assert_eq!(ep.ctl(EPOLL_CTL_ADD, 3, Some(ev)), Ok(()));
+        assert_eq!(ep.ctl(EPOLL_CTL_ADD, 3, Some(ev)), Err(Errno::EEXIST));
+        assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 1);
+        assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 0);
+        assert_eq!(ep.collect_ready(4, |_| 0).len(), 0);
+        assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 1);
+
+        let os = EpollEvent { events: EPOLLIN | EPOLLONESHOT, _pad: 0, data: 9 };
+        assert_eq!(ep.ctl(EPOLL_CTL_MOD, 3, Some(os)), Ok(()));
+        assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 1);
+        assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 0);
+        assert_eq!(ep.ctl(EPOLL_CTL_DEL, 3, None), Ok(()));
     }
 }
