@@ -257,6 +257,30 @@ pub mod bmp_view {
 
     static mut IMAGE: Option<BmpImage> = None;
     static mut SOURCE: alloc::string::String = alloc::string::String::new();
+    static DIALOG: crate::sync::Spinlock<Option<crate::wm::file_dialog::FileDialog>> =
+        crate::sync::Spinlock::new(None);
+
+    /// Open the modal Open File dialog for Image Viewer.
+    pub fn open_dialog(dir: &str) {
+        let mut dlg = crate::wm::file_dialog::FileDialog::new(
+            crate::wm::file_dialog::DialogMode::Open,
+            dir,
+            "",
+        );
+        if let Ok(entries) = crate::fs::vfs::list_dir(dir) {
+            let items = entries
+                .iter()
+                .map(|e| crate::wm::file_dialog::DialogEntry {
+                    name: alloc::string::String::from(e.name_str()),
+                    is_dir: e.is_dir,
+                    size_bytes: e.size as u64,
+                })
+                .collect();
+            dlg.set_entries(items);
+        }
+        *DIALOG.lock() = Some(dlg);
+        crate::wm::dirty::mark();
+    }
 
     /// Load a PNG, JPEG, or BMP from disk into the viewer (creates the window if needed).
     pub fn open(path: &str) -> Result<(), &'static str> {
@@ -334,6 +358,13 @@ pub mod bmp_view {
                     );
                 }
             }
+        }
+        if let Some(dlg) = DIALOG.lock().as_ref() {
+            let dw = cw.min(480);
+            let dh = ch.min(320);
+            let dx = cx + (cw.saturating_sub(dw)) / 2;
+            let dy = cy + (ch.saturating_sub(dh)) / 2;
+            crate::wm::file_dialog_draw::draw(fb, dlg, dx, dy, dw, dh);
         }
     }
 }

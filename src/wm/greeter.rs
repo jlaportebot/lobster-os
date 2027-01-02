@@ -26,6 +26,9 @@ pub fn run() {
     if info.width == 0 {
         return;
     }
+    if crate::fs::vfs::stat("/etc/lobster/needs-setup").is_some() {
+        crate::apps::setup_wizard::init();
+    }
     lock::begin_boot_greeter();
     crate::println!("[greeter] waiting for login");
     while lock::is_active() {

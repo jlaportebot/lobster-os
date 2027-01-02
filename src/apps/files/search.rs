@@ -153,6 +153,16 @@ mod tests {
     }
 
     #[test]
+    fn matches_single_name_case_insensitively() {
+        let mut bar = SearchBar::new();
+        assert!(bar.matches("README.md"));
+        bar.open();
+        bar.field.set("read");
+        assert!(bar.matches("README.md"));
+        assert!(!bar.matches("Cargo.toml"));
+    }
+
+    #[test]
     fn clear_resets_query_and_active_flag() {
         let mut bar = SearchBar::new();
         bar.open();
