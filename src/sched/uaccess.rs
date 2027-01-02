@@ -45,7 +45,7 @@ const PTE_EL0_ACCESS: u64 = 1 << 6;
 /// PTE bit 7, AP[2]: the page is read-only.
 const PTE_READ_ONLY: u64 = 1 << 7;
 /// Software bit marking a copy-on-write page.
-const PTE_COW_BIT: u64 = crate::mm::space::PTE_COW;
+const PTE_COW_BIT: u64 = crate::mm::pgtable::PTE_COW;
 /// Output-address mask of a descriptor.
 const PTE_OUT_MASK: u64 = 0x0000_FFFF_FFFF_F000;
 /// Descriptor type bits (valid + table/page).
@@ -264,7 +264,7 @@ pub fn current_root() -> Option<u64> {
 
 /// Resolve a copy-on-write fault in the real address space.
 fn resolve_cow(root: u64, page: u64) -> bool {
-    crate::mm::space::handle_cow_fault(root, page)
+    crate::mm::pgtable::handle_cow_fault(root, page)
 }
 
 /// Copy from user memory of the current task into `dst`.

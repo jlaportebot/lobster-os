@@ -9,7 +9,6 @@ pub mod fault;
 #[allow(clippy::module_inception)]
 pub mod mm;
 pub mod pgtable;
-pub mod space;
 pub mod uaccess;
 pub mod vma;
 

@@ -10,9 +10,8 @@
 
 use crate::memory::frame_alloc;
 use crate::memory::{PhysAddr, PAGE_SIZE};
-use crate::mm::space::{
-    self, cow_mark_all, destroy_address_space, map_user_page, AddressSpace, PTE_USER_RW,
-    PTE_USER_RX, USER_HEAP_START,
+use crate::mm::pgtable::{
+    copy_page_tables, cow_mark_all, map_user_page, PTE_USER_RW, PTE_USER_RX, USER_HEAP_START,
 };
 use crate::println;
 use crate::sched::elf;
@@ -49,26 +48,23 @@ pub fn fork() -> i64 {
         Some(t) => t,
         None => return ENOMEM,
     };
-    let parent_space = AddressSpace {
-        ttbr0_phys: parent_ttbr0,
-        vmas: [space::Vma {
-            start: 0,
-            size: 0,
-            prot: 0,
-            file_offset: 0,
-            shared: false,
-            in_use: false,
-        }; space::MAX_VMAS],
-        vma_count: 0,
-        brk: 0,
+    let new_ttbr0 = match crate::memory::aspace::new_user_root() {
+        Some(r) => r,
+        None => {
+            println!("[process] fork: failed to allocate address space");
+            return ENOMEM;
+        }
     };
-
-    let new_space = if let Some(cloned_space) = space::clone_address_space(&parent_space) {
-        cloned_space
-    } else {
-        println!("[process] fork: failed to clone address space");
+    if copy_page_tables(parent_ttbr0, new_ttbr0).is_none() {
+        crate::memory::aspace::free_user_root(new_ttbr0);
+        println!("[process] fork: failed to clone page tables");
         return ENOMEM;
-    };
+    }
+    // SAFETY: both roots are live user page tables.
+    unsafe {
+        cow_mark_all(parent_ttbr0);
+        cow_mark_all(new_ttbr0);
+    }
 
     // Allocate new task slot
     let child_pid = get_next_pid();
@@ -99,7 +95,7 @@ pub fn fork() -> i64 {
         kernel_stack_base: 0,
         user_sp: parent_task.user_sp,
         user_stack_base: parent_task.user_stack_base,
-        ttbr0_phys: new_space.ttbr0_phys,
+        ttbr0_phys: new_ttbr0,
         entry_point: parent_task.entry_point,
         is_user: parent_task.is_user,
         ipc_ns: parent_task.ipc_ns,           // Inherit IPC namespace
@@ -229,20 +225,7 @@ pub fn exec(path: &str) -> i64 {
     .unwrap_or(0);
 
     if old_ttbr0 != 0 {
-        let old_space = AddressSpace {
-            ttbr0_phys: old_ttbr0,
-            vmas: [space::Vma {
-                start: 0,
-                size: 0,
-                prot: 0,
-                file_offset: 0,
-                shared: false,
-                in_use: false,
-            }; space::MAX_VMAS],
-            vma_count: 0,
-            brk: 0,
-        };
-        destroy_address_space(&old_space);
+        crate::memory::aspace::free_user_root(old_ttbr0);
     }
 
     let (file_uid, file_gid, file_mode) = crate::vfs::api::stat(path)
@@ -288,20 +271,7 @@ pub fn exit(code: i64) -> ! {
 
         // Free address space if user process
         if user_ttbr0 != 0 {
-            let space = AddressSpace {
-                ttbr0_phys: user_ttbr0,
-                vmas: [space::Vma {
-                    start: 0,
-                    size: 0,
-                    prot: 0,
-                    file_offset: 0,
-                    shared: false,
-                    in_use: false,
-                }; space::MAX_VMAS],
-                vma_count: 0,
-                brk: 0,
-            };
-            destroy_address_space(&space);
+            crate::memory::aspace::free_user_root(user_ttbr0);
         }
 
         // Wake parent if waiting
@@ -349,20 +319,7 @@ pub fn wait(pid: u64) -> i64 {
             let exit_code = task.exit_code;
             let child_pid = task.pid;
             if task.is_user && task.ttbr0_phys != 0 {
-                let space = AddressSpace {
-                    ttbr0_phys: task.ttbr0_phys,
-                    vmas: [space::Vma {
-                        start: 0,
-                        size: 0,
-                        prot: 0,
-                        file_offset: 0,
-                        shared: false,
-                        in_use: false,
-                    }; space::MAX_VMAS],
-                    vma_count: 0,
-                    brk: 0,
-                };
-                destroy_address_space(&space);
+                crate::memory::aspace::free_user_root(task.ttbr0_phys);
             }
             println!(
                 "[process] wait: reaped child PID {}, exit code {}",
@@ -566,10 +523,10 @@ pub fn handle_page_fault(va: u64, is_write: bool) -> bool {
 /// Map shared memory pages into a process's address space.
 /// Returns the virtual address where the region was mapped.
 pub fn mmap_shm(ttbr0: u64, base_phys: u64, size_pages: usize, writable: bool) -> Option<u64> {
-    use crate::mm::space::{map_user_page, PTE_USER_RW, PTE_USER_RX};
+    use crate::mm::pgtable::{map_user_page, PTE_USER_RW, PTE_USER_RX};
 
     // Map at USER_HEAP_START (simplified — a real impl would find a free VMA)
-    let map_addr = crate::mm::space::USER_HEAP_START;
+    let map_addr = crate::mm::pgtable::USER_HEAP_START;
     let prot_flags = if writable { PTE_USER_RW } else { PTE_USER_RX };
 
     for i in 0..size_pages {

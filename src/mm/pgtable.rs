@@ -1,7 +1,7 @@
 //! 4-level AArch64 TTBR0 user page table helpers, batched TLB invalidation,
 //! and `CTR_EL0`-aware instruction cache maintenance.
 
-use crate::mm::vma::{VmaProt, PAGE_MASK, PAGE_SIZE};
+pub use crate::mm::vma::{VmaProt, PAGE_MASK, PAGE_SIZE};
 use alloc::vec::Vec;
 
 /// Descriptor valid bit.
@@ -554,3 +554,147 @@ mod tests {
         assert_eq!(batch.take_deferred_free(), alloc::vec![phys]);
     }
 }
+
+/// User read-only data PTE (EL0 read, UXN+PXN).
+pub const PTE_USER_RO: u64 =
+    PTE_VALID | PTE_TABLE_OR_PAGE | PTE_AF | PTE_NG | PTE_SH_INNER | PTE_ATTR_NORMAL | PTE_AP_USER_RO | PTE_UXN | PTE_PXN;
+/// User read-write data PTE (EL0 RW, UXN+PXN).
+pub const PTE_USER_RW: u64 =
+    PTE_VALID | PTE_TABLE_OR_PAGE | PTE_AF | PTE_NG | PTE_SH_INNER | PTE_ATTR_NORMAL | PTE_AP_USER_RW | PTE_UXN | PTE_PXN;
+/// User read-execute code PTE (EL0 RX, PXN).
+pub const PTE_USER_RX: u64 =
+    PTE_VALID | PTE_TABLE_OR_PAGE | PTE_AF | PTE_NG | PTE_SH_INNER | PTE_ATTR_NORMAL | PTE_AP_USER_RO | PTE_PXN;
+/// User read-write-execute PTE (for legacy RWX PT_LOAD segments, PXN).
+pub const PTE_USER_RWX: u64 =
+    PTE_VALID | PTE_TABLE_OR_PAGE | PTE_AF | PTE_NG | PTE_SH_INNER | PTE_ATTR_NORMAL | PTE_AP_USER_RW | PTE_PXN;
+/// Copy-on-write software bit (alias for [`PTE_SW_COW`]).
+pub const PTE_COW: u64 = PTE_SW_COW;
+
+/// Default user heap start virtual address.
+pub use crate::memory::USER_HEAP_START;
+
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+mod hw_ops {
+    use super::*;
+    use crate::memory::aspace::KernelTables;
+    use crate::memory::{frame_alloc, paging, PhysAddr};
+
+    const AP_READ_ONLY_BIT: u64 = 1 << 7;
+    const AP_MASK: u64 = 3 << 6;
+
+    /// Release the physical frame behind one valid user leaf descriptor.
+    pub fn release_leaf(entry: u64) {
+        let pa = entry & PTE_ADDR_MASK;
+        crate::memory::page::put_frame(PhysAddr::new(pa));
+    }
+
+    fn flush_user_page(va: u64) {
+        crate::arch::cpu::dsb();
+        // SAFETY: TLB maintenance only discards cached translations.
+        unsafe { core::arch::asm!("tlbi vaae1is, {}", in(reg) va >> 12) };
+        crate::arch::cpu::dsb();
+        crate::arch::cpu::isb();
+    }
+
+    fn is_user_page(va: u64) -> bool {
+        (crate::memory::USER_WINDOW_START..crate::memory::USER_WINDOW_END).contains(&va)
+    }
+
+    /// Map a 4 KiB page into a user TTBR0 root.
+    ///
+    /// # Safety
+    /// Caller must ensure `pa` is a valid physical frame and `flags` is appropriate.
+    pub unsafe fn map_user_page(ttbr0_phys: u64, va: u64, pa: u64, flags: u64) {
+        if !is_user_page(va) {
+            return;
+        }
+        let _ = paging::set_page(&mut KernelTables, ttbr0_phys, va, pa | flags);
+        flush_user_page(va);
+    }
+
+    /// Unmap a 4 KiB page from a user TTBR0 root and return its old physical address.
+    ///
+    /// # Safety
+    /// Caller must ensure `ttbr0_phys` is a valid user root table.
+    pub unsafe fn unmap_user_page(ttbr0_phys: u64, va: u64) -> Option<u64> {
+        let old = get_user_pte(ttbr0_phys, va)?;
+        paging::set_page(&mut KernelTables, ttbr0_phys, va, 0)?;
+        flush_user_page(va);
+        Some(old & PTE_ADDR_MASK)
+    }
+
+    /// Look up the raw leaf PTE for `va` in `ttbr0_phys`.
+    ///
+    /// # Safety
+    /// Caller must ensure `ttbr0_phys` is a valid user root table.
+    pub unsafe fn get_user_pte(ttbr0_phys: u64, va: u64) -> Option<u64> {
+        if !is_user_page(va) {
+            return None;
+        }
+        paging::lookup(&KernelTables, ttbr0_phys, va).map(|(entry, _)| entry)
+    }
+
+    /// Mark all writable user pages in `ttbr0_phys` as read-only COW.
+    ///
+    /// # Safety
+    /// Caller must ensure `ttbr0_phys` is a valid user root table.
+    pub unsafe fn cow_mark_all(ttbr0_phys: u64) {
+        paging::update_leaves(&mut KernelTables, ttbr0_phys, &mut |_, entry, _| {
+            let writable = entry & AP_READ_ONLY_BIT == 0;
+            if entry & PTE_NG == 0 || entry & PTE_COW != 0 || !writable {
+                return entry;
+            }
+            (entry & !AP_MASK) | PTE_AP_USER_RO | PTE_COW
+        });
+        core::arch::asm!("tlbi vmalle1is", "dsb ish", "isb");
+    }
+
+    /// Shallow-copy every user leaf from `src_ttbr0` to `dst_ttbr0` and bump refcounts.
+    pub fn copy_page_tables(src_ttbr0: u64, dst_ttbr0: u64) -> Option<()> {
+        let mut copied = Some(());
+        paging::update_leaves(&mut KernelTables, src_ttbr0, &mut |va, entry, _| {
+            crate::memory::page::cow_ref(entry & PTE_ADDR_MASK);
+            copied = copied.and_then(|()| paging::set_page(&mut KernelTables, dst_ttbr0, va, entry));
+            entry
+        });
+        crate::arch::cpu::dsb();
+        copied
+    }
+
+    /// Resolve a COW write fault on `va` in `ttbr0_phys`.
+    pub fn handle_cow_fault(ttbr0_phys: u64, va: u64) -> bool {
+        // SAFETY: `ttbr0_phys` is a live user root table.
+        let Some(pte) = (unsafe { get_user_pte(ttbr0_phys, va) }) else {
+            return false;
+        };
+        if pte & PTE_COW == 0 {
+            return false;
+        }
+        let old_pa = pte & PTE_ADDR_MASK;
+        let va_aligned = va & !PAGE_MASK;
+        if !crate::memory::page::cow_is_shared(old_pa) {
+            // SAFETY: sole owner promotes in-place to RW.
+            unsafe { map_user_page(ttbr0_phys, va_aligned, old_pa, PTE_USER_RW) };
+            return true;
+        }
+        let Some(new_frame) = frame_alloc::allocate_frame() else {
+            return false;
+        };
+        let src = (crate::memory::PHYS_MAP_OFFSET + old_pa) as *const u8;
+        let dst = (crate::memory::PHYS_MAP_OFFSET + new_frame.0) as *mut u8;
+        // SAFETY: both frames are valid linear-mapped 4 KiB pages.
+        unsafe {
+            core::ptr::copy_nonoverlapping(src, dst, PAGE_SIZE as usize);
+            crate::arch::cpu::dsb();
+            map_user_page(ttbr0_phys, va_aligned, new_frame.0, PTE_USER_RW);
+        }
+        crate::memory::page::put_frame(PhysAddr::new(old_pa));
+        true
+    }
+}
+
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub use hw_ops::{
+    copy_page_tables, cow_mark_all, get_user_pte, handle_cow_fault, map_user_page, release_leaf,
+    unmap_user_page,
+};
