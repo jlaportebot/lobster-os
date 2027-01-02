@@ -30,6 +30,7 @@ pub mod display_change;
 pub mod event_router;
 pub mod file_assoc;
 pub mod file_dialog;
+pub mod file_dialog_draw;
 pub mod frame_probe;
 pub mod greeter;
 pub mod gui_shell;

@@ -21,7 +21,24 @@ pub fn open_index(st: &mut State, i: usize) {
         nav::navigate(st, &path);
         return;
     }
-    crate::wm::desktop_files::open_path(&path, false);
+    use crate::wm::file_assoc::{self, AssociatedApp};
+    match file_assoc::app_for_path(&path, false) {
+        AssociatedApp::ImageViewer => {
+            let _ = crate::apps::image_viewer::open_image(&path);
+        }
+        AssociatedApp::Editor => {
+            crate::wm::desktop_files::open_path(&path, false);
+        }
+        AssociatedApp::Browser => {
+            crate::wm::desktop_files::open_path(&path, false);
+        }
+        AssociatedApp::Terminal => {
+            crate::wm::desktop_files::open_path(&path, false);
+        }
+        AssociatedApp::Unknown => {
+            crate::wm::desktop_files::open_path(&path, false);
+        }
+    }
 }
 
 /// Open what Enter acts on: the keyboard cursor, else the only selection.

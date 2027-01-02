@@ -258,10 +258,15 @@ pub mod bmp_view {
     static mut IMAGE: Option<BmpImage> = None;
     static mut SOURCE: alloc::string::String = alloc::string::String::new();
 
-    /// Load a BMP from disk into the viewer (creates the window if needed).
+    /// Load a PNG, JPEG, or BMP from disk into the viewer (creates the window if needed).
     pub fn open(path: &str) -> Result<(), &'static str> {
         let data = crate::fs::vfs::read_file(path).map_err(|_| "cannot read file")?;
-        let img = parse_bmp(&data).ok_or("unsupported format (need 24/32-bit BMP)")?;
+        let decoded = super::decode_any(&data).map_err(super::image_error_str)?;
+        let img = BmpImage {
+            width: decoded.width,
+            height: decoded.height,
+            pixels: decoded.pixels,
+        };
         unsafe {
             IMAGE = Some(img);
             SOURCE = alloc::string::String::from(path);
