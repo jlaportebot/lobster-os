@@ -237,3 +237,74 @@ impl ProcFileOps {
         n
     }
 }
+
+/// Default Linux-compatible `/proc` provider exposing ABI diagnostics and
+/// Cortex-A76 system info files.
+pub struct LinuxProcProvider {
+    core_count: usize,
+}
+
+impl LinuxProcProvider {
+    /// Create a provider advertising `core_count` Cortex-A76 cores.
+    #[must_use]
+    pub const fn new(core_count: usize) -> Self {
+        Self { core_count }
+    }
+}
+
+impl ProcProvider for LinuxProcProvider {
+    fn list(&self) -> Vec<ProcEntry> {
+        alloc::vec![
+            ProcEntry {
+                name: String::from("version"),
+                ino: 2,
+                kind: FileKind::Regular,
+            },
+            ProcEntry {
+                name: String::from("cpuinfo"),
+                ino: 3,
+                kind: FileKind::Regular,
+            },
+            ProcEntry {
+                name: String::from("filesystems"),
+                ino: 4,
+                kind: FileKind::Regular,
+            },
+            ProcEntry {
+                name: String::from("missing_syscalls"),
+                ino: 5,
+                kind: FileKind::Regular,
+            },
+        ]
+    }
+
+    fn generate(&self, _ino: u64, name: &str) -> Result<Vec<u8>> {
+        let text = match name {
+            "version" => crate::abi::procfs::format_version(),
+            "cpuinfo" => crate::abi::procfs::format_cpuinfo(self.core_count),
+            "filesystems" => String::from(crate::abi::procfs::format_filesystems()),
+            "missing_syscalls" => crate::abi::procfs::format_missing(),
+            _ => return Err(Errno::ENOENT),
+        };
+        Ok(text.into_bytes())
+    }
+}
+
+#[cfg(test)]
+mod linux_proc_tests {
+    use super::*;
+
+    #[test]
+    fn linux_proc_provider_serves_version_cpuinfo_and_missing_syscalls() {
+        let p = LinuxProcProvider::new(4);
+        assert_eq!(p.list().len(), 4);
+        let ver =
+            String::from_utf8(p.generate(2, "version").unwrap_or_default()).unwrap_or_default();
+        assert!(ver.contains("Linux version 6.12.0-lobster"));
+        let cpu =
+            String::from_utf8(p.generate(3, "cpuinfo").unwrap_or_default()).unwrap_or_default();
+        assert!(cpu.contains("processor\t: 3"));
+        assert!(cpu.contains("atomics"));
+        assert_eq!(p.generate(99, "nonexistent"), Err(Errno::ENOENT));
+    }
+}
