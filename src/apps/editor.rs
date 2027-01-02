@@ -757,6 +757,55 @@ mod tabs {
         a.hl = None;
     }
 
+    fn unsaved() -> Vec<String> {
+        app()
+            .bufs
+            .iter()
+            .filter(|b| b.modified)
+            .map(base_name)
+            .collect()
+    }
+
+    /// A path under Documents that no file has yet.
+    fn new_path() -> String {
+        let dir = alloc::format!("{}/Documents", crate::users::home_path());
+        let _ = crate::fs::vfs::mkdir(&dir);
+        let mut path = alloc::format!("{dir}/untitled.txt");
+        let mut number = 1;
+        while crate::fs::vfs::stat(&path).is_some() {
+            number += 1;
+            path = alloc::format!("{dir}/untitled-{number}.txt");
+        }
+        path
+    }
+
+    /// Write every changed buffer; one without a name goes into Documents,
+    /// and the notification says where.
+    fn save_all() -> Result<(), String> {
+        for buf in app().bufs.iter_mut().filter(|b| b.modified) {
+            let path = buf.filename.clone().unwrap_or_else(new_path);
+            buf.save_as(&path)
+                .map_err(|why| alloc::format!("{path}: {why}"))?;
+        }
+        Ok(())
+    }
+
+    /// Drop the changed buffers.
+    fn discard() {
+        let a = app();
+        a.bufs.retain(|b| !b.modified);
+        a.active = 0;
+        a.prompt = None;
+        a.hl = None;
+    }
+
+    pub const DOCUMENT: crate::wm::close_guard::Document = crate::wm::close_guard::Document {
+        title: APP_NAME,
+        unsaved,
+        save: save_all,
+        discard,
+    };
+
     /// The tab already showing `path`.
     fn tab_for(path: &str) -> Option<usize> {
         app()
@@ -858,7 +907,7 @@ mod tabs {
         crate::wm::hit_region::set_wheel_handler(win_id, on_wheel);
 
         // Client background
-        g::draw_rect(fb, cx, cy, cw, ch, 0xFFFFFFFF);
+        g::draw_rect(fb, cx, cy, cw, ch, theme.win_bg);
 
         // ── Tab strip: one tab per buffer (+ '+' while under MAX_BUFS) ──
         g::draw_rect(fb, cx, cy, cw, TAB_H, theme.title_bar_unfocused);
@@ -877,7 +926,11 @@ mod tabs {
             } else {
                 theme.btn_bg
             };
-            let fg = if active { 0xFFFFFFFF } else { theme.btn_text };
+            let fg = if active {
+                crate::wm::controls::on_color(theme.win_border)
+            } else {
+                theme.btn_text
+            };
             g::draw_rect(fb, bx, by, bw, TAB_H - 4, bg);
             let label = if i < n {
                 let e = &a.bufs[i];
@@ -932,9 +985,9 @@ mod tabs {
             let Some(line) = e.buffer.get(i) else { break };
             let ly = text_y + 2 + r as u32 * CHAR_H;
             let num = alloc::format!("{:>3}", i + 1);
-            g::draw_text(fb, cx + 6, ly, &num, 0xFFB0B8C4, 0xFFFFFFFF);
+            g::draw_text(fb, cx + 6, ly, &num, theme.label_text_dim, theme.win_bg);
             let text: String = line.chars().skip(left).take(cols).collect();
-            g::draw_text(fb, cx + GUTTER, ly, &text, 0xFF2E3440, 0xFFFFFFFF);
+            g::draw_text(fb, cx + GUTTER, ly, &text, theme.label_text, theme.win_bg);
 
             // Find match: inverted colors
             if let Some((hy, hc, hlen)) = hl {
@@ -948,8 +1001,8 @@ mod tabs {
                         cx + GUTTER + from as u32 * 8,
                         ly,
                         &m,
-                        0xFFFFFFFF,
-                        0xFF2E3440,
+                        theme.win_bg,
+                        theme.input_selection,
                     );
                 }
             }
@@ -959,7 +1012,7 @@ mod tabs {
         if !prompt_open && e.cursor_y >= e.top && e.cursor_y < e.top + rows {
             let cur_y = text_y + 2 + (e.cursor_y - e.top) as u32 * CHAR_H;
             let cur_x = cx + GUTTER + (e.cursor_x - left) as u32 * 8;
-            g::draw_rect(fb, cur_x, cur_y, 2, CHAR_H, 0xFF2E3440);
+            g::draw_rect(fb, cur_x, cur_y, 2, CHAR_H, theme.label_text);
         }
 
         // ── Inline prompt row ──
@@ -981,7 +1034,7 @@ mod tabs {
                 cx + 8,
                 py + 2,
                 &line,
-                0xFFFFFFFF,
+                theme.label_text,
                 theme.title_bar_unfocused,
             );
         }
@@ -1028,5 +1081,5 @@ mod tabs {
 }
 
 pub use tabs::{
-    feed_key, handle_click, handle_key, open_file, render_to_windows, APP_NAME, MAX_BUFS,
+    feed_key, handle_click, handle_key, open_file, render_to_windows, APP_NAME, DOCUMENT, MAX_BUFS,
 };

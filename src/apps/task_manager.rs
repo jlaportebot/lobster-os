@@ -180,7 +180,7 @@ pub fn render_to_windows(fbuf: &crate::display::fb::FramebufferInfo) {
         let is_active = tm.tab == tab;
         let bg = if is_active { accent } else { t.menu_bg };
         let fg = if is_active {
-            0xFFFFFFFF
+            crate::wm::controls::on_color(accent)
         } else {
             t.label_text_dim
         };
