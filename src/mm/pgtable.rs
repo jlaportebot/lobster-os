@@ -556,17 +556,43 @@ mod tests {
 }
 
 /// User read-only data PTE (EL0 read, UXN+PXN).
-pub const PTE_USER_RO: u64 =
-    PTE_VALID | PTE_TABLE_OR_PAGE | PTE_AF | PTE_NG | PTE_SH_INNER | PTE_ATTR_NORMAL | PTE_AP_USER_RO | PTE_UXN | PTE_PXN;
+pub const PTE_USER_RO: u64 = PTE_VALID
+    | PTE_TABLE_OR_PAGE
+    | PTE_AF
+    | PTE_NG
+    | PTE_SH_INNER
+    | PTE_ATTR_NORMAL
+    | PTE_AP_USER_RO
+    | PTE_UXN
+    | PTE_PXN;
 /// User read-write data PTE (EL0 RW, UXN+PXN).
-pub const PTE_USER_RW: u64 =
-    PTE_VALID | PTE_TABLE_OR_PAGE | PTE_AF | PTE_NG | PTE_SH_INNER | PTE_ATTR_NORMAL | PTE_AP_USER_RW | PTE_UXN | PTE_PXN;
+pub const PTE_USER_RW: u64 = PTE_VALID
+    | PTE_TABLE_OR_PAGE
+    | PTE_AF
+    | PTE_NG
+    | PTE_SH_INNER
+    | PTE_ATTR_NORMAL
+    | PTE_AP_USER_RW
+    | PTE_UXN
+    | PTE_PXN;
 /// User read-execute code PTE (EL0 RX, PXN).
-pub const PTE_USER_RX: u64 =
-    PTE_VALID | PTE_TABLE_OR_PAGE | PTE_AF | PTE_NG | PTE_SH_INNER | PTE_ATTR_NORMAL | PTE_AP_USER_RO | PTE_PXN;
+pub const PTE_USER_RX: u64 = PTE_VALID
+    | PTE_TABLE_OR_PAGE
+    | PTE_AF
+    | PTE_NG
+    | PTE_SH_INNER
+    | PTE_ATTR_NORMAL
+    | PTE_AP_USER_RO
+    | PTE_PXN;
 /// User read-write-execute PTE (for legacy RWX PT_LOAD segments, PXN).
-pub const PTE_USER_RWX: u64 =
-    PTE_VALID | PTE_TABLE_OR_PAGE | PTE_AF | PTE_NG | PTE_SH_INNER | PTE_ATTR_NORMAL | PTE_AP_USER_RW | PTE_PXN;
+pub const PTE_USER_RWX: u64 = PTE_VALID
+    | PTE_TABLE_OR_PAGE
+    | PTE_AF
+    | PTE_NG
+    | PTE_SH_INNER
+    | PTE_ATTR_NORMAL
+    | PTE_AP_USER_RW
+    | PTE_PXN;
 /// Copy-on-write software bit (alias for [`PTE_SW_COW`]).
 pub const PTE_COW: u64 = PTE_SW_COW;
 
@@ -654,7 +680,8 @@ mod hw_ops {
         let mut copied = Some(());
         paging::update_leaves(&mut KernelTables, src_ttbr0, &mut |va, entry, _| {
             crate::memory::page::cow_ref(entry & PTE_ADDR_MASK);
-            copied = copied.and_then(|()| paging::set_page(&mut KernelTables, dst_ttbr0, va, entry));
+            copied =
+                copied.and_then(|()| paging::set_page(&mut KernelTables, dst_ttbr0, va, entry));
             entry
         });
         crate::arch::cpu::dsb();
@@ -695,6 +722,50 @@ mod hw_ops {
 
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub use hw_ops::{
+    copy_page_tables, cow_mark_all, get_user_pte, handle_cow_fault, map_user_page, release_leaf,
+    unmap_user_page,
+};
+
+#[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+mod host_stubs {
+    /// Release the physical frame behind one valid user leaf descriptor (host stub).
+    pub fn release_leaf(_entry: u64) {}
+    /// Map a 4 KiB page into a user TTBR0 root (host stub).
+    ///
+    /// # Safety
+    /// No-op on host builds.
+    pub unsafe fn map_user_page(_ttbr0_phys: u64, _va: u64, _pa: u64, _flags: u64) {}
+    /// Unmap a 4 KiB page from a user TTBR0 root (host stub).
+    ///
+    /// # Safety
+    /// No-op on host builds.
+    pub unsafe fn unmap_user_page(_ttbr0_phys: u64, _va: u64) -> Option<u64> {
+        None
+    }
+    /// Look up the raw leaf PTE for `va` (host stub).
+    ///
+    /// # Safety
+    /// No-op on host builds.
+    pub unsafe fn get_user_pte(_ttbr0_phys: u64, _va: u64) -> Option<u64> {
+        None
+    }
+    /// Mark all writable user pages as read-only COW (host stub).
+    ///
+    /// # Safety
+    /// No-op on host builds.
+    pub unsafe fn cow_mark_all(_ttbr0_phys: u64) {}
+    /// Shallow-copy every user leaf from `src_ttbr0` to `dst_ttbr0` (host stub).
+    pub fn copy_page_tables(_src_ttbr0: u64, _dst_ttbr0: u64) -> Option<()> {
+        Some(())
+    }
+    /// Resolve a COW write fault (host stub).
+    pub fn handle_cow_fault(_ttbr0_phys: u64, _va: u64) -> bool {
+        false
+    }
+}
+
+#[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+pub use host_stubs::{
     copy_page_tables, cow_mark_all, get_user_pte, handle_cow_fault, map_user_page, release_leaf,
     unmap_user_page,
 };

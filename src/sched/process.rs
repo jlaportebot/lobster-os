@@ -115,7 +115,7 @@ pub fn fork() -> i64 {
         wake_ms: 0,
         rr_ticket: 0,
     }) else {
-        destroy_address_space(&new_space);
+        crate::memory::aspace::free_user_root(new_ttbr0);
         return ENOMEM;
     };
 
@@ -124,7 +124,7 @@ pub fn fork() -> i64 {
         child_task.kernel_sp = kern_sp;
         child_task.kernel_stack_base = kern_base;
     } else {
-        destroy_address_space(&new_space);
+        crate::memory::aspace::free_user_root(new_ttbr0);
         println!("[process] fork: out of kernel stacks");
         return ENOMEM;
     }
@@ -400,7 +400,7 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
                 for j in 0..i {
                     let va = map_addr + (j as u64) * PAGE_SIZE;
                     // SAFETY: ttbr0_phys belongs to the current task and va was just mapped.
-                    unsafe { space::unmap_user_page(ttbr0_phys, va) };
+                    unsafe { crate::mm::pgtable::unmap_user_page(ttbr0_phys, va) };
                 }
                 return -1;
             }
@@ -410,13 +410,18 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
         // SAFETY: ttbr0_phys belongs to the current task and frame is freshly allocated.
         unsafe { map_user_page(ttbr0_phys, va, frame.0, prot_flags) };
 
-        let _vma = space::Vma {
+        let _vma = crate::mm::vma::Vma {
             start: va,
-            size: len_aligned,
-            prot: prot_flags,
-            file_offset: 0,
-            shared: !is_private,
-            in_use: true,
+            end: va + len_aligned,
+            prot: crate::mm::vma::VmaProt::from_bits(
+                (if prot_flags & PTE_USER_RW != 0 { 3 } else { 1 }) as u8,
+            ),
+            flags: if is_private {
+                crate::mm::vma::VmaFlags::PRIVATE
+            } else {
+                crate::mm::vma::VmaFlags::SHARED
+            },
+            backing: crate::mm::vma::VmaBacking::Anon,
         };
     }
 
@@ -450,7 +455,7 @@ pub fn munmap(addr: u64, len: usize) -> i64 {
     for i in 0..len_pages {
         let va = page_addr + (i as u64) * PAGE_SIZE;
         // SAFETY: ttbr0_phys belongs to the current task and va is page-aligned.
-        let opt_pa = unsafe { space::unmap_user_page(ttbr0_phys, va) };
+        let opt_pa = unsafe { crate::mm::pgtable::unmap_user_page(ttbr0_phys, va) };
         if let Some(pa) = opt_pa {
             frame_alloc::deallocate_frame(PhysAddr::new(pa));
         }
@@ -501,7 +506,7 @@ pub fn handle_page_fault(va: u64, is_write: bool) -> bool {
     // Check if this is a COW fault
     if is_write {
         let page_addr = va & !(PAGE_SIZE - 1);
-        if space::handle_cow_fault(ttbr0_phys, page_addr) {
+        if crate::mm::pgtable::handle_cow_fault(ttbr0_phys, page_addr) {
             println!(
                 "[process] page fault: handled COW fault at {:#018x}",
                 page_addr
