@@ -261,9 +261,7 @@ fn boot_secondary_core(core_id: u64) {
             return;
         }
         let entry_va = secondary_entry as *const () as u64;
-        let entry_phys = crate::memory::virt_to_phys(crate::memory::VirtAddr::new(entry_va))
-            .map(|p| p.0)
-            .unwrap_or_else(|| entry_va.wrapping_sub(crate::memory::PHYS_MAP_OFFSET));
+        let entry_phys = entry_va.wrapping_sub(crate::memory::PHYS_MAP_OFFSET);
         let rc = psci_cpu_on(core_id, entry_phys);
         println!(
             "[smp] Core {} PSCI CPU_ON entry={:#010x} rc={}",
@@ -283,8 +281,8 @@ fn boot_secondary_core(core_id: u64) {
         );
     }
 
-    // Wait for the core to come online (with timeout)
-    let mut timeout = 200_000;
+    // Wait for the core to come online (with bounded timeout)
+    let mut timeout = 50_000;
     while !is_core_online(core_id as usize) && timeout > 0 {
         cpu::delay_us(10);
         timeout -= 1;
