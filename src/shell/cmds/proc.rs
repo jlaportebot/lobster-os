@@ -39,7 +39,72 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: bi_runlevel,
         io: Io::Console,
     },
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+    Builtin {
+        names: &["schedtest"],
+        run: bi_schedtest,
+        io: Io::Writes,
+    },
+    Builtin {
+        names: &["frametimes"],
+        run: bi_frametimes,
+        io: Io::Writes,
+    },
 ];
+
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+fn bi_schedtest(ctx: &Ctx) -> i32 {
+    use crate::sched::{schedtest, timetest::Limits};
+    if ctx.args.len() >= 2 && ctx.args[1] == "overflow" {
+        schedtest::overflow();
+        return 1;
+    }
+    let limit = |at: usize, default: u64| {
+        if ctx.args.len() > at {
+            ctx.args[at].parse().ok()
+        } else {
+            Some(default)
+        }
+    };
+    let (Some(late_us), Some(wake_p99_us)) = (limit(1, 2000), limit(2, 200)) else {
+        ctx.out
+            .puts("usage: schedtest [late_us [wake_p99_us] | overflow]\r\n");
+        return 1;
+    };
+    let limits = Limits {
+        late_us,
+        wake_p99_us,
+    };
+    let passed = schedtest::run(limits, &mut |line| {
+        ctx.out.puts(line);
+        ctx.out.puts("\r\n");
+    });
+    let status = i32::from(!passed);
+    ctx.out
+        .puts(&alloc::format!("schedtest: exit status {status}\r\n"));
+    status
+}
+
+fn bi_frametimes(ctx: &Ctx) -> i32 {
+    use crate::wm::frame_probe;
+    if ctx.args.len() >= 2 && ctx.args[1] == "reset" {
+        frame_probe::reset();
+        return 0;
+    }
+    let report = frame_probe::report();
+    let (interval, work) = (report.interval, report.work);
+    ctx.out.puts(&alloc::format!(
+        "frametimes: n={} interval_us p50={} p95={} max={} work_us p50={} p95={} max={}\r\n",
+        report.frames,
+        interval.p50,
+        interval.p95,
+        interval.max,
+        work.p50,
+        work.p95,
+        work.max
+    ));
+    0
+}
 
 pub(in crate::shell) fn cmd_ps(out: &ShellOut) {
     // Use the scheduler's built-in print_status which dumps all tasks
