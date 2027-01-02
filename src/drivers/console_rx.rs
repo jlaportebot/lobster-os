@@ -90,13 +90,14 @@ impl Default for Ring {
 
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 mod device {
+    use core::cell::UnsafeCell;
     use core::sync::atomic::{AtomicBool, Ordering};
 
     use super::Ring;
     use crate::arch::gic::{Gic, SpiId};
     use crate::memory::devmap::{mmio, UART_RX_PHYS};
     use crate::sched::wait::WaitQueue;
-    use crate::sync::spinlock::Spinlock;
+    use crate::sync::spinlock::IrqSafeSpinlock;
 
     /// The console UART's interrupt.
     pub const UART_SPI: SpiId = SpiId(121);
@@ -111,7 +112,24 @@ mod device {
     /// Receive and receive-timeout interrupts.
     const RX_INTERRUPTS: u32 = (1 << 4) | (1 << 6);
 
-    static RING: Spinlock<Ring> = Spinlock::new(Ring::new());
+    struct SyncRing {
+        lock: IrqSafeSpinlock,
+        ring: UnsafeCell<Ring>,
+    }
+
+    // SAFETY: `ring` is only accessed while `lock` (which masks IRQs) is held.
+    unsafe impl Sync for SyncRing {}
+
+    static RING: SyncRing = SyncRing {
+        lock: IrqSafeSpinlock::new(),
+        ring: UnsafeCell::new(Ring::new()),
+    };
+
+    fn with_ring<R>(work: impl FnOnce(&mut Ring) -> R) -> R {
+        let _guard = RING.lock.lock();
+        // SAFETY: `RING.lock` is held and masks IRQs, so no re-entry occurs.
+        work(unsafe { &mut *RING.ring.get() })
+    }
     static ARRIVED: WaitQueue = WaitQueue::new();
     /// The ring was full, so the receive interrupt is masked.
     static THROTTLED: AtomicBool = AtomicBool::new(false);
@@ -149,45 +167,45 @@ mod device {
 
     /// The interrupt handler's part: move bytes and wake.
     pub fn on_irq() {
-        {
-            let mut ring = RING.lock();
+        with_ring(|ring| {
             write(ICR, RX_INTERRUPTS);
-            pull(&mut ring);
+            pull(ring);
             if !ring.has_room() {
                 THROTTLED.store(true, Ordering::Relaxed);
                 write(IMSC, 0);
             }
-        }
+        });
         ARRIVED.wake_all();
     }
 
     /// The next byte, if one has arrived; also works with interrupts masked.
     pub fn read_byte() -> Option<u8> {
-        let mut ring = RING.lock();
-        if ring.is_empty() {
-            pull(&mut ring);
-        }
-        let byte = ring.pop();
-        if ring.has_room() && THROTTLED.swap(false, Ordering::Relaxed) {
-            write(IMSC, RX_INTERRUPTS);
-        }
-        byte
+        with_ring(|ring| {
+            if ring.is_empty() {
+                pull(ring);
+            }
+            let byte = ring.pop();
+            if ring.has_room() && THROTTLED.swap(false, Ordering::Relaxed) {
+                write(IMSC, RX_INTERRUPTS);
+            }
+            byte
+        })
     }
 
     /// See [`Ring::take_overrun`].
     pub fn take_overrun() -> bool {
-        RING.lock().take_overrun()
+        with_ring(Ring::take_overrun)
     }
 
     /// Sleep until a byte has arrived or `timeout` has passed.
     pub fn wait_for(timeout: core::time::Duration) {
         // Nothing kills the console thread.
-        let _ = ARRIVED.wait_until_timeout(|| !RING.lock().is_empty(), timeout, false);
+        let _ = ARRIVED.wait_until_timeout(|| !with_ring(|r| r.is_empty()), timeout, false);
     }
 
     /// Sleep until a byte has arrived.
     pub fn wait() {
-        ARRIVED.wait_until(|| !RING.lock().is_empty());
+        ARRIVED.wait_until(|| !with_ring(|r| r.is_empty()));
     }
 }
 
