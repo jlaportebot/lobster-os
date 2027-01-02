@@ -404,7 +404,7 @@ impl<'a> NodeView<'a> {
     /// Translate a child bus address up through all ancestor `ranges` tables.
     #[must_use]
     pub fn translate_addr(&self, mut addr: u64) -> u64 {
-        let mut level = self.depth;
+        let mut level = self.depth.min(MAX_DEPTH);
         while level > 0 {
             level -= 1;
             let bus = &self.bus_stack[level];

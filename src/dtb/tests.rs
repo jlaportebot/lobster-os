@@ -238,3 +238,24 @@ fn parses_real_pi5_dtb_if_present() {
         .find_compatible("raspberrypi,bcm2835-firmware")
         .is_some());
 }
+
+#[test]
+fn deeply_nested_nodes_do_not_panic() {
+    let mut b = FdtBuilder::new();
+    for i in 0..12 {
+        b.begin_node(&alloc::format!("lvl{i}"));
+        b.prop_u32("#address-cells", 1);
+        b.prop_u32("#size-cells", 1);
+    }
+    b.prop("compatible", b"test,deep\0");
+    b.prop("reg", &[0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00]);
+    for _ in 0..12 {
+        b.end_node();
+    }
+    let blob = b.finish();
+    let fdt = Fdt::parse(&blob).unwrap();
+    let node = fdt.find_compatible("test,deep").unwrap();
+    let reg = node.first_reg().unwrap();
+    assert_eq!(reg.base, 0x1000);
+    assert_eq!(reg.size, 0x100);
+}
