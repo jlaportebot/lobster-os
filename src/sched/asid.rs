@@ -139,7 +139,7 @@ impl AsidAllocator {
     }
 
     fn is_active_anywhere(&self, value: u16) -> bool {
-        self.active_per_core.iter().any(|slot| *slot == Some(value))
+        self.active_per_core.contains(&Some(value))
     }
 
     fn rollover(&mut self) {
