@@ -19,3 +19,4 @@ mod rename;
 mod semantics;
 mod tmpfs;
 mod usermem;
+mod virtual_fs;

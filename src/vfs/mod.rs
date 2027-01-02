@@ -41,6 +41,7 @@ pub mod attr;
 pub mod cache;
 pub mod cred;
 pub mod dentry;
+pub mod devfs;
 // The disk drivers it sits on exist only on the target architecture.
 #[cfg(target_arch = "aarch64")]
 pub mod ext2;
@@ -54,7 +55,9 @@ pub mod open;
 pub mod page;
 pub mod pageio;
 pub mod path;
+pub mod procfs;
 pub mod rename;
+pub mod sysfs;
 pub mod tmpfs;
 pub mod types;
 pub mod userbuf;
