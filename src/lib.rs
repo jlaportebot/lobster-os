@@ -391,13 +391,13 @@ fn register_memory_regions(kernel_phys_start: u64, kernel_size: u64, ram_size: u
             name: "phys-map",
         });
         crate::println!("[boot] Region 2 registered.");
-        crate::println!("[boot] Registering region 3 (heap)...");
+        crate::println!("[boot] Registering region 3 (vmalloc)...");
         crate::memory::vmem::register_region(crate::memory::vmem::MemoryRegion {
             virt_start: crate::memory::VirtAddr::new(crate::memory::HEAP_START),
             phys_start: crate::memory::PhysAddr::new(0), // dynamically mapped
-            size: crate::memory::HEAP_SIZE,
+            size: 0,                                     // grown on demand by slab vmalloc
             flags: crate::memory::vmem::PTE_KERNEL_DATA,
-            name: "heap",
+            name: "vmalloc",
         });
         crate::println!("[boot] Region 3 registered.");
         crate::println!("[boot] Registering region 4 (devices)...");

@@ -2,6 +2,7 @@
 
 pub mod asid;
 pub mod aspace;
+pub mod buddy;
 pub mod cache;
 pub mod devmap;
 pub mod frame_alloc;
@@ -9,9 +10,11 @@ pub mod heap;
 pub mod kmap;
 pub mod mmu;
 pub mod oom;
+pub mod page;
 pub mod paging;
 pub mod process_vmem;
 pub mod ramlist;
+pub mod slab;
 pub mod vmem;
 pub mod vmmap;
 
@@ -118,9 +121,8 @@ pub const fn virt_to_phys(vaddr: VirtAddr) -> Option<PhysAddr> {
 /// Kernel image virtual addresses (identity-mapped at first, then switched)
 pub const KERNEL_IMAGE_START: u64 = 0xFFFF_8000_0008_0000;
 
-/// Heap area: 256MB starting after kernel image area
+/// Virtual address base for dynamically mapped kernel vmalloc spans.
 pub const HEAP_START: u64 = 0xFFFF_9000_0000_0000;
-pub const HEAP_SIZE: u64 = 256 * 1024 * 1024; // 256 MB
 
 /// Device memory (MMIO) is mapped at a fixed high address
 pub const DEVICE_MAP_START: u64 = 0xFFFF_C000_0000_0000;
