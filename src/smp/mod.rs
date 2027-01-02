@@ -245,10 +245,20 @@ fn psci_cpu_on(core_id: u64, entry_phys: u64) -> i64 {
 
 /// Boot a specific secondary core
 fn boot_secondary_core(core_id: u64) {
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
     {
         extern "C" {
             fn secondary_entry();
+            static __boot_el: u64;
+        }
+        // SAFETY: `__boot_el` is written once by core 0 in boot.S before BSS zeroing.
+        let boot_el = unsafe { core::ptr::read_volatile(&__boot_el) };
+        if boot_el != 1 {
+            println!(
+                "[smp] Core {} skipped (entry EL{} without PSCI hypervisor)",
+                core_id, boot_el
+            );
+            return;
         }
         let entry_va = secondary_entry as *const () as u64;
         let entry_phys = crate::memory::virt_to_phys(crate::memory::VirtAddr::new(entry_va))
@@ -264,7 +274,7 @@ fn boot_secondary_core(core_id: u64) {
         }
     }
 
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
     {
         let spin_table_addr = 0xD8 + (core_id * 8);
         println!(

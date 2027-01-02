@@ -82,6 +82,7 @@ _boot:
     PIC_ADDR x9, exception_vector_table
     mrs     x8, CurrentEL
     lsr     x8, x8, #2
+    mov     x23, x8               // remember entry EL (1=KVM, 2=FW, 3=bare TCG)
     cmp     x8, #1
     b.eq    .Lel1
     cmp     x8, #2
@@ -157,6 +158,9 @@ _boot:
     msr     CPACR_EL1, x8
     isb
     cbnz    x19, .Lsecondary_high
+
+    ldr     x8, =__boot_el
+    str     x23, [x8]
 
     ldr     x8, =__bss_start
     ldr     x9, =__bss_end
@@ -302,6 +306,9 @@ __boot_l1_device: .skip PAGE_BYTES
     .balign 16
     .global __kstack_limits
 __kstack_limits:  .skip CORE_COUNT * 16
+    .balign 8
+    .global __boot_el
+__boot_el:        .quad 0
     .popsection
 
 // The empty TTBR0 root. Nothing writes it, so it lives with the constants.
