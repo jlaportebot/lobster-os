@@ -181,7 +181,6 @@ pub fn init() {
 // Real BMP image rendering (B6.1) — QEMU direct-FB path
 // ═══════════════════════════════════════════════════════════════════════
 
-#[cfg(feature = "qemu_raspi5b")]
 pub mod bmp_view {
     use crate::wm::window;
 
@@ -274,7 +273,6 @@ pub mod bmp_view {
     }
 
     /// Render into the Image Viewer window (called from wm::tick).
-    #[cfg(feature = "qemu_raspi5b")]
     pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
         let Some(win_id) = window::find_by_title("Image Viewer") else {
             return;
@@ -326,7 +324,6 @@ pub mod bmp_view {
 }
 
 /// Shell: load a BMP into the viewer.
-#[cfg(feature = "qemu_raspi5b")]
 pub fn open_image(path: &str) -> Result<(), &'static str> {
     bmp_view::open(path)
 }

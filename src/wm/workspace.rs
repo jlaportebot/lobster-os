@@ -6,7 +6,7 @@
 
 use crate::println;
 use crate::sync::spinlock::Spinlock;
-use crate::wm::compositor;
+use crate::wm::{compositor, scene};
 
 /// Maximum number of virtual desktops
 pub const MAX_WORKSPACES: usize = 4;
@@ -134,6 +134,7 @@ pub fn switch_to(target: usize) {
     let old_count = ws[current].window_count;
     for i in 0..old_count {
         let wid = ws[current].window_ids[i];
+        scene::animate(wid, scene::Motion::SwitchOut, scene::Rect::EMPTY);
         compositor::set_layer_visible(wid, false);
     }
     ws[current].active = false;
@@ -143,6 +144,7 @@ pub fn switch_to(target: usize) {
     for i in 0..new_count {
         let wid = ws[target].window_ids[i];
         compositor::set_layer_visible(wid, true);
+        scene::animate(wid, scene::Motion::SwitchIn, scene::Rect::EMPTY);
     }
     ws[target].active = true;
     *active = target;

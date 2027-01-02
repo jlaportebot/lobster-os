@@ -23,6 +23,19 @@ pub fn set_focus_follows_z(on: bool) {
     FOCUS_FOLLOWS_Z.store(on, Ordering::Relaxed);
 }
 
+/// Windows appear and move at once, without animation. Default OFF.
+static REDUCED_MOTION: AtomicBool = AtomicBool::new(false);
+
+/// True when animations are turned off.
+pub fn reduced_motion() -> bool {
+    REDUCED_MOTION.load(Ordering::Relaxed)
+}
+
+/// Turn animations off (`true`) or on.
+pub fn set_reduced_motion(on: bool) {
+    REDUCED_MOTION.store(on, Ordering::Relaxed);
+}
+
 /// Shell entry point: `wmconfig ffz on|off` (no arg / unknown → status).
 pub fn shell_command(args: &[&str]) {
     match (args.get(1).copied(), args.get(2).copied()) {
@@ -34,9 +47,13 @@ pub fn shell_command(args: &[&str]) {
             set_focus_follows_z(false);
             crate::println!("wmconfig: ffz off");
         }
+        (Some("motion"), Some(value @ ("on" | "off"))) => {
+            set_reduced_motion(value == "off");
+            crate::println!("wmconfig: motion {}", value);
+        }
         _ => {
             crate::println!(
-                "usage: wmconfig ffz on|off   (ffz currently {}, drag threshold {}px)",
+                "usage: wmconfig ffz|motion on|off   (ffz currently {}, drag threshold {}px)",
                 if focus_follows_z() { "on" } else { "off" },
                 DRAG_THRESHOLD_PX
             );
