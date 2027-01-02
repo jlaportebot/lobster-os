@@ -930,6 +930,7 @@ pub fn spawn_demo() -> Option<Pid> {
 /// Find the next ready task to run (round-robin with priority boost)
 /// On SMP systems, prefers tasks on the current core's runqueue.
 fn pick_next_task() -> Option<usize> {
+    let core_id = crate::smp::current_core_id() as usize;
     // Global task table scan (K2b replaces this with per-core run queues).
     unsafe {
         let current_idx = find_task_index(CURRENT_PID).unwrap_or(0);
