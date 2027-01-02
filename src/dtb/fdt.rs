@@ -7,8 +7,8 @@
 
 pub const FDT_MAGIC: u32 = 0xD00D_FEED;
 pub const FDT_HEADER_SIZE: usize = 40;
-pub const MAX_DEPTH: usize = 16;
-pub const MAX_RANGES_PER_NODE: usize = 8;
+pub const MAX_DEPTH: usize = 8;
+pub const MAX_RANGES_PER_NODE: usize = 4;
 pub const MAX_MEMORY_RANGES: usize = 16;
 pub const MAX_REG_RANGES: usize = 8;
 

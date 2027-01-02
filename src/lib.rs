@@ -712,6 +712,12 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     test_allocators();
 
+    crate::platform::refine_with_paravirt();
+    crate::println!(
+        "[platform] refined kind={:?}",
+        crate::platform::board().kind
+    );
+
     init_display();
 
     let disk_mounted = init_filesystem();

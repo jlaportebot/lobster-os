@@ -240,10 +240,9 @@ pub fn handle_irq() {
 /// Returns Some((status_code, body_bytes)) on success, None on failure.
 pub fn fetch_url(url: &str) -> Option<(u16, alloc::vec::Vec<u8>)> {
     // QEMU path: use lobster-net MMIO device if available
-    if crate::platform::board().is_qemu_compat() {
-        if crate::drivers::lobster_net::is_available() {
-            return crate::drivers::lobster_net::http_fetch(url).map(|body| (200u16, body));
-        }
+    #[cfg(target_arch = "aarch64")]
+    if crate::platform::board().is_qemu_compat() && crate::drivers::lobster_net::is_available() {
+        return crate::drivers::lobster_net::http_fetch(url).map(|body| (200u16, body));
     }
 
     // Real hardware path: full TCP/IP stack
@@ -268,10 +267,9 @@ pub fn fetch_url(url: &str) -> Option<(u16, alloc::vec::Vec<u8>)> {
 /// Unified status-aware fetch: any HTTP status comes back as a [`fetch::Response`];
 /// only transport failures are errors. Picks the backend like [`fetch_url`].
 pub fn fetch(url: &str) -> Result<fetch::Response, fetch::FetchError> {
-    if crate::platform::board().is_qemu_compat() {
-        if crate::drivers::lobster_net::is_available() {
-            return crate::drivers::lobster_net::http_fetch_response(url);
-        }
+    #[cfg(target_arch = "aarch64")]
+    if crate::platform::board().is_qemu_compat() && crate::drivers::lobster_net::is_available() {
+        return crate::drivers::lobster_net::http_fetch_response(url);
     }
 
     #[cfg(target_arch = "aarch64")]

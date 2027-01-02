@@ -4,6 +4,7 @@
 //! hardware splits with a single [`BoardInfo`] snapshot populated from the
 //! Flattened Device Tree at boot.
 
+#[cfg(target_arch = "aarch64")]
 use crate::dtb::{Fdt, NodeView, PhysReg};
 use crate::sync::spinlock::Spinlock;
 
@@ -70,9 +71,23 @@ impl BoardInfo {
 static BOARD_INFO: Spinlock<BoardInfo> = Spinlock::new(BoardInfo::DEFAULT);
 
 /// Populate the global [`BoardInfo`] from a validated [`Fdt`].
+#[cfg(target_arch = "aarch64")]
 pub fn init_from_fdt(fdt: &Fdt<'_>) {
     let info = discover(fdt);
     *BOARD_INFO.lock() = info;
+}
+
+/// After the MMU device window is mapped, probe the QEMU paravirtual
+/// `lobster-sys` controller to distinguish the legacy QEMU `raspi5b`
+/// compatibility machine from real Pi 5 hardware (both carry the same DTB).
+#[cfg(target_arch = "aarch64")]
+pub fn refine_with_paravirt() {
+    if crate::drivers::lobster_sys::detect() {
+        let mut info = BOARD_INFO.lock();
+        if info.kind == PlatformKind::Raspi5 || info.kind == PlatformKind::Unknown {
+            info.kind = PlatformKind::QemuRaspi5Compat;
+        }
+    }
 }
 
 /// Return a `Copy` snapshot of the discovered [`BoardInfo`].
@@ -82,6 +97,7 @@ pub fn board() -> BoardInfo {
 }
 
 /// Discover board information purely from an [`Fdt`] without mutating globals.
+#[cfg(target_arch = "aarch64")]
 #[must_use]
 pub fn discover(fdt: &Fdt<'_>) -> BoardInfo {
     let mut info = BoardInfo::DEFAULT;
@@ -118,6 +134,7 @@ pub fn discover(fdt: &Fdt<'_>) -> BoardInfo {
     info
 }
 
+#[cfg(target_arch = "aarch64")]
 fn detect_kind(fdt: &Fdt<'_>) -> PlatformKind {
     if fdt.root_compatible_matches("linux,dummy-virt") {
         return PlatformKind::QemuVirt;
@@ -138,6 +155,7 @@ fn detect_kind(fdt: &Fdt<'_>) -> PlatformKind {
     PlatformKind::Unknown
 }
 
+#[cfg(target_arch = "aarch64")]
 fn find_first_reg(fdt: &Fdt<'_>, compatibles: &[&str]) -> Option<PhysReg> {
     for compat in compatibles {
         if let Some(node) = fdt.find_compatible(compat) {
@@ -151,6 +169,7 @@ fn find_first_reg(fdt: &Fdt<'_>, compatibles: &[&str]) -> Option<PhysReg> {
 
 /// Helper for DT-driven driver binding: find the first enabled node matching
 /// `compatible`. Upcoming drivers (D1-D5, D12) bind via this entrypoint.
+#[cfg(target_arch = "aarch64")]
 #[must_use]
 pub fn match_compatible<'a>(fdt: &Fdt<'a>, compatible: &str) -> Option<NodeView<'a>> {
     fdt.find_compatible(compatible)
