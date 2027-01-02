@@ -55,11 +55,10 @@ pub fn parse_dtd(dtd: &[u8]) -> Option<EdidTiming> {
     }
     let total_pixels = (h_active + h_blank).saturating_mul(v_active + v_blank);
     let pixel_clock_hz = pclk_10khz.saturating_mul(10_000);
-    let refresh_hz = if total_pixels > 0 {
-        (pixel_clock_hz + total_pixels / 2) / total_pixels
-    } else {
-        0
-    };
+    let refresh_hz = pixel_clock_hz
+        .saturating_add(total_pixels / 2)
+        .checked_div(total_pixels)
+        .unwrap_or(0);
     Some(EdidTiming {
         width: h_active,
         height: v_active,

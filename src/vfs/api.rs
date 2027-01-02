@@ -163,8 +163,11 @@ fn format_thermal() -> Vec<u8> {
 }
 
 fn format_rtc() -> Vec<u8> {
-    if let Some(secs) = crate::drivers::pi5::boot_rtc_secs() {
-        return alloc::format!("{}\n", secs).into_bytes();
+    #[cfg(target_arch = "aarch64")]
+    {
+        if let Some(secs) = crate::drivers::pi5::boot_rtc_secs() {
+            return alloc::format!("{}\n", secs).into_bytes();
+        }
     }
     b"unavailable\n".to_vec()
 }
