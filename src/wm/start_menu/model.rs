@@ -121,6 +121,7 @@ pub struct NavCtx {
 #[derive(Clone, Debug)]
 pub struct Nav {
     pub query: String,
+    pub field: crate::wm::controls::text_field::TextField,
     pub view: View,
     /// Position in the visible list.
     pub selected: Option<usize>,
@@ -133,6 +134,7 @@ impl Nav {
     pub const fn new() -> Self {
         Self {
             query: String::new(),
+            field: crate::wm::controls::text_field::TextField::new().with_limit(MAX_QUERY_LEN),
             view: View::Pinned,
             selected: None,
             scroll: 0,
@@ -184,6 +186,7 @@ impl Nav {
         if self.query.is_empty() {
             return Outcome::Close;
         }
+        self.field.set("");
         self.query.clear();
         self.selected = None;
         self.scroll = 0;
@@ -193,7 +196,9 @@ impl Nav {
     fn type_char(&mut self, c: char) -> Outcome {
         let leading_space = c == ' ' && self.query.is_empty();
         if !leading_space && self.query.len() < MAX_QUERY_LEN {
-            self.query.push(c);
+            let mut buf = [0u8; 4];
+            self.field.insert(c.encode_utf8(&mut buf));
+            self.query = String::from(self.field.text());
             self.selected = Some(0);
             self.scroll = 0;
         }
@@ -201,7 +206,8 @@ impl Nav {
     }
 
     fn backspace(&mut self) -> Outcome {
-        self.query.pop();
+        self.field.backspace(false);
+        self.query = String::from(self.field.text());
         self.selected = if self.query.is_empty() { None } else { Some(0) };
         self.scroll = 0;
         Outcome::Handled

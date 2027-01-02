@@ -926,7 +926,7 @@ fn start_resize(
 /// windows are just destroyed.
 pub fn request_close(win_id: u32) {
     let Some(owner_pid) = crate::wm::user_windows::owner_of_wm(win_id) else {
-        destroy(win_id);
+        crate::wm::close_guard::request(crate::wm::close_guard::Ending::Window(win_id));
         return;
     };
     // Deactivate the app's user windows now (not at reap), or the WM would

@@ -10,10 +10,7 @@ const APP_NAME: &str = "System Monitor";
 
 /// System monitor app state
 pub struct SystemMonitor {
-    cpu_history: [[u32; 4]; 60],
     mem_history: [u64; 60],
-    net_rx_history: [u64; 60],
-    net_tx_history: [u64; 60],
     sample_idx: usize,
     running: bool,
 }
@@ -21,10 +18,7 @@ pub struct SystemMonitor {
 impl SystemMonitor {
     pub fn new() -> Self {
         Self {
-            cpu_history: [[0; 4]; 60],
             mem_history: [0; 60],
-            net_rx_history: [0; 60],
-            net_tx_history: [0; 60],
             sample_idx: 0,
             running: true,
         }
@@ -66,61 +60,40 @@ impl SystemMonitor {
         width: u32,
         _height: u32,
     ) {
-        // CPU usage section
-        let cpu_y = y + 30;
-        graphics::draw_text(info, x + 8, cpu_y, "CPU Usage", 0xAAAACC, 0x1E1E1E);
-        for core in 0..4u32 {
-            let core_y = cpu_y + 20 + core * 30;
-            let label = match core {
-                0 => "Core 0",
-                1 => "Core 1",
-                2 => "Core 2",
-                _ => "Core 3",
-            };
-            graphics::draw_text(info, x + 8, core_y, label, 0x8888AA, 0x1E1E1E);
+        let th = crate::wm::theme::current();
+        let bg = th.win_bg;
+        let fg = th.label_text;
+        let dim = th.label_text_dim;
 
-            let current_load = self.cpu_history[(self.sample_idx + 59) % 60][core as usize];
-            let bar_width = (width.saturating_sub(120)) * current_load / 100;
+        let (total_frames, alloc_frames, _first_free) = crate::memory::frame_alloc::stats();
+        let used_mb = (alloc_frames.saturating_mul(4096)) / (1024 * 1024);
+        let total_mb = (total_frames.saturating_mul(4096)) / (1024 * 1024);
+        let pct = if total_frames > 0 {
+            ((alloc_frames as u64).saturating_mul(100) / (total_frames as u64)) as u32
+        } else {
+            0
+        };
 
-            // Background bar
-            graphics::draw_rect(info, x + 80, core_y, width - 90, 16, 0x3D3D40);
-            // Load bar
-            let color = if current_load < 50 {
-                0x4EC9B0
-            } else if current_load < 80 {
-                0xDCDCAA
-            } else {
-                0xF44747
-            };
-            graphics::draw_rect(info, x + 80, core_y, bar_width, 16, color);
+        let mem_y = y + 20;
+        graphics::draw_text(info, x + 8, mem_y, "Memory", fg, bg);
 
-            let pct_str = format!("{}%", current_load);
-            graphics::draw_text(info, x + width - 45, core_y, &pct_str, 0xCCCCCC, 0x1E1E1E);
-        }
+        let bar_w = width.saturating_sub(24);
+        let fill_w = (bar_w.saturating_mul(pct.min(100))) / 100;
+        graphics::draw_rect(info, x + 8, mem_y + 20, bar_w, 16, th.btn_bg);
+        graphics::draw_rect(
+            info,
+            x + 8,
+            mem_y + 20,
+            fill_w,
+            16,
+            crate::wm::theme::accent_color(),
+        );
 
-        // Memory section
-        let mem_y = cpu_y + 150;
-        graphics::draw_text(info, x + 8, mem_y, "Memory", 0xAAAACC, 0x1E1E1E);
+        let mem_str = format!("{} MB / {} MB used ({}%)", used_mb, total_mb, pct);
+        graphics::draw_text(info, x + 8, mem_y + 42, &mem_str, dim, bg);
 
-        let current_mem = self.mem_history[(self.sample_idx + 59) % 60];
-        let mem_mb = current_mem / (1024 * 1024);
-        let mem_str = format!("{} MB used", mem_mb);
-        graphics::draw_text(info, x + 8, mem_y + 20, &mem_str, 0x8888AA, 0x1E1E1E);
-
-        // Network section
-        let net_y = mem_y + 50;
-        graphics::draw_text(info, x + 8, net_y, "Network", 0xAAAACC, 0x1E1E1E);
-        let current_rx = self.net_rx_history[(self.sample_idx + 59) % 60];
-        let current_tx = self.net_tx_history[(self.sample_idx + 59) % 60];
-        let rx_str = format!("RX: {} KB", current_rx / 1024);
-        let tx_str = format!("TX: {} KB", current_tx / 1024);
-        graphics::draw_text(info, x + 8, net_y + 20, &rx_str, 0x8888AA, 0x1E1E1E);
-        graphics::draw_text(info, x + 140, net_y + 20, &tx_str, 0x8888AA, 0x1E1E1E);
-
-        // Temperature
-        let temp_y = net_y + 50;
-        graphics::draw_text(info, x + 8, temp_y, "Temperature", 0xAAAACC, 0x1E1E1E);
-        graphics::draw_text(info, x + 8, temp_y + 20, "N/A", 0x8888AA, 0x1E1E1E);
+        let frames_str = format!("{} / {} frames allocated", alloc_frames, total_frames);
+        graphics::draw_text(info, x + 8, mem_y + 62, &frames_str, dim, bg);
     }
 
     pub fn is_running(&self) -> bool {

@@ -4,14 +4,22 @@
 //! Files app, lock screen and terminal already use. The table lives here as a
 //! pure function so the mapping is host-testable.
 
+/// Set-1 scancode of `Escape`.
+pub(crate) const SC_ESC: u8 = 0x01;
 /// Set-1 scancode of the `1` key (workspaces 1-4 are `0x02..=0x05`).
 pub(crate) const SC_DIGIT_1: u8 = 0x02;
 /// Set-1 scancode of the `4` key.
 pub(crate) const SC_DIGIT_4: u8 = 0x05;
 /// Set-1 scancode of `Tab`.
 pub const SC_TAB: u8 = 0x0F;
+/// Set-1 scancode of `S`.
+pub(crate) const SC_S: u8 = 0x1F;
 /// Set-1 scancode of `D`.
 pub(crate) const SC_D: u8 = 0x20;
+/// Set-1 scancode of `Print Screen` (`E0 37`).
+pub(crate) const SC_PRINT_SCREEN: u8 = 0x37;
+/// Set-1 scancode of `SysRq` (`Alt+PrintScreen`).
+pub(crate) const SC_SYSREQ: u8 = 0x54;
 /// Set-1 scancode of `F4`.
 pub(crate) const SC_F4: u8 = 0x3E;
 /// Set-1 scancode of the up arrow.
@@ -48,16 +56,61 @@ pub enum Shortcut {
     Workspace(usize),
     /// Alt+F4: close the focused window.
     CloseWindow,
+    /// PrintScreen: save a full-screen PNG screenshot to `~/Pictures`.
+    ScreenshotScreen,
+    /// Alt+PrintScreen: save a PNG screenshot of the focused window.
+    ScreenshotWindow,
+    /// Super+Shift+S: save a PNG screenshot of the selected/active area.
+    ScreenshotArea,
+}
+
+/// Format the default screenshot destination path for a timestamp in seconds.
+#[must_use]
+pub fn screenshot_path(secs: u64) -> alloc::string::String {
+    alloc::format!("/home/user/Pictures/screenshot-{secs}.png")
 }
 
 /// Map a key press plus modifier state to a shortcut, if any.
 #[must_use]
 pub fn lookup(scancode: u8, super_held: bool, alt_held: bool) -> Option<Shortcut> {
+    lookup_with_modifiers(scancode, super_held, alt_held, false, false)
+}
+
+/// Map a key press plus modifier state (including Shift) to a shortcut, if any.
+#[must_use]
+pub fn lookup_with_shift(
+    scancode: u8,
+    super_held: bool,
+    alt_held: bool,
+    shift_held: bool,
+) -> Option<Shortcut> {
+    lookup_with_modifiers(scancode, super_held, alt_held, shift_held, false)
+}
+
+/// Map a key press plus modifier state (including Shift and E0 extended prefix) to a shortcut.
+#[must_use]
+pub fn lookup_with_modifiers(
+    scancode: u8,
+    super_held: bool,
+    alt_held: bool,
+    shift_held: bool,
+    extended: bool,
+) -> Option<Shortcut> {
+    let is_print_screen = scancode == SC_PRINT_SCREEN && extended;
+    if alt_held && !super_held && (scancode == SC_SYSREQ || is_print_screen) {
+        return Some(Shortcut::ScreenshotWindow);
+    }
+    if !super_held && !alt_held && is_print_screen {
+        return Some(Shortcut::ScreenshotScreen);
+    }
     if alt_held && !super_held && scancode == SC_F4 {
         return Some(Shortcut::CloseWindow);
     }
     if !super_held {
         return None;
+    }
+    if shift_held && !alt_held && scancode == SC_S {
+        return Some(Shortcut::ScreenshotArea);
     }
     if alt_held {
         return workspace_for(scancode).map(Shortcut::Workspace);
@@ -135,5 +188,33 @@ mod tests {
         assert!(is_registered(0x02, true, true)); // Super+Alt+1
         assert!(!is_registered(0x48, false, false)); // Up alone is not a shortcut
         assert!(!is_registered(0x00, true, false)); // nothing
+    }
+
+    #[test]
+    fn screenshot_shortcuts_and_path() {
+        // 0x37 without E0 is Numpad '*', must NOT trigger PrintScreen.
+        assert_eq!(lookup(SC_PRINT_SCREEN, false, false), None);
+        assert_eq!(
+            lookup_with_modifiers(SC_PRINT_SCREEN, false, false, false, false),
+            None
+        );
+        // E0 0x37 triggers PrintScreen.
+        assert_eq!(
+            lookup_with_modifiers(SC_PRINT_SCREEN, false, false, false, true),
+            Some(Shortcut::ScreenshotScreen)
+        );
+        assert_eq!(
+            lookup(SC_SYSREQ, false, true),
+            Some(Shortcut::ScreenshotWindow)
+        );
+        assert_eq!(
+            lookup_with_modifiers(SC_PRINT_SCREEN, false, true, false, true),
+            Some(Shortcut::ScreenshotWindow)
+        );
+        assert_eq!(
+            lookup_with_shift(SC_S, true, false, true),
+            Some(Shortcut::ScreenshotArea)
+        );
+        assert_eq!(screenshot_path(42), "/home/user/Pictures/screenshot-42.png");
     }
 }

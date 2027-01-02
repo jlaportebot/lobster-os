@@ -331,7 +331,7 @@ const SC_LEFT_GUI: u8 = 0x5B;
 const SC_RIGHT_GUI: u8 = 0x5C;
 
 /// Handle a key press event
-fn handle_key_press(scancode: u8, _extended: bool) {
+fn handle_key_press(scancode: u8, extended: bool) {
     // Super+L: lock the session before any other shortcut sees the key.
     if crate::wm::lock::is_lock_chord(scancode, hid::gui_held()) {
         crate::wm::lock::lock();
@@ -340,6 +340,12 @@ fn handle_key_press(scancode: u8, _extended: bool) {
     // Get ASCII character from scancode (respecting shift state)
     let shift = hid::shift_held();
     let ch = hid::scancode_to_ascii(scancode, shift);
+
+    // Area selection cancel on Escape
+    if scancode == crate::wm::shortcuts::SC_ESC && crate::wm::area_select::cancel() {
+        crate::wm::dirty::mark();
+        return;
+    }
 
     // Modal dialog: consumes all keys when open
     if crate::wm::dialog::is_open() && crate::wm::dialog::handle_key(scancode) {
@@ -429,7 +435,7 @@ fn handle_key_press(scancode: u8, _extended: bool) {
     }
 
     // WM keyboard shortcuts (Super+arrow, Super+D, Alt+F4, Alt+1-4)
-    crate::wm::handle_shortcut(scancode);
+    crate::wm::handle_shortcut_ext(scancode, extended);
 
     // GUI shell: capture typing when the Terminal window is focused.
     // Echoed chars + command output mirror into the window's VT.
@@ -490,8 +496,13 @@ fn handle_mouse_move(dx: i16, dy: i16) {
 
     update_cursor_shape();
 
-    // Handle quick settings slider drag
+    // Handle area selection drag
     let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+    if crate::wm::area_select::on_move(cx, cy) {
+        crate::wm::dirty::mark();
+        return;
+    }
+    // Handle quick settings slider drag
     if crate::wm::controls::drag::on_pointer_move(cx, cy) {
         return;
     }
@@ -576,6 +587,13 @@ fn handle_mouse_button(left: bool, right: bool, middle: bool) {
     // pending state stuck.
     if !left && prev_left {
         let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+        if crate::wm::area_select::is_active() {
+            if let Some(rect) = crate::wm::area_select::on_release(cx, cy) {
+                crate::wm::save_screenshot(Some(rect));
+            }
+            crate::wm::dirty::mark();
+            return;
+        }
         // Ends a quick-settings slider drag; a no-op unless that popup is open.
         tray_popups::handle_release(cx, cy);
         crate::wm::controls::drag::end();
@@ -583,6 +601,11 @@ fn handle_mouse_button(left: bool, right: bool, middle: bool) {
     }
 
     let (cx, cy) = unsafe { (CURSOR_X, CURSOR_Y) };
+
+    if left && !prev_left && crate::wm::area_select::on_press(cx, cy) {
+        crate::wm::dirty::mark();
+        return;
+    }
 
     // Right-click gesture: handled ahead of the routing table.
     if right && !prev_right {
