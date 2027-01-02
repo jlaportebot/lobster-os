@@ -89,8 +89,14 @@ mod tests {
         assert_eq!(validate_open_flags(1 << 40), Err(Errno::EINVAL));
         assert_eq!(validate_dup3_flags(1 << 30), Err(Errno::EINVAL));
         assert_eq!(validate_dup3_flags(O_CLOEXEC), Ok(()));
-        assert_eq!(parse_futex_op(FUTEX_WAIT | FUTEX_PRIVATE_FLAG), Ok(FUTEX_WAIT));
-        assert_eq!(parse_futex_op(FUTEX_WAKE | FUTEX_PRIVATE_FLAG), Ok(FUTEX_WAKE));
+        assert_eq!(
+            parse_futex_op(FUTEX_WAIT | FUTEX_PRIVATE_FLAG),
+            Ok(FUTEX_WAIT)
+        );
+        assert_eq!(
+            parse_futex_op(FUTEX_WAKE | FUTEX_PRIVATE_FLAG),
+            Ok(FUTEX_WAKE)
+        );
         assert_eq!(parse_futex_op(99), Err(Errno::EINVAL));
     }
 
@@ -123,13 +129,7 @@ mod tests {
 
     #[test]
     fn trace_line_and_vdso_exports_are_valid() {
-        let line = format_trace_line(
-            7,
-            "getpid",
-            [0; 6],
-            [table::ArgKind::None; 6],
-            Ok(7),
-        );
+        let line = format_trace_line(7, "getpid", [0; 6], [table::ArgKind::None; 6], Ok(7));
         assert_eq!(line, "[pid 7] getpid() = 7");
         assert!(VDSO_SYMBOLS.contains(&"__kernel_clock_gettime"));
         assert!(VDSO_SYMBOLS.contains(&"__kernel_rt_sigreturn"));
@@ -149,17 +149,28 @@ mod tests {
         use super::proc::{FUTEX_BITSET_MATCH_ANY, FUTEX_PRIVATE_FLAG};
 
         let table = FutexTable::new();
-        assert_eq!(FutexKey::new(1, 0x1002, FUTEX_PRIVATE_FLAG), Err(Errno::EINVAL));
-        let k1 = FutexKey::new(1, 0x1000, FUTEX_PRIVATE_FLAG).unwrap_or(FutexKey { space: 0, addr: 0 });
-        let k2 = FutexKey::new(1, 0x2000, FUTEX_PRIVATE_FLAG).unwrap_or(FutexKey { space: 0, addr: 0 });
+        assert_eq!(
+            FutexKey::new(1, 0x1002, FUTEX_PRIVATE_FLAG),
+            Err(Errno::EINVAL)
+        );
+        let k1 =
+            FutexKey::new(1, 0x1000, FUTEX_PRIVATE_FLAG).unwrap_or(FutexKey { space: 0, addr: 0 });
+        let k2 =
+            FutexKey::new(1, 0x2000, FUTEX_PRIVATE_FLAG).unwrap_or(FutexKey { space: 0, addr: 0 });
         assert_eq!(table.enqueue_if_eq(k1, 10, 5, 6, 0x1), Err(Errno::EAGAIN));
         assert_eq!(table.enqueue_if_eq(k1, 10, 5, 5, 0x1), Ok(()));
         assert_eq!(table.enqueue_if_eq(k1, 20, 5, 5, 0x2), Ok(()));
         assert_eq!(table.wake(k1, 1, 0x2), Ok(alloc::vec![20]));
-        assert_eq!(table.requeue(k1, k2, 0, 1, Some((5, 5))), Ok((alloc::vec![], 1)));
+        assert_eq!(
+            table.requeue(k1, k2, 0, 1, Some((5, 5))),
+            Ok((alloc::vec![], 1))
+        );
         assert_eq!(table.waiter_count(k1), 0);
         assert_eq!(table.waiter_count(k2), 1);
-        assert_eq!(table.wake(k2, 1, FUTEX_BITSET_MATCH_ANY), Ok(alloc::vec![10]));
+        assert_eq!(
+            table.wake(k2, 1, FUTEX_BITSET_MATCH_ANY),
+            Ok(alloc::vec![10])
+        );
     }
 
     #[test]
@@ -204,7 +215,11 @@ mod tests {
         use super::types::EpollEvent;
 
         let mut ep = EpollTable::new();
-        let ev = EpollEvent { events: EPOLLIN | EPOLLET, _pad: 0, data: 7 };
+        let ev = EpollEvent {
+            events: EPOLLIN | EPOLLET,
+            _pad: 0,
+            data: 7,
+        };
         assert_eq!(ep.ctl(EPOLL_CTL_ADD, 3, Some(ev)), Ok(()));
         assert_eq!(ep.ctl(EPOLL_CTL_ADD, 3, Some(ev)), Err(Errno::EEXIST));
         assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 1);
@@ -212,7 +227,11 @@ mod tests {
         assert_eq!(ep.collect_ready(4, |_| 0).len(), 0);
         assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 1);
 
-        let os = EpollEvent { events: EPOLLIN | EPOLLONESHOT, _pad: 0, data: 9 };
+        let os = EpollEvent {
+            events: EPOLLIN | EPOLLONESHOT,
+            _pad: 0,
+            data: 9,
+        };
         assert_eq!(ep.ctl(EPOLL_CTL_MOD, 3, Some(os)), Ok(()));
         assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 1);
         assert_eq!(ep.collect_ready(4, |_| EPOLLIN).len(), 0);
@@ -259,5 +278,52 @@ mod tests {
         for sym in VDSO_SYMBOLS {
             assert!(img.windows(sym.len()).any(|w| w == sym.as_bytes()));
         }
+    }
+
+    #[test]
+    fn rt_signal_queue_orders_rt_signals_and_respects_mask() {
+        use super::signal::{RtSignalQueue, SIGINT, SIGRTMIN};
+        use super::types::SigInfo;
+
+        let mut q = RtSignalQueue::new();
+        assert_eq!(
+            q.enqueue(SigInfo {
+                si_signo: 0,
+                ..SigInfo::default()
+            }),
+            Err(Errno::EINVAL)
+        );
+        assert_eq!(
+            q.enqueue(SigInfo {
+                si_signo: SIGINT,
+                ..SigInfo::default()
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            q.enqueue(SigInfo {
+                si_signo: SIGRTMIN,
+                si_code: 1,
+                ..SigInfo::default()
+            }),
+            Ok(())
+        );
+        assert_eq!(
+            q.enqueue(SigInfo {
+                si_signo: SIGRTMIN,
+                si_code: 2,
+                ..SigInfo::default()
+            }),
+            Ok(())
+        );
+        assert_eq!(q.rt_len(), 2);
+
+        let block_int = 1_u64 << (SIGINT - 1);
+        let first_rt = q.dequeue_unblocked(block_int);
+        assert_eq!(first_rt.map(|s| s.si_code), Some(1));
+        let second_rt = q.dequeue_unblocked(block_int);
+        assert_eq!(second_rt.map(|s| s.si_code), Some(2));
+        let sigint = q.dequeue_unblocked(0);
+        assert_eq!(sigint.map(|s| s.si_signo), Some(SIGINT));
     }
 }

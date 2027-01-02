@@ -1,5 +1,7 @@
 //! Group 3: Signal delivery, masks, and Linux arm64 `rt_sigframe` helpers.
 
+use alloc::collections::VecDeque;
+
 use super::errno::Errno;
 use super::nr::*;
 use super::table::{ArgKind, SyscallCtx, SyscallEntry};
@@ -57,6 +59,60 @@ pub fn validate_signum(signum: i32) -> Result<(), Errno> {
         return Err(Errno::EINVAL);
     }
     Ok(())
+}
+
+/// Pending signal queue supporting standard bitmask signals (`1..=31`) and
+/// queued FIFO real-time signals (`32..=64`).
+#[derive(Default)]
+pub struct RtSignalQueue {
+    standard_mask: u64,
+    rt_queue: VecDeque<SigInfo>,
+}
+
+impl RtSignalQueue {
+    /// Create an empty signal queue.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            standard_mask: 0,
+            rt_queue: VecDeque::new(),
+        }
+    }
+
+    /// Enqueue a signal (`1..=64`). Real-time signals are queued in FIFO order.
+    pub fn enqueue(&mut self, info: SigInfo) -> Result<(), Errno> {
+        validate_signum(info.si_signo)?;
+        if info.si_signo >= SIGRTMIN {
+            self.rt_queue.push_back(info);
+        } else {
+            self.standard_mask |= 1_u64 << (info.si_signo - 1);
+        }
+        Ok(())
+    }
+
+    /// Dequeue the next unblocked signal (`blocked` is a 0-based bitmask).
+    pub fn dequeue_unblocked(&mut self, blocked: u64) -> Option<SigInfo> {
+        let deliverable = self.standard_mask & !blocked;
+        if deliverable != 0 {
+            let bit = deliverable.trailing_zeros();
+            self.standard_mask &= !(1_u64 << bit);
+            return Some(SigInfo {
+                si_signo: (bit + 1) as i32,
+                ..SigInfo::default()
+            });
+        }
+        let pos = self
+            .rt_queue
+            .iter()
+            .position(|s| blocked & (1_u64 << (s.si_signo - 1)) == 0)?;
+        self.rt_queue.remove(pos)
+    }
+
+    /// Number of queued RT signals currently waiting.
+    #[must_use]
+    pub fn rt_len(&self) -> usize {
+        self.rt_queue.len()
+    }
 }
 
 fn sys_rt_sigaction(_ctx: &mut SyscallCtx, args: [u64; 6]) -> Result<u64, Errno> {
