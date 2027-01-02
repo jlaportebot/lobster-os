@@ -6,27 +6,35 @@
 use crate::apps::calculator_engine::CalculatorEngine;
 use crate::display::fb::FramebufferInfo;
 use crate::display::graphics;
+use crate::display::text::{self, Face, TextStyle};
 use crate::wm::hit_region::{self, HitKind};
 use crate::wm::theme;
 
-/// Glyph advance of the display font, used to right-align the display text.
-const GLYPH_W: u32 = 10;
-/// Right padding of the display text.
-const DISPLAY_PAD: u32 = 12;
+/// Right padding of the display and history text.
+const DISPLAY_PAD: u32 = 14;
 /// Most characters shown on the display / on one history line.
-const DISPLAY_MAX_CHARS: usize = 14;
-const TAPE_MAX_CHARS: usize = 24;
+const DISPLAY_MAX_CHARS: usize = 16;
+const TAPE_MAX_CHARS: usize = 28;
 
-/// Operator key accent color (brand orange).
+/// Operator button accent color (matches LobsterOS accent orange).
 const COLOR_KEY_OPERATOR: u32 = 0xFF6B35;
-/// Vertical offset of the display text inside the display strip.
-const DISPLAY_TEXT_TOP: u32 = 20;
-/// Tape text offsets inside the tape area.
-const TAPE_TEXT_LEFT: u32 = 8;
+const COLOR_KEY_OPERATOR_LABEL: u32 = 0xFFFFFF;
+/// Outer padding around the display, tape and keypad.
+const OUTER_PAD: u32 = 8;
+/// Gap trimmed from every side of a key so neighbours do not touch.
+const KEY_GAP: u32 = 3;
+/// Corner bevel inset for rounded buttons.
+const BTN_CORNER: u32 = 3;
+/// Vertical layout sizes.
+const DISPLAY_HEIGHT: u32 = 56;
+const TAPE_LINES: usize = 3;
+const TAPE_LINE_H: u32 = 18;
+const TAPE_PAD: u32 = 8;
+const DISPLAY_FONT_PX: u32 = 24;
+const TAPE_FONT_PX: u32 = 13;
+const KEY_FONT_PX: u32 = 16;
+const TAPE_TEXT_LEFT: u32 = 10;
 const TAPE_TEXT_TOP: u32 = 4;
-/// Half a glyph width / height, used to centre a key label.
-const LABEL_HALF_W: u32 = 5;
-const LABEL_HALF_H: u32 = 8;
 
 const BUTTONS: &[&[&str]] = &[
     &["C", "⌫", "%", "/"],
@@ -38,14 +46,6 @@ const BUTTONS: &[&[&str]] = &[
 
 /// Keys per row of the on-screen keypad.
 const KEYS_PER_ROW: usize = 4;
-/// Height of the display strip above the history tape and keypad.
-const DISPLAY_HEIGHT: u32 = 60;
-/// History tape: visible lines, line pitch and padding below the display.
-const TAPE_LINES: usize = 3;
-const TAPE_LINE_H: u32 = 14;
-const TAPE_PAD: u32 = 8;
-/// Gap trimmed from every side of a key so neighbours do not touch.
-const KEY_INSET: u32 = 2;
 
 /// Calculator app state
 pub struct Calculator {
@@ -154,51 +154,93 @@ impl Calculator {
         w: u32,
         h: u32,
     ) {
-        self.draw_display(target, x, y, w);
-        let tape_h = self.draw_history(target, x, y + DISPLAY_HEIGHT);
-        let keys_y = y + DISPLAY_HEIGHT + tape_h;
-        let keys_h = h.saturating_sub(DISPLAY_HEIGHT + tape_h);
+        let colors = theme::current();
+        graphics::draw_rect(target, x, y, w, h, colors.win_bg);
+        let inner_x = x + OUTER_PAD;
+        let inner_w = w.saturating_sub(OUTER_PAD * 2);
+        let disp_y = y + OUTER_PAD;
+        self.draw_display(target, inner_x, disp_y, inner_w, colors);
+        let tape_y = disp_y + DISPLAY_HEIGHT + OUTER_PAD / 2;
+        let tape_h = self.draw_history(target, inner_x, tape_y, inner_w, colors);
+        let keys_y = tape_y + tape_h + OUTER_PAD / 2;
+        let keys_h = (y + h).saturating_sub(keys_y + OUTER_PAD);
         hit_region::set_handler(win_id, on_key_hit);
-        draw_keypad(target, win_id, (x, y), (x, keys_y, w, keys_h));
-    }
-
-    fn draw_display(&self, target: &FramebufferInfo, x: u32, y: u32, width: u32) {
-        let th = theme::current();
-        graphics::draw_rect(target, x, y, width, DISPLAY_HEIGHT, th.win_bg);
-        let text = self.engine.display();
-        let text = &text[text.len().saturating_sub(DISPLAY_MAX_CHARS)..];
-        let text_x = (x + width).saturating_sub(text.len() as u32 * GLYPH_W + DISPLAY_PAD);
-        graphics::draw_text(
+        draw_keypad(
             target,
-            text_x,
-            y + DISPLAY_TEXT_TOP,
-            text,
-            th.label_text,
-            th.win_bg,
+            win_id,
+            (x, y),
+            (inner_x, keys_y, inner_w, keys_h),
+            colors,
         );
     }
 
-    /// Draw the dimmed history tape; returns the height it occupies.
-    fn draw_history(&self, target: &FramebufferInfo, x: u32, y: u32) -> u32 {
+    fn draw_display(
+        &self,
+        target: &FramebufferInfo,
+        x: u32,
+        y: u32,
+        width: u32,
+        colors: &theme::Theme,
+    ) {
+        draw_rounded_panel(
+            target,
+            x,
+            y,
+            width,
+            DISPLAY_HEIGHT,
+            colors.input_bg,
+            colors.btn_border,
+        );
+        let text = self.engine.display();
+        let text = &text[text.len().saturating_sub(DISPLAY_MAX_CHARS)..];
+        let style = TextStyle {
+            face: Face::UiBold,
+            size: DISPLAY_FONT_PX,
+            color: colors.label_text,
+        };
+        let tw = text::width(text, &style);
+        let lh = text::line_height(&style);
+        let text_x = (x + width).saturating_sub(tw + DISPLAY_PAD);
+        let text_y = y + DISPLAY_HEIGHT.saturating_sub(lh) / 2;
+        text::draw(target, text_x, text_y, text, &style);
+    }
+
+    /// Draw the dimmed history tape below the display; returns the height it occupies.
+    fn draw_history(
+        &self,
+        target: &FramebufferInfo,
+        x: u32,
+        y: u32,
+        width: u32,
+        colors: &theme::Theme,
+    ) -> u32 {
         let history = self.engine.history();
         if history.is_empty() {
             return 0;
         }
-        let th = theme::current();
         let shown = history.len().min(TAPE_LINES);
+        let band_h = shown as u32 * TAPE_LINE_H + TAPE_PAD;
+        draw_rounded_panel(
+            target,
+            x,
+            y,
+            width,
+            band_h,
+            colors.title_bar_unfocused,
+            colors.btn_border,
+        );
+        let style = TextStyle {
+            face: Face::Ui,
+            size: TAPE_FONT_PX,
+            color: colors.label_text_dim,
+        };
         for (i, entry) in history[history.len() - shown..].iter().rev().enumerate() {
             let line = &entry[entry.len().saturating_sub(TAPE_MAX_CHARS)..];
             let line_y = y + TAPE_TEXT_TOP + i as u32 * TAPE_LINE_H;
-            graphics::draw_text(
-                target,
-                x + TAPE_TEXT_LEFT,
-                line_y,
-                line,
-                th.label_text_dim,
-                th.win_bg,
-            );
+            let max_w = width.saturating_sub(TAPE_TEXT_LEFT * 2);
+            text::draw_fitted(target, x + TAPE_TEXT_LEFT, line_y, max_w, line, &style);
         }
-        TAPE_LINES as u32 * TAPE_LINE_H + TAPE_PAD
+        band_h
     }
 
     pub fn is_running(&self) -> bool {
@@ -235,16 +277,35 @@ fn key_cell(index: usize, area: (u32, u32, u32, u32)) -> (u32, u32, u32, u32) {
     (ax + col * cell_w, ay + row * cell_h, cell_w, cell_h)
 }
 
-fn key_color(label: &str) -> (u32, u32) {
-    let th = theme::current();
+fn key_colors(label: &str, colors: &theme::Theme) -> (u32, u32) {
     match label {
-        "+" | "-" | "*" | "/" | "=" => (
-            COLOR_KEY_OPERATOR,
-            crate::wm::controls::on_color(COLOR_KEY_OPERATOR),
-        ),
-        "C" | "⌫" | "%" | "+/-" => (th.btn_bg_hover, th.btn_text),
-        _ => (th.btn_bg, th.btn_text),
+        "+" | "-" | "*" | "/" | "=" => (COLOR_KEY_OPERATOR, COLOR_KEY_OPERATOR_LABEL),
+        "C" | "⌫" | "%" | "+/-" => (colors.title_bar_unfocused, colors.label_text),
+        _ => (colors.btn_bg, colors.btn_text),
     }
+}
+
+/// Draw a subtle rounded card/button panel matching the Settings style.
+fn draw_rounded_panel(
+    target: &FramebufferInfo,
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    fill: u32,
+    border: u32,
+) {
+    if w < 4 || h < 4 {
+        return;
+    }
+    let c = BTN_CORNER.min(w / 2).min(h / 2);
+    graphics::draw_rect(target, x + c, y, w - c * 2, h, fill);
+    graphics::draw_rect(target, x, y + c, w, h - c * 2, fill);
+    graphics::draw_rect(target, x + 1, y + 1, w - 2, h - 2, fill);
+    graphics::draw_rect(target, x + c, y, w - c * 2, 1, border);
+    graphics::draw_rect(target, x + c, y + h - 1, w - c * 2, 1, border);
+    graphics::draw_rect(target, x, y + c, 1, h - c * 2, border);
+    graphics::draw_rect(target, x + w - 1, y + c, 1, h - c * 2, border);
 }
 
 /// Draw every key and register its hit region (client-local coordinates,
@@ -254,33 +315,45 @@ fn draw_keypad(
     win_id: u32,
     origin: (u32, u32),
     area: (u32, u32, u32, u32),
+    colors: &theme::Theme,
 ) {
     for (index, label) in BUTTONS.iter().flat_map(|row| row.iter()).enumerate() {
         let (kx, ky, kw, kh) = key_cell(index, area);
-        draw_key(target, label, (kx, ky, kw, kh));
+        draw_key(target, label, (kx, ky, kw, kh), colors);
         let (local_x, local_y) = (kx - origin.0, ky - origin.1);
         let tag = index as u32;
         hit_region::register(win_id, local_x, local_y, kw, kh, tag, HitKind::Button);
     }
 }
 
-/// Draw one key: inset background plus a centred label.
-fn draw_key(target: &FramebufferInfo, label: &str, cell: (u32, u32, u32, u32)) {
+/// Draw one key: rounded Settings-style panel plus centred UI font label.
+fn draw_key(
+    target: &FramebufferInfo,
+    label: &str,
+    cell: (u32, u32, u32, u32),
+    colors: &theme::Theme,
+) {
     let (kx, ky, kw, kh) = cell;
-    let (color, fg) = key_color(label);
-    let inner_w = kw.saturating_sub(2 * KEY_INSET);
-    let inner_h = kh.saturating_sub(2 * KEY_INSET);
-    graphics::draw_rect(
+    let (bg, fg) = key_colors(label, colors);
+    let inner_w = kw.saturating_sub(2 * KEY_GAP);
+    let inner_h = kh.saturating_sub(2 * KEY_GAP);
+    draw_rounded_panel(
         target,
-        kx + KEY_INSET,
-        ky + KEY_INSET,
+        kx + KEY_GAP,
+        ky + KEY_GAP,
         inner_w,
         inner_h,
-        color,
+        bg,
+        colors.btn_border,
     );
-    let label_x = kx + (kw / 2).saturating_sub(LABEL_HALF_W);
-    let label_y = ky + (kh / 2).saturating_sub(LABEL_HALF_H);
-    graphics::draw_text(target, label_x, label_y, label, fg, color);
+    let style = TextStyle {
+        face: Face::UiBold,
+        size: KEY_FONT_PX,
+        color: fg,
+    };
+    let lh = text::line_height(&style);
+    let label_y = ky + kh.saturating_sub(lh) / 2;
+    text::draw_centered(target, kx + kw / 2, label_y, label, &style);
 }
 
 /// Router entry point: a press landed on a key region of the Calculator.
@@ -320,7 +393,6 @@ fn get_calculator() -> &'static mut Calculator {
 }
 
 /// Render Calculator to its window (QEMU direct-to-framebuffer mode)
-#[cfg(feature = "qemu_raspi5b")]
 pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
     if let Some(win_id) = crate::wm::window::find_by_title("Calculator") {
         if let Some(win) = crate::wm::window::get(win_id) {

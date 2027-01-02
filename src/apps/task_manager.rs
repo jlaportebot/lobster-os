@@ -115,11 +115,10 @@ pub fn handle_click(sx: u32, sy: u32) -> bool {
     };
     let focused = window::focused_id() == win_id;
     let _ = focused;
-    // client region (frame chrome: 2px border, 24px title)
-    let cx = x + 2;
-    let cy = y + 26;
+    // client region, inside the frame
+    let (cx, cy) = crate::wm::window_frame::client_origin(x, y);
     let cw = w.saturating_sub(4);
-    if sx < cx || sy < cy || sx >= cx + cw || sy >= cy + h.saturating_sub(28) {
+    if sx < cx || sy < cy || sx >= cx + cw || sy >= y + h.saturating_sub(2) {
         return false;
     }
     if sy < cy + TAB_BAR_H {

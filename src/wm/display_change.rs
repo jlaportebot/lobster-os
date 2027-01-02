@@ -83,7 +83,6 @@ pub fn apply_mode(
     crate::wm::context_menu::hide();
     crate::wm::popup_list::close();
     crate::wm::dialog::on_screen_resize((old.width, old.height), (info.width, info.height));
-    #[cfg(feature = "qemu_raspi5b")]
     crate::wm::scene::init();
     fit_windows(info.width, info.height);
     crate::wm::wallpaper::on_resolution_change();
