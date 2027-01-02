@@ -515,7 +515,7 @@ exception_vector_table:
     mrs     x2, FAR_EL1
     bl      try_handle_el1_sync
     cbz     x0, .Lsync_el1h_fatal
-    msr     ELR_EL1, x0
+    str     x0, [sp, #256]
     RESTORE_CONTEXT
     eret
 .Lsync_el1h_fatal:
