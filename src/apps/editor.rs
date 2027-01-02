@@ -340,7 +340,7 @@ mod document {
             let _guard = crate::test_support::serial_guard();
             crate::vfs::api::init();
             let mut doc = Editor::new();
-            assert_eq!(doc.open("/tmp"), Err(OpenError::Read(VfsError::NotAFile)));
+            assert_eq!(doc.open("/tmp"), Err(OpenError::Read(VfsError::EISDIR)));
             assert_eq!(doc.filename, None);
         }
 

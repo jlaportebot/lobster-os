@@ -64,7 +64,14 @@ pub type FileType = FileKind;
 
 /// Translate a path through the persistent prefix map (`/home` -> `/sd/home`, etc.).
 fn map_path(path: &str) -> Cow<'_, str> {
-    crate::fs::prefix_map::rewrite(path)
+    #[cfg(target_arch = "aarch64")]
+    {
+        crate::fs::prefix_map::rewrite(path)
+    }
+    #[cfg(not(target_arch = "aarch64"))]
+    {
+        Cow::Borrowed(path)
+    }
 }
 
 /// Default page-cache limit for the global VFS (16 MiB).

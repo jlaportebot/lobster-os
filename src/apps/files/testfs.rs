@@ -59,7 +59,7 @@ impl Fs for MemFs {
     fn read(&self, path: &str) -> Result<Vec<u8>, VfsError> {
         match self.nodes.get(path) {
             Some(Some(data)) => Ok(data.clone()),
-            Some(None) => Err(VfsError::NotAFile),
+            Some(None) => Err(VfsError::EISDIR),
             None => Err(VfsError::ENOENT),
         }
     }
@@ -83,7 +83,7 @@ impl Fs for MemFs {
 
     fn rename(&mut self, from: &str, to: &str) -> Result<(), VfsError> {
         if self.no_rename {
-            return Err(VfsError::Busy);
+            return Err(VfsError::EBUSY);
         }
         let moved: Vec<String> = self
             .nodes
