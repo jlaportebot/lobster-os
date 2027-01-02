@@ -17,9 +17,7 @@ use crate::arch::interrupt::{IPI_CALL_FUNCTION, IPI_RESCHEDULE, IPI_STOP, IPI_WA
 use crate::println;
 use crate::sched::{self, Pid};
 
-pub mod balance;
 pub mod ipi;
-pub mod runqueue;
 
 /// Total number of CPU cores on BCM2712
 pub const CORE_COUNT: usize = 4;
@@ -147,9 +145,6 @@ pub fn init_core0() {
 pub fn boot_secondary_cores() {
     println!("[smp] Booting secondary cores...");
 
-    // Initialize runqueues for all cores
-    runqueue::init();
-
     // Boot cores 1, 2, and 3
     for core_id in 1..CORE_COUNT {
         boot_secondary_core(core_id as u64);
@@ -171,11 +166,6 @@ pub fn cpu_online(core_id: usize) -> bool {
     }
 
     println!("[smp] Bringing core {} online...", core_id);
-
-    // Initialize runqueue for this core
-    if !runqueue::reinit_runqueue(core_id) {
-        return false;
-    }
 
     // Boot the core
     boot_secondary_core(core_id as u64);
@@ -201,20 +191,6 @@ pub fn cpu_offline(core_id: usize) -> bool {
     }
 
     println!("[smp] Taking core {} offline...", core_id);
-
-    // Clear the runqueue and get all PIDs that need migration
-    let pids_to_migrate = runqueue::clear_runqueue(core_id);
-
-    // Migrate all tasks off this core
-    for pid in pids_to_migrate {
-        if pid != 0 {
-            // Migrate to least loaded core
-            let target = runqueue::find_least_loaded_core();
-            if target != core_id {
-                runqueue::migrate_task(pid, core_id, target);
-            }
-        }
-    }
 
     // Send IPI_STOP to the core
     crate::smp::ipi::send_stop(core_id as u64);
@@ -324,8 +300,10 @@ pub fn secondary_entry(core_id: u64) -> ! {
     // Enable IRQs
     cpu::enable_irqs();
 
-    // Enter the per-core scheduler loop
-    runqueue::core_scheduler_loop(core_id)
+    // Park secondary core until K2b per-core run queues land.
+    loop {
+        cpu::wfi();
+    }
 }
 
 /// x86_64 secondary core entry
@@ -355,8 +333,10 @@ pub fn secondary_entry(core_id: u64) -> ! {
     // Enable IRQs
     cpu::enable_irqs();
 
-    // Enter the per-core scheduler loop
-    runqueue::core_scheduler_loop(core_id)
+    // Park secondary core until K2b per-core run queues land.
+    loop {
+        cpu::halt();
+    }
 }
 
 /// Handle an IPI received on this core
@@ -407,5 +387,4 @@ pub fn print_status() {
             );
         }
     }
-    runqueue::print_status();
 }

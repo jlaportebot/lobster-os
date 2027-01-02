@@ -390,10 +390,6 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             crate::arch::timer::Timer::handle_irq();
             // Drive scheduler from timer tick
             sched::on_timer_tick();
-            // Drive SMP per-core timer accounting + load balancing
-            let core_id = crate::smp::current_core_id() as usize;
-            crate::smp::runqueue::on_core_timer_tick(core_id);
-            crate::smp::balance::on_timer_tick();
         }
         #[cfg(feature = "qemu_raspi5b")]
         30 => {
@@ -401,8 +397,6 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             // Used when 'preempt on virt' selects the virtual timer.
             crate::arch::timer::Timer::handle_virt_timer_irq();
             sched::on_timer_tick();
-            let core_id = crate::smp::current_core_id() as usize;
-            crate::smp::runqueue::on_core_timer_tick(core_id);
         }
         #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
         UART_IRQ => crate::drivers::console_rx::on_irq(),
@@ -410,10 +404,6 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             crate::arch::timer::Timer::handle_bcm_timer_irq(irq_id - gic::SpiId(0).intid().0);
             // Also drive scheduler from BCM timer
             sched::on_timer_tick();
-            // Drive SMP per-core timer accounting + load balancing
-            let core_id = crate::smp::current_core_id() as usize;
-            crate::smp::runqueue::on_core_timer_tick(core_id);
-            crate::smp::balance::on_timer_tick();
         }
         SDIO_IRQ => {
             // SDIO2 interrupt (WiFi)

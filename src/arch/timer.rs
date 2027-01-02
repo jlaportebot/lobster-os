@@ -255,7 +255,7 @@ impl Timer {
         // Check if all cores are idle (only idle task running)
         for i in 0..crate::smp::CORE_COUNT {
             if crate::smp::is_core_online(i) {
-                let load = crate::smp::runqueue::runnable_count(i);
+                let load = 0usize;
                 if load > 1 {
                     // More than just idle task
                     return false;

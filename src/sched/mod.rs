@@ -717,9 +717,6 @@ pub fn create_user_process(entry: u64, ttbr0: u64, priority: Priority) -> Option
                 TASK_TABLE[i] = Some(task);
                 // Initialize credentials for this user process
                 crate::security::init_credentials(i, false);
-                // Add to SMP runqueue so pick_next_task can find it
-                let core_id = crate::smp::current_core_id() as usize;
-                crate::smp::runqueue::enqueue_task(core_id, pid);
                 println!(
                     "[sched] User process PID {} created (entry={:#018x}, ttbr0={:#010x})",
                     pid, entry, ttbr0
@@ -933,18 +930,7 @@ pub fn spawn_demo() -> Option<Pid> {
 /// Find the next ready task to run (round-robin with priority boost)
 /// On SMP systems, prefers tasks on the current core's runqueue.
 fn pick_next_task() -> Option<usize> {
-    let core_id = crate::smp::current_core_id() as usize;
-
-    // First try: pick from the SMP per-core runqueue
-    if let Some(pid) = crate::smp::runqueue::pick_next_task(core_id) {
-        if pid != 0 {
-            if let Some(idx) = find_task_index(pid) {
-                return Some(idx);
-            }
-        }
-    }
-
-    // Fallback: global task table scan (for core 0 or when runqueue is empty)
+    // Global task table scan (K2b replaces this with per-core run queues).
     unsafe {
         let current_idx = find_task_index(CURRENT_PID).unwrap_or(0);
         let start = (current_idx + 1) % MAX_TASKS;
