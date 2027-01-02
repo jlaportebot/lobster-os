@@ -362,7 +362,6 @@ pub fn init(width: u32, height: u32, bpp: u32) -> Result<FramebufferInfo, FbErro
             return Err(FbError::BufferAllocationFailed);
         }
 
-        #[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_mut))]
         let mut info = FramebufferInfo {
             base_addr: fb_addr,
             size: fb_size,
@@ -384,8 +383,7 @@ pub fn init(width: u32, height: u32, bpp: u32) -> Result<FramebufferInfo, FbErro
         };
 
         // On QEMU raspi5b the framebuffer is in VC RAM: draw through its Device-memory mapping.
-        #[cfg(feature = "qemu_raspi5b")]
-        {
+        if crate::platform::board().is_qemu_compat() {
             use crate::memory::mmu::{VC_RAM_PHYS, VC_RAM_SIZE, VC_RAM_VA};
             if (VC_RAM_PHYS..VC_RAM_PHYS + VC_RAM_SIZE).contains(&fb_addr) {
                 info.virt_addr = VC_RAM_VA + (fb_addr - VC_RAM_PHYS);
@@ -408,8 +406,9 @@ pub fn init(width: u32, height: u32, bpp: u32) -> Result<FramebufferInfo, FbErro
 
         // Real hardware scans the framebuffer out of RAM, bypassing the CPU
         // caches, so it must not be cached. (QEMU uses the Device alias above.)
-        #[cfg(not(feature = "qemu_raspi5b"))]
-        crate::memory::mmu::remap_non_cacheable(fb_addr, fb_size);
+        if !crate::platform::board().is_qemu_compat() {
+            crate::memory::mmu::remap_non_cacheable(fb_addr, fb_size);
+        }
 
         // Store globally for later access
         set_info(info);

@@ -4,25 +4,25 @@ use crate::shell::prelude::*;
 
 /// The commands of this group.
 pub(in crate::shell) const BUILTINS: &[Builtin] = &[
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["ifconfig"],
         run: bi_ifconfig,
         io: Io::Console,
     },
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["ping"],
         run: bi_ping,
         io: Io::Console,
     },
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["arp"],
         run: bi_arp,
         io: Io::Console,
     },
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["dhcp"],
         run: bi_dhcp,
@@ -34,7 +34,7 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: bi_dhcp_2,
         io: Io::Console,
     },
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["dns"],
         run: bi_dns,
@@ -46,7 +46,7 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: bi_dns_2,
         io: Io::Console,
     },
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["net"],
         run: bi_net,
@@ -58,7 +58,7 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: bi_net_2,
         io: Io::Console,
     },
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["wifi"],
         run: bi_wifi,
@@ -90,13 +90,13 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: bi_ip,
         io: Io::Console,
     },
-    #[cfg(feature = "qemu")]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["ifconfig"],
         run: bi_ifconfig_2,
         io: Io::Console,
     },
-    #[cfg(feature = "qemu")]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["ping"],
         run: bi_ping_2,
@@ -120,7 +120,6 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
 ];
 
 /// Parse an IPv4 address string (e.g. "192.168.1.1")
-#[cfg(not(feature = "qemu_raspi5b"))]
 pub(in crate::shell) fn parse_ip_addr(s: &str) -> Option<[u8; 4]> {
     let mut octets = [0u8; 4];
     let mut idx = 0;
@@ -152,7 +151,7 @@ pub(in crate::shell) fn parse_ip_addr(s: &str) -> Option<[u8; 4]> {
     }
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn cmd_ifconfig_legacy(out: &ShellOut) {
     let cfg = crate::net::config();
     out.puts("eth0: LobsterOS Network Interface\r\n");
@@ -208,7 +207,7 @@ pub(in crate::shell) fn cmd_ifconfig() {
     crate::println!("Network interfaces not available on x86_64");
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn cmd_ping_legacy(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 2 {
         out.puts("Usage: ping <ip>\r\n");
@@ -238,7 +237,7 @@ pub(in crate::shell) fn cmd_ping_legacy(args: &[&str], argc: usize, out: &ShellO
     out.puts("PING done.\r\n");
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn cmd_arp(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 2 {
         out.puts("Usage: arp <ip> | arp dump\r\n");
@@ -280,7 +279,7 @@ pub(in crate::shell) fn cmd_arp(args: &[&str], argc: usize, out: &ShellOut) {
     out.puts("  -> ARP not available on x86_64\r\n");
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn cmd_dhcp(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 2 || args[1] == "status" {
         let cfg = crate::net::config();
@@ -331,7 +330,7 @@ pub(in crate::shell) fn cmd_dhcp(args: &[&str], argc: usize, out: &ShellOut) {
     }
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn cmd_net(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 2 {
         out.puts("Usage: net <poll|stats>\r\n");
@@ -368,7 +367,6 @@ pub(in crate::shell) fn cmd_net(args: &[&str], argc: usize, out: &ShellOut) {
     }
 }
 
-#[cfg(not(feature = "qemu_raspi5b"))]
 pub(in crate::shell) fn cmd_dns(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 2 {
         out.puts("Usage: dns <domain>\r\n");
@@ -393,7 +391,7 @@ pub(in crate::shell) fn cmd_dns(args: &[&str], argc: usize, out: &ShellOut) {
     out.puts("DNS not available on x86_64\r\n");
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn cmd_wifi(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 2 {
         out.puts("Usage: wifi <scan|connect|save|disconnect|status|bg_scan|roam_threshold|power_save|rssi>\r\n");
@@ -596,12 +594,9 @@ pub(in crate::shell) fn cmd_wifi(args: &[&str], argc: usize, out: &ShellOut) {
 
 /// Check if networking is available on this platform
 pub(in crate::shell) fn net_available() -> bool {
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         crate::drivers::lobster_net::is_available()
-    }
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    } else {
         true
     }
 }
@@ -681,25 +676,25 @@ pub(in crate::shell) fn cmd_curl(args: &[&str], argc: usize) -> i32 {
     }
 
     // Fetch via appropriate backend
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    let body_opt = crate::net::http::http_get(url).map(|resp| {
-        if !silent {
-            crate::println!("curl: HTTP {} ({} bytes)", resp.status_code, resp.body_len);
-        }
-        (
-            resp.status_code,
-            alloc::vec::Vec::from(&resp.body[..resp.body_len]),
-        )
-    });
-
-    #[cfg(feature = "qemu_raspi5b")]
-    let body_opt = crate::drivers::lobster_net::http_fetch(url).map(|body| {
-        let len = body.len();
-        if !silent {
-            crate::println!("curl: HTTP 200 ({} bytes)", len);
-        }
-        (200, body)
-    });
+    let body_opt = if crate::platform::board().is_qemu_compat() {
+        crate::drivers::lobster_net::http_fetch(url).map(|body| {
+            let len = body.len();
+            if !silent {
+                crate::println!("curl: HTTP 200 ({} bytes)", len);
+            }
+            (200, body)
+        })
+    } else {
+        crate::net::http::http_get(url).map(|resp| {
+            if !silent {
+                crate::println!("curl: HTTP {} ({} bytes)", resp.status_code, resp.body_len);
+            }
+            (
+                resp.status_code,
+                alloc::vec::Vec::from(&resp.body[..resp.body_len]),
+            )
+        })
+    };
 
     match body_opt {
         Some((_status_code, body)) => {
@@ -799,16 +794,16 @@ pub(in crate::shell) fn cmd_wget(args: &[&str], argc: usize) -> i32 {
     }
 
     // Fetch via appropriate backend
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    let body_opt = crate::net::http::http_get(url).map(|resp| {
-        (
-            resp.status_code,
-            alloc::vec::Vec::from(&resp.body[..resp.body_len]),
-        )
-    });
-
-    #[cfg(feature = "qemu_raspi5b")]
-    let body_opt = crate::drivers::lobster_net::http_fetch(url).map(|body| (200, body));
+    let body_opt = if crate::platform::board().is_qemu_compat() {
+        crate::drivers::lobster_net::http_fetch(url).map(|body| (200, body))
+    } else {
+        crate::net::http::http_get(url).map(|resp| {
+            (
+                resp.status_code,
+                alloc::vec::Vec::from(&resp.body[..resp.body_len]),
+            )
+        })
+    };
 
     match body_opt {
         Some((status_code, body)) => {
@@ -854,8 +849,7 @@ pub(in crate::shell) fn cmd_ip(args: &[&str], argc: usize) -> i32 {
                 net_unavailable_msg("ip link");
                 return 1;
             }
-            #[cfg(not(feature = "qemu_raspi5b"))]
-            {
+            if !crate::platform::board().is_qemu_compat() {
                 let mac = crate::net::genet::mac_addr();
                 crate::println!(
                     "eth0: <BROADCAST,MULTICAST,UP> mtu 1500 qdisc pfifo_fast state UP",
@@ -877,8 +871,7 @@ pub(in crate::shell) fn cmd_ip(args: &[&str], argc: usize) -> i32 {
                 net_unavailable_msg("ip route");
                 return 1;
             }
-            #[cfg(not(feature = "qemu_raspi5b"))]
-            {
+            if !crate::platform::board().is_qemu_compat() {
                 crate::println!("default via {} dev eth0", "?.?.?.?"); // gateway
                 crate::println!(
                     "{} dev eth0 proto kernel scope link src ?.?.?.?",
@@ -915,8 +908,7 @@ pub(in crate::shell) fn cmd_ifconfig(_args: &[&str], argc: usize) -> i32 {
         return 0;
     }
 
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         let mac = crate::net::genet::mac_addr();
 
         crate::println!("eth0: flags=4163<UP,BROADCAST,RUNNING,MULTICAST>  mtu 1500");
@@ -946,7 +938,6 @@ pub(in crate::shell) fn cmd_ifconfig(_args: &[&str], argc: usize) -> i32 {
     0
 }
 
-#[cfg(feature = "qemu_raspi5b")]
 /// ping - send ICMP echo requests
 pub(in crate::shell) fn cmd_ping(args: &[&str], argc: usize) -> i32 {
     if argc < 2 {
@@ -960,8 +951,7 @@ pub(in crate::shell) fn cmd_ping(args: &[&str], argc: usize) -> i32 {
         return 1;
     }
 
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         let mut count: u32 = 4;
         let mut host: Option<&str> = None;
 
@@ -1029,9 +1019,7 @@ pub(in crate::shell) fn cmd_ping(args: &[&str], argc: usize) -> i32 {
                 1
             }
         }
-    }
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    } else {
         let _ = (args, argc);
         crate::println_terminal!("ping: ICMP echo is not available on this target");
         1
@@ -1050,8 +1038,7 @@ pub(in crate::shell) fn cmd_host(args: &[&str], argc: usize) -> i32 {
         return 1;
     }
 
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         let hostname = args[1];
         crate::println!("Host {}:", hostname);
 
@@ -1066,9 +1053,7 @@ pub(in crate::shell) fn cmd_host(args: &[&str], argc: usize) -> i32 {
                 1
             }
         }
-    }
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    } else {
         // In QEMU mode, do a simple HTTP connectivity check
         let hostname = args[1];
         crate::println!("Host {}:", hostname);
@@ -1105,16 +1090,14 @@ pub(in crate::shell) fn cmd_netstat() -> i32 {
         return 0;
     }
 
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         crate::println!("Active Internet connections (w/o servers)");
         crate::println!("Proto Recv-Q Send-Q Local Address     Foreign Address    State");
         crate::println!("Active UNIX domain sockets (w/o servers)");
         crate::println!("Proto RefCnt Flags   Type    State    I-Node  Path");
     }
 
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         crate::println!("Active Internet connections (w/o servers)");
         crate::println!("Proto Recv-Q Send-Q Local Address     Foreign Address    State");
         crate::println!("  lobster-net MMIO proxy at 0x7D009000  http://*          ESTABLISHED");
@@ -1307,7 +1290,7 @@ pub(in crate::shell) fn cmd_gh(args: &[&str], argc: usize, out: &ShellOut) -> i3
     }
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_ifconfig(ctx: &Ctx) -> i32 {
     let out = ctx.out;
 
@@ -1315,7 +1298,7 @@ fn bi_ifconfig(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_ping(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -1325,7 +1308,7 @@ fn bi_ping(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_arp(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -1335,7 +1318,7 @@ fn bi_arp(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_dhcp(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -1353,7 +1336,7 @@ fn bi_dhcp_2(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_dns(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -1371,7 +1354,7 @@ fn bi_dns_2(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_net(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -1389,7 +1372,7 @@ fn bi_net_2(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_wifi(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -1432,14 +1415,14 @@ fn bi_ip(ctx: &Ctx) -> i32 {
     cmd_ip(args, argc)
 }
 
-#[cfg(feature = "qemu")]
+#[cfg(target_arch = "aarch64")]
 fn bi_ifconfig_2(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
     cmd_ifconfig(args, argc)
 }
 
-#[cfg(feature = "qemu")]
+#[cfg(target_arch = "aarch64")]
 fn bi_ping_2(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();

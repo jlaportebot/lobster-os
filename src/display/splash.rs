@@ -182,8 +182,11 @@ pub fn announce_desktop_ready_if_pending() {
     // Load the persisted picture wallpaper (if any) once the desktop is up;
     // the settings restore intentionally did not decode at boot.
     crate::wm::wallpaper::load_deferred();
-    #[cfg(feature = "qemu_raspi5b")]
-    crate::drivers::lobster_sys::publish_state(crate::drivers::lobster_sys::GuestState::Desktop);
+    if crate::platform::board().is_qemu_compat() {
+        crate::drivers::lobster_sys::publish_state(
+            crate::drivers::lobster_sys::GuestState::Desktop,
+        );
+    }
 }
 
 /// Transition from splash to desktop

@@ -134,18 +134,14 @@ pub fn poll() -> Option<HidEvent> {
     }
 }
 
-/// True while events wait in the ring.
-#[cfg(feature = "qemu_raspi5b")]
+/// True while events wait in the ring (real devices are read every time).
 pub fn has_events() -> bool {
+    if !crate::platform::board().is_qemu_compat() {
+        return true;
+    }
     // SAFETY: reads two registers of the present device.
     is_present()
         && unsafe { mmio_read32(INPUT_MMIO_BASE + 0x0C) != mmio_read32(INPUT_MMIO_BASE + 0x10) }
-}
-
-/// Real devices are read every time.
-#[cfg(not(feature = "qemu_raspi5b"))]
-pub fn has_events() -> bool {
-    true
 }
 
 /// Convert one raw ring-buffer slot into a HidEvent. Pure: no MMIO access,

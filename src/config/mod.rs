@@ -40,8 +40,7 @@ impl SystemConfig {
 
     /// Load default configuration
     pub fn defaults() -> Self {
-        #[cfg(feature = "qemu_raspi5b")]
-        {
+        if crate::platform::board().is_qemu_compat() {
             // Minimal config for QEMU to avoid slow BTreeMap allocations
             let mut config = Self::new();
             // Only add essential sections
@@ -76,10 +75,9 @@ impl SystemConfig {
                 .insert("workspaces".into(), ConfigValue::Int(4));
             config.entries.insert("desktop".into(), desktop);
 
-            config
+            return config;
         }
 
-        #[cfg(not(feature = "qemu_raspi5b"))]
         {
             let mut config = Self::new();
 

@@ -238,25 +238,21 @@ fn boot_secondary_core(core_id: u64) {
 
     // On QEMU, secondary cores don't actually start (no PSCI/firmware support).
     // Skip the wait entirely on QEMU — just mark them as offline and continue.
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         println!(
             "[smp] Core {} skipped (QEMU mode - no secondary core support)",
             core_id
         );
+        return;
     }
 
     // Wait for the core to come online (with timeout)
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
-        let mut timeout = 1_000_000;
-        while !is_core_online(core_id as usize) && timeout > 0 {
-            cpu::delay_us(10);
-            timeout -= 1;
-        }
+    let mut timeout = 1_000_000;
+    while !is_core_online(core_id as usize) && timeout > 0 {
+        cpu::delay_us(10);
+        timeout -= 1;
     }
 
-    #[cfg(not(feature = "qemu_raspi5b"))]
     if is_core_online(core_id as usize) {
         println!("[smp] Core {} online", core_id);
     } else {
