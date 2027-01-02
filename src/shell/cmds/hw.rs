@@ -320,7 +320,11 @@ fn bi_play(ctx: &Ctx) -> i32 {
 fn bi_sensors(ctx: &Ctx) -> i32 {
     let out = ctx.out;
     match crate::drivers::pi5::read_temp_mc() {
-        Some(mc) => out.puts(&alloc::format!("temp: {}.{:03} C\r\n", mc / 1000, (mc % 1000).unsigned_abs())),
+        Some(mc) => out.puts(&alloc::format!(
+            "temp: {}.{:03} C\r\n",
+            mc / 1000,
+            (mc % 1000).unsigned_abs()
+        )),
         None => out.puts("temp: unavailable\r\n"),
     }
     match crate::drivers::pi5::boot_rtc_secs() {
