@@ -1477,7 +1477,6 @@ pub unsafe extern "C" fn run_and_wait_body(_pid: u64) -> i64 {
     });
     if let Some((frame, fp)) = frame_fp {
         unsafe {
-
             // Q3: put the task's FP/SIMD state back in the registers right
             // before the eret — the kernel's NEON zero-init patterns (struct
             // clears in memset-like paths) must not leak into user code.
@@ -1697,40 +1696,40 @@ pub unsafe fn save_slice_frame(
             None => t.fp.save(),
         }
         let f = &mut t.regs;
-    f.x0 = *regs.add(0);
-    f.x1 = *regs.add(1);
-    f.x2 = *regs.add(2);
-    f.x3 = *regs.add(3);
-    f.x4 = *regs.add(4);
-    f.x5 = *regs.add(5);
-    f.x6 = *regs.add(6);
-    f.x7 = *regs.add(7);
-    f.x8 = *regs.add(8);
-    f.x9 = *regs.add(9);
-    f.x10 = *regs.add(10);
-    f.x11 = *regs.add(11);
-    f.x12 = *regs.add(12);
-    f.x13 = *regs.add(13);
-    f.x14 = *regs.add(14);
-    f.x15 = *regs.add(15);
-    f.x16 = *regs.add(16);
-    f.x17 = *regs.add(17);
-    f.x18 = *regs.add(18);
-    f.x19 = *regs.add(19);
-    f.x20 = *regs.add(20);
-    f.x21 = *regs.add(21);
-    f.x22 = *regs.add(22);
-    f.x23 = *regs.add(23);
-    f.x24 = *regs.add(24);
-    f.x25 = *regs.add(25);
-    f.x26 = *regs.add(26);
-    f.x27 = *regs.add(27);
-    f.x28 = *regs.add(28);
-    f.x29 = *regs.add(29);
-    f.x30 = *regs.add(30);
-    t.regs.sp = *regs.add(31);
-    t.regs.elr = elr;
-    t.regs.spsr = spsr;
+        f.x0 = *regs.add(0);
+        f.x1 = *regs.add(1);
+        f.x2 = *regs.add(2);
+        f.x3 = *regs.add(3);
+        f.x4 = *regs.add(4);
+        f.x5 = *regs.add(5);
+        f.x6 = *regs.add(6);
+        f.x7 = *regs.add(7);
+        f.x8 = *regs.add(8);
+        f.x9 = *regs.add(9);
+        f.x10 = *regs.add(10);
+        f.x11 = *regs.add(11);
+        f.x12 = *regs.add(12);
+        f.x13 = *regs.add(13);
+        f.x14 = *regs.add(14);
+        f.x15 = *regs.add(15);
+        f.x16 = *regs.add(16);
+        f.x17 = *regs.add(17);
+        f.x18 = *regs.add(18);
+        f.x19 = *regs.add(19);
+        f.x20 = *regs.add(20);
+        f.x21 = *regs.add(21);
+        f.x22 = *regs.add(22);
+        f.x23 = *regs.add(23);
+        f.x24 = *regs.add(24);
+        f.x25 = *regs.add(25);
+        f.x26 = *regs.add(26);
+        f.x27 = *regs.add(27);
+        f.x28 = *regs.add(28);
+        f.x29 = *regs.add(29);
+        f.x30 = *regs.add(30);
+        t.regs.sp = *regs.add(31);
+        t.regs.elr = elr;
+        t.regs.spsr = spsr;
     });
 }
 
@@ -1982,7 +1981,10 @@ where
     });
     write_line(&alloc::format!(
         "[sched] Tasks: {} ready, {} running, {} blocked, {} zombie",
-        ready, running, blocked, zombie
+        ready,
+        running,
+        blocked,
+        zombie
     ));
     write_line(&alloc::format!(
         "[sched] Main loop max gap: {} ms (since last ps)",

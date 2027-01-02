@@ -606,7 +606,8 @@ pub fn sys_getgroups(buf: &mut [u32]) -> usize {
     let Some(idx) = find_task_index(pid) else {
         return 0;
     };
-    let Some((groups, count)) = sched::with_task(idx, |t| (t.groups, t.group_count as usize)) else {
+    let Some((groups, count)) = sched::with_task(idx, |t| (t.groups, t.group_count as usize))
+    else {
         return 0;
     };
     let to_write = buf.len().min(count).min(8);

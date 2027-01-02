@@ -262,10 +262,11 @@ pub unsafe fn deliver_pending_signals(regs: *mut TrapFrame) -> bool {
         None => return false,
     };
 
-    let (pending, blocked) = match sched::with_task(task_idx, |t| (t.pending_signals, t.signal_mask)) {
-        Some(pair) => pair,
-        None => return false,
-    };
+    let (pending, blocked) =
+        match sched::with_task(task_idx, |t| (t.pending_signals, t.signal_mask)) {
+            Some(pair) => pair,
+            None => return false,
+        };
 
     // Compute deliverable signals: pending & ~blocked
     let deliverable = pending & !blocked;
@@ -283,7 +284,12 @@ pub unsafe fn deliver_pending_signals(regs: *mut TrapFrame) -> bool {
         let handler_opt = sched::with_task_mut(task_idx, |task| {
             task.pending_signals &= !(1 << bit);
             let handler = task.signal_handlers[sig as usize];
-            if handler == SIG_DFL && matches!(default_action(sig), SignalDefault::Terminate | SignalDefault::CoreDump) {
+            if handler == SIG_DFL
+                && matches!(
+                    default_action(sig),
+                    SignalDefault::Terminate | SignalDefault::CoreDump
+                )
+            {
                 task.exit_signal = sig;
             } else if handler == SIG_DFL && matches!(default_action(sig), SignalDefault::Stop) {
                 task.state = crate::sched::TaskState::Blocked;
@@ -304,13 +310,21 @@ pub unsafe fn deliver_pending_signals(regs: *mut TrapFrame) -> bool {
         if handler == SIG_DFL {
             match default_action(sig) {
                 SignalDefault::Terminate | SignalDefault::CoreDump => {
-                    println!("[signal] PID {} terminated by signal {}", sched::current_pid(), sig);
+                    println!(
+                        "[signal] PID {} terminated by signal {}",
+                        sched::current_pid(),
+                        sig
+                    );
                     sched::kill(sched::current_pid());
                     return true;
                 }
                 SignalDefault::Ignore | SignalDefault::Continue => continue,
                 SignalDefault::Stop => {
-                    println!("[signal] PID {} stopped by signal {}", sched::current_pid(), sig);
+                    println!(
+                        "[signal] PID {} stopped by signal {}",
+                        sched::current_pid(),
+                        sig
+                    );
                     return true;
                 }
             }
