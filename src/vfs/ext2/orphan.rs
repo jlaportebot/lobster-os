@@ -6,7 +6,7 @@
 //! any leftover orphan chain from an unclean shutdown is reclaimed so
 //! `e2fsck` sees a clean filesystem.
 
-use super::layout::{put32, INODE_LEN, SUPERBLOCK_OFFSET};
+use super::layout::{put32, INODE_LEN, MIN_DELETED_DTIME, SUPERBLOCK_OFFSET};
 use super::map;
 use super::volume::Volume;
 use crate::vfs::types::{FileKind, Result};
@@ -105,7 +105,7 @@ impl Volume {
                 .unwrap_or(false);
             let freed = self.reclaim_orphan_blocks(ino)?;
             self.write_last_orphan(next)?;
-            self.node(ino)?.raw.set_dtime(1);
+            self.node(ino)?.raw.set_dtime(MIN_DELETED_DTIME);
             let bytes = self.node(ino)?.raw.0;
             let (block, at) = self.disk.inode_position(ino)?;
             self.disk

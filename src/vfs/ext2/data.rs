@@ -274,7 +274,9 @@ impl Volume {
         };
         freed.extend(self.release_xattr(ino)?);
         self.orphan_remove(ino)?;
-        self.node(ino)?.raw.set_dtime(now.max(1));
+        self.node(ino)?
+            .raw
+            .set_dtime(now.max(super::layout::MIN_DELETED_DTIME));
         inode.update_attr(|attr| attr.size = 0);
         self.put_inode(inode, Stage::Early)?;
         self.disk.store.commit()?;

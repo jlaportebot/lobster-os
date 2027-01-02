@@ -10,6 +10,10 @@ pub const ROOT_INO: u32 = 2;
 pub const DESC_LEN: usize = 32;
 /// Bytes of an inode record that this driver interprets.
 pub const INODE_LEN: usize = 128;
+
+/// Minimum `i_dtime` for a deleted inode so `e2fsck` never mistakes it for an
+/// orphan linked-list pointer (`0 < i_dtime <= s_inodes_count`).
+pub const MIN_DELETED_DTIME: u32 = 1_700_000_000;
 pub const DIRECT: u64 = 12;
 pub const IND_SLOT: usize = 12;
 /// A symlink target shorter than this lives in the inode itself.
