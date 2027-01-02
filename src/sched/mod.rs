@@ -922,8 +922,6 @@ pub fn set_task_argv(pid: Pid, args: &[&str]) -> bool {
         t.regs.sp = block_base & !0xF;
     })
     .is_some()
-        true
-    }
 }
 
 /// Spawn a user process from a file path in the VFS with argv.
