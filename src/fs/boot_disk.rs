@@ -17,24 +17,41 @@ const MIB: u64 = 1024 * 1024;
 struct StaticLobsterDisk(&'static LobsterDisk);
 
 impl BlockDevice for StaticLobsterDisk {
-    fn read_blocks(&self, start_block: u64, count: u32, buf: &mut [u8]) -> Result<(), BlockError> {
-        self.0.read_blocks(start_block, count, buf)
+    fn read_block(&self, block: u64, buf: &mut [u8; 512]) -> Result<(), BlockError> {
+        self.0.read_block(block, buf)
     }
 
-    fn write_blocks(&self, start_block: u64, count: u32, buf: &[u8]) -> Result<(), BlockError> {
-        self.0.write_blocks(start_block, count, buf)
+    fn write_block(&self, block: u64, buf: &[u8; 512]) -> Result<(), BlockError> {
+        self.0.write_block(block, buf)
     }
 
-    fn block_count(&self) -> u64 {
-        self.0.block_count()
+    fn read_blocks(
+        &self,
+        start_block: u64,
+        buf: &mut [u8],
+        count: usize,
+    ) -> Result<(), BlockError> {
+        self.0.read_blocks(start_block, buf, count)
     }
 
-    fn block_size(&self) -> u32 {
+    fn write_blocks(&self, start_block: u64, buf: &[u8], count: usize) -> Result<(), BlockError> {
+        self.0.write_blocks(start_block, buf, count)
+    }
+
+    fn block_size(&self) -> usize {
         self.0.block_size()
+    }
+
+    fn total_blocks(&self) -> u64 {
+        self.0.total_blocks()
     }
 
     fn flush(&self) -> Result<(), BlockError> {
         self.0.flush()
+    }
+
+    fn name(&self) -> &str {
+        self.0.name()
     }
 }
 
