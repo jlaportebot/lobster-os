@@ -12,6 +12,7 @@
 //! All rendering goes through `display::graphics` primitives.
 
 pub mod alt_tab;
+pub mod area_select;
 pub mod calendar;
 pub use crate::clipboard;
 pub mod close_guard;
@@ -298,7 +299,8 @@ pub fn handle_shortcut_ext(scancode: u8, extended: bool) {
         Shortcut::Minimize if focused != 0 => window::minimize(focused),
         Shortcut::CloseWindow if focused != 0 => window::request_close(focused),
         Shortcut::Workspace(index) => workspace::switch_to(index),
-        Shortcut::ScreenshotScreen | Shortcut::ScreenshotArea => save_screenshot(None),
+        Shortcut::ScreenshotScreen => save_screenshot(None),
+        Shortcut::ScreenshotArea => area_select::begin(),
         Shortcut::ScreenshotWindow => {
             let region = window::get(focused).map(|w| (w.x, w.y, w.w, w.h));
             save_screenshot(region);
@@ -308,7 +310,7 @@ pub fn handle_shortcut_ext(scancode: u8, extended: bool) {
 }
 
 /// Capture the framebuffer (or a sub-rectangle) as a PNG in `~/Pictures`.
-fn save_screenshot(region: Option<(u32, u32, u32, u32)>) {
+pub(crate) fn save_screenshot(region: Option<(u32, u32, u32, u32)>) {
     let fb = crate::display::fb::get_info();
     let (rx, ry, rw, rh) = match region {
         Some((x, y, w, h)) if w > 0 && h > 0 => (
