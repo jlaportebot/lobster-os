@@ -73,12 +73,8 @@ pub fn fork() -> i64 {
     // Allocate new task slot
     let child_pid = get_next_pid();
 
-    // Clone the parent task
-    let Some(parent_task) = sched::with_task(parent_idx, |t| *t) else {
-        destroy_address_space(&new_space);
-        return ENOMEM;
-    };
-    let mut child_task = Task {
+    // Clone the parent task fields without copying the whole struct on the stack
+    let Some(mut child_task) = sched::with_task(parent_idx, |parent_task| Task {
         pid: child_pid,
         parent_pid,
         pgid: parent_task.pgid,
@@ -122,6 +118,9 @@ pub fn fork() -> i64 {
         bg: false,
         wake_ms: 0,
         rr_ticket: 0,
+    }) else {
+        destroy_address_space(&new_space);
+        return ENOMEM;
     };
 
     // Allocate kernel stack for child
@@ -148,6 +147,10 @@ pub fn fork() -> i64 {
     // we're storing ttbr0_phys. In a full implementation, we'd have an AddressSpace
     // field per task.
 
+    let child_ipc_ns = child_task.ipc_ns;
+    let p_uid = child_task.uid;
+    let p_gid = child_task.gid;
+
     // Insert child task into dynamic table
     let child_idx = sched::alloc_task_slot(child_task);
     let inserted = Some(child_idx);
@@ -161,11 +164,9 @@ pub fn fork() -> i64 {
     if let Some(child_idx) = inserted {
         crate::ipc::clone_fd_table(parent_idx, child_idx, false);
         // Increment IPC namespace refcount for the child process
-        crate::ipc::ipc_ns_incref(parent_task.ipc_ns);
+        crate::ipc::ipc_ns_incref(child_ipc_ns);
 
         // Clone parent's credentials for child (uid/gid/capabilities inherit across fork)
-        let p_uid = parent_task.uid;
-        let p_gid = parent_task.gid;
         crate::security::clone_credentials(parent_idx, child_idx, p_uid, p_gid);
     }
 
@@ -444,14 +445,16 @@ pub fn mmap(addr: u64, len: usize, prot: u32, flags: u32) -> i64 {
                 println!("[process] mmap: out of frames at page {}", i);
                 for j in 0..i {
                     let va = map_addr + (j as u64) * PAGE_SIZE;
-                    process_vmem::unmap_user_page(ttbr0_phys, va);
+                    // SAFETY: ttbr0_phys belongs to the current task and va was just mapped.
+                    unsafe { process_vmem::unmap_user_page(ttbr0_phys, va) };
                 }
                 return -1;
             }
         };
 
         let va = map_addr + (i as u64) * PAGE_SIZE;
-        map_user_page(ttbr0_phys, va, frame.0, prot_flags);
+        // SAFETY: ttbr0_phys belongs to the current task and frame is freshly allocated.
+        unsafe { map_user_page(ttbr0_phys, va, frame.0, prot_flags) };
 
         let _vma = process_vmem::Vma {
             start: va,
@@ -492,7 +495,8 @@ pub fn munmap(addr: u64, len: usize) -> i64 {
 
     for i in 0..len_pages {
         let va = page_addr + (i as u64) * PAGE_SIZE;
-        let opt_pa = process_vmem::unmap_user_page(ttbr0_phys, va);
+        // SAFETY: ttbr0_phys belongs to the current task and va is page-aligned.
+        let opt_pa = unsafe { process_vmem::unmap_user_page(ttbr0_phys, va) };
         if let Some(pa) = opt_pa {
             frame_alloc::deallocate_frame(PhysAddr::new(pa));
         }

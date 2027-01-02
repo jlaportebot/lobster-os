@@ -1475,13 +1475,13 @@ pub unsafe extern "C" fn run_and_wait_body(_pid: u64) -> i64 {
         enter_address_space(task);
         (task.regs, task.fp)
     });
-    if let Some((frame, _fp)) = frame_fp {
+    if let Some((frame, fp)) = frame_fp {
         unsafe {
 
             // Q3: put the task's FP/SIMD state back in the registers right
             // before the eret — the kernel's NEON zero-init patterns (struct
             // clears in memset-like paths) must not leak into user code.
-            task.fp.restore();
+            fp.restore();
 
             // Restore context — this eret's into EL0 and never returns.
             // When the process exits, the exception handler erets to the
