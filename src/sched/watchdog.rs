@@ -32,6 +32,7 @@ pub struct LockupReport {
 /// Lock-free per-core heartbeat state.
 pub struct CoreHeartbeat {
     online: AtomicBool,
+    idle: AtomicBool,
     last_heartbeat_ns: AtomicU64,
     reported: AtomicBool,
     last_pc: AtomicU64,
@@ -45,6 +46,7 @@ impl CoreHeartbeat {
     pub const fn new() -> Self {
         Self {
             online: AtomicBool::new(false),
+            idle: AtomicBool::new(false),
             last_heartbeat_ns: AtomicU64::new(0),
             reported: AtomicBool::new(false),
             last_pc: AtomicU64::new(0),
@@ -75,9 +77,14 @@ impl CoreHeartbeat {
         self.reported.store(false, Ordering::Release);
     }
 
+    /// Marks whether the core is intentionally idle in `wfi`.
+    pub fn set_idle(&self, idle: bool) {
+        self.idle.store(idle, Ordering::Release);
+    }
+
     /// Checks whether this core has exceeded `timeout_ns` of silence.
     pub fn check(&self, core_id: usize, now_ns: u64, timeout_ns: u64) -> Option<LockupReport> {
-        if !self.online.load(Ordering::Acquire) {
+        if !self.online.load(Ordering::Acquire) || self.idle.load(Ordering::Acquire) {
             return None;
         }
         let last = self.last_heartbeat_ns.load(Ordering::Acquire);
@@ -127,6 +134,13 @@ impl Watchdog {
     pub fn set_online(&self, core_id: usize, now_ns: u64) {
         if let Some(slot) = self.cores.get(core_id) {
             slot.set_online(now_ns);
+        }
+    }
+
+    /// Marks whether `core_id` is intentionally idle in `wfi`.
+    pub fn set_idle(&self, core_id: usize, idle: bool) {
+        if let Some(slot) = self.cores.get(core_id) {
+            slot.set_idle(idle);
         }
     }
 
@@ -230,5 +244,20 @@ mod tests {
             wd.check_other_cores(0, LOCKUP_TIMEOUT_NS * 2, LOCKUP_TIMEOUT_NS),
             None
         );
+    }
+
+    #[test]
+    fn idle_cores_never_report_lockup() {
+        let wd = Watchdog::new();
+        wd.set_online(1, 0);
+        wd.set_idle(1, true);
+        assert_eq!(
+            wd.check_other_cores(0, LOCKUP_TIMEOUT_NS * 2, LOCKUP_TIMEOUT_NS),
+            None
+        );
+        wd.set_idle(1, false);
+        assert!(wd
+            .check_other_cores(0, LOCKUP_TIMEOUT_NS * 2, LOCKUP_TIMEOUT_NS)
+            .is_some());
     }
 }

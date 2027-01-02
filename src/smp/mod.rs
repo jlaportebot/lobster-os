@@ -248,7 +248,8 @@ fn boot_secondary_core(core_id: u64) {
     #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
     {
         extern "C" {
-            fn secondary_entry();
+            #[link_name = "secondary_entry"]
+            fn asm_secondary_entry();
             static __boot_el: u64;
         }
         // SAFETY: `__boot_el` is written once by core 0 in boot.S before BSS zeroing.
@@ -260,7 +261,7 @@ fn boot_secondary_core(core_id: u64) {
             );
             return;
         }
-        let entry_va = secondary_entry as *const () as u64;
+        let entry_va = asm_secondary_entry as *const () as u64;
         let entry_phys = entry_va.wrapping_sub(crate::memory::PHYS_MAP_OFFSET);
         let rc = psci_cpu_on(core_id, entry_phys);
         println!(
@@ -336,12 +337,10 @@ pub fn secondary_entry(core_id: u64) -> ! {
         crate::arch::timer::Timer::init_secondary();
     }
 
-    // Set core online
+    // Set core online (Core 0 logs the online message sequentially to avoid garbled serial)
     set_core_online(core_id as usize, true);
     #[cfg(not(feature = "std"))]
     sched::watchdog::global().set_online(core_id as usize, sched::clock::nanos());
-
-    println!("[smp] Core {} online (GIC+Timer ready)", core_id);
 
     // Enable IRQs
     cpu::enable_irqs();
@@ -351,10 +350,12 @@ pub fn secondary_entry(core_id: u64) -> ! {
         #[cfg(not(feature = "std"))]
         {
             let now_ns = sched::clock::nanos();
+            sched::watchdog::global().set_idle(core_id as usize, false);
             sched::watchdog::global().record(core_id as usize, now_ns, 0, 0, 0);
             if sched::smp_work::run_one(core_id as usize) {
                 continue;
             }
+            sched::watchdog::global().set_idle(core_id as usize, true);
         }
         cpu::wfi();
     }
