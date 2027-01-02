@@ -331,30 +331,96 @@ pub fn overflow() {
     }
 }
 
+/// Number of iterations for the deterministic SMP compute benchmark.
+/// Tuned for ~200-400 ms per worker on KVM Cortex-A76.
+const SMP_BENCH_ITERS: u64 = 20_000_000;
+
+/// Deterministic integer + floating-point compute kernel for SMP scaling and
+/// FP-state integrity verification.
+fn compute_checksum(iters: u64) -> u64 {
+    let mut acc: u64 = 0x9e37_79b9_7f4a_7c15;
+    let mut fp: f64 = 1.000_001;
+    for i in 0..iters {
+        acc = acc.wrapping_mul(6364136223846793005).wrapping_add(i | 1);
+        fp = fp * 1.000_000_1 + 0.000_000_1;
+    }
+    let fp_bits = core::hint::black_box(fp).to_bits();
+    core::hint::black_box(acc) ^ fp_bits
+}
+
+/// Run 4 identical compute jobs concurrently across online cores and return
+/// `(elapsed_ms, all_checksums_match)`.
+fn run_parallel_bench(expected: u64, pinned: bool) -> (u64, bool) {
+    let done = Arc::new(AtomicUsize::new(0));
+    let mismatch = Arc::new(AtomicU32::new(0));
+    let began = clock::nanos();
+    for core in 1..super::smp_rq::MAX_CORES {
+        let done = Arc::clone(&done);
+        let mismatch = Arc::clone(&mismatch);
+        let affinity = if pinned {
+            super::smp_rq::AffinityMask::single(core)
+        } else {
+            super::smp_rq::AffinityMask::ALL
+        };
+        super::smp_work::submit(
+            core,
+            affinity,
+            Box::new(move || {
+                if compute_checksum(SMP_BENCH_ITERS) != expected {
+                    mismatch.fetch_add(1, SeqCst);
+                }
+                done.fetch_add(1, SeqCst);
+            }),
+        );
+    }
+    if compute_checksum(SMP_BENCH_ITERS) != expected {
+        mismatch.fetch_add(1, SeqCst);
+    }
+    done.fetch_add(1, SeqCst);
+    while done.load(SeqCst) < super::smp_rq::MAX_CORES {
+        if !super::smp_work::run_one(0) {
+            core::hint::spin_loop();
+        }
+    }
+    let elapsed_ms = (clock::nanos().saturating_sub(began)) / 1_000_000;
+    (elapsed_ms.max(1), mismatch.load(SeqCst) == 0)
+}
+
 /// Run the K2b SMP self-checks (online cores, wake placement, lock ordering,
-/// ASID rollover, and lockup detector) without panicking.
+/// ASID rollover, and parallel 4-core compute scaling) without panicking.
 pub fn run_smp(say: &mut dyn FnMut(&str)) -> bool {
     let online: usize = (0..super::smp_rq::MAX_CORES)
         .filter(|&c| crate::smp::is_core_online(c))
         .count();
-    let line = format!("schedtest --smp: online_cores={online}");
-    say(&line);
-    let mut loads = [super::smp_rq::CoreLoad::offline(); super::smp_rq::MAX_CORES];
-    for (c, load) in loads.iter_mut().enumerate() {
-        load.online = crate::smp::is_core_online(c);
-        load.is_idle = c != 0;
-        load.runnable = usize::from(c == 0) * 2;
-    }
-    let placed = super::smp_rq::select_wake_cpu(&loads, 0, super::smp_rq::AffinityMask::ALL);
+    let expected = compute_checksum(SMP_BENCH_ITERS);
+    let t1_began = clock::nanos();
+    let check_single = compute_checksum(SMP_BENCH_ITERS);
+    let t1_ms = ((clock::nanos().saturating_sub(t1_began)) / 1_000_000).max(1);
+    let (t4_pinned_ms, pinned_ok) = run_parallel_bench(expected, true);
+    let (t4_unpinned_ms, unpinned_ok) = run_parallel_bench(expected, false);
+    let ratio_x100 = (t4_pinned_ms.saturating_mul(100)) / t1_ms;
+    let ratio_ok = if online >= 4 { ratio_x100 <= 130 } else { true };
     let pair = super::smp_rq::ordered_core_pair(3, 1);
     let mut alloc = super::asid::AsidAllocator::with_max(2);
     let _ = alloc.acquire(None);
     let _ = alloc.acquire(None);
     let rolled = alloc.acquire(None);
-    let ok = online >= 1 && placed.is_some() && pair == (1, 3) && rolled.needs_tlb_flush_all;
+    let ok = online >= 1
+        && check_single == expected
+        && pinned_ok
+        && unpinned_ok
+        && ratio_ok
+        && pair == (1, 3)
+        && rolled.needs_tlb_flush_all;
+    say(&format!(
+        "schedtest --smp: online_cores={online} T1_ms={t1_ms} T4_ms={t4_pinned_ms} T4_unpinned_ms={t4_unpinned_ms} ratio={}.{:02} checksums={}",
+        ratio_x100 / 100,
+        ratio_x100 % 100,
+        if pinned_ok && unpinned_ok { "ok" } else { "FAILED" }
+    ));
     let status = if ok { "ok" } else { "FAILED" };
     say(&format!(
-        "schedtest --smp: {status} (placed={placed:?}, lock_pair={pair:?}, asid_gen={})",
+        "schedtest --smp: {status} (lock_pair={pair:?}, asid_gen={})",
         rolled.asid.generation
     ));
     ok

@@ -42,6 +42,8 @@ pub mod schedtest;
 pub mod shared_lib;
 pub mod signal;
 pub mod smp_rq;
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+pub mod smp_work;
 pub mod syscall;
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub mod thread;
