@@ -1443,8 +1443,8 @@ unsafe fn firmware_download() -> Result<(), WifiError> {
 
     // Try to load firmware from filesystem (SD card)
     // Path: /firmware/brcmfmac43455-sdio.bin
-    let firmware = crate::fs::vfs::read_file("/firmware/brcmfmac43455-sdio.bin");
-    let clm_blob = crate::fs::vfs::read_file("/firmware/brcmfmac43455-sdio.clm_blob");
+    let firmware = crate::vfs::api::read_file("/firmware/brcmfmac43455-sdio.bin");
+    let clm_blob = crate::vfs::api::read_file("/firmware/brcmfmac43455-sdio.clm_blob");
 
     let firmware_loaded = match (firmware, clm_blob) {
         (Ok(fw), Ok(clm)) => {
@@ -2725,7 +2725,7 @@ unsafe fn wifi_save_network(ssid: &[u8], password: &[u8]) -> Result<(), WifiErro
     // ssid=<hex>
     // password=<hex>
 
-    use crate::fs::vfs::{create, create_dir, open, read_file, write};
+    use crate::vfs::api::{create, create_dir, open, read_file, write};
 
     // Ensure /etc/wifi directory exists
     let _ = create_dir("/etc/wifi");
@@ -2737,7 +2737,7 @@ unsafe fn wifi_save_network(ssid: &[u8], password: &[u8]) -> Result<(), WifiErro
     let mut existing_profiles = alloc::vec::Vec::new();
     // The file is rewritten below, so it must be read whole or left alone.
     let data: alloc::vec::Vec<u8> = read_file("/etc/wifi/known_networks")
-        .or_else(crate::fs::vfs::missing_as_empty)
+        .or_else(crate::vfs::api::missing_as_empty)
         .map_err(|_| WifiError::NoData)?;
     {
         let content = core::str::from_utf8(&data).map_err(|_| WifiError::NoData)?;
@@ -2845,7 +2845,7 @@ unsafe fn wifi_save_network(ssid: &[u8], password: &[u8]) -> Result<(), WifiErro
 /// Load saved network profiles from persistent storage (/etc/wifi/known_networks)
 /// Returns a vector of (ssid, password) tuples
 unsafe fn wifi_load_profiles() -> alloc::vec::Vec<(alloc::vec::Vec<u8>, alloc::vec::Vec<u8>)> {
-    use crate::fs::vfs::read_file;
+    use crate::vfs::api::read_file;
 
     let mut profiles = alloc::vec::Vec::new();
 

@@ -17,7 +17,7 @@
 use crate::display::fb::FramebufferInfo;
 use crate::display::graphics::{blend_rect, draw_rect, draw_rect_outline, fill_rounded_rect};
 use crate::display::text::{self, Face, TextStyle};
-use crate::fs::vfs::list_dir;
+use crate::vfs::api::list_dir;
 use crate::sync::spinlock::Spinlock;
 use crate::wm::close_guard::{self, Choice};
 use crate::wm::controls::text_field::TextField;

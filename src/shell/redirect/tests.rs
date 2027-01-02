@@ -1,6 +1,6 @@
 //! What a line does to files.
 
-use crate::fs::vfs;
+use crate::vfs::api as vfs;
 
 const NOTES: &[u8] = b"beta\nalpha\n";
 

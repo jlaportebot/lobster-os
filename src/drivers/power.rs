@@ -308,7 +308,7 @@ pub fn rtc_set_wake_alarm(seconds_from_now: u64) {
 
 /// Flush filesystems and tell the platform the guest is going down.
 fn prepare_for_power_change() {
-    crate::fs::vfs::sync();
+    crate::vfs::api::sync();
     #[cfg(feature = "qemu_raspi5b")]
     crate::drivers::lobster_sys::publish_state(
         crate::drivers::lobster_sys::GuestState::ShuttingDown,

@@ -379,7 +379,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
                 Ok(p) => p,
                 Err(e) => return e,
             };
-            match crate::fs::vfs::chmod(&path, mode) {
+            match crate::vfs::api::chmod(&path, mode) {
                 Ok(()) => 0,
                 Err(_) => u64::MAX,
             }
@@ -392,7 +392,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
                 Ok(p) => p,
                 Err(e) => return e,
             };
-            match crate::fs::vfs::chown(&path, uid, gid) {
+            match crate::vfs::api::chown(&path, uid, gid) {
                 Ok(()) => 0,
                 Err(_) => u64::MAX,
             }
@@ -457,7 +457,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
             let path_str = path_string.as_str();
             sys_stat(path_str, args[1])
         }
-        SYS_LSEEK => crate::fs::vfs::seek(args[0] as usize, args[1] as i64, args[2] as u32)
+        SYS_LSEEK => crate::vfs::api::seek(args[0] as usize, args[1] as i64, args[2] as u32)
             .unwrap_or(u64::MAX) as u64,
         SYS_GETDENTS => sys_getdents(args[0] as i32, args[1] as *mut u8, args[2] as usize),
         SYS_MKDIR => {
@@ -472,7 +472,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
                 Err(e) => return e,
             };
             let path_str = path_string.as_str();
-            match crate::fs::vfs::mkdir(path_str) {
+            match crate::vfs::api::mkdir(path_str) {
                 Ok(_) => 0,
                 Err(_) => u64::MAX,
             }
@@ -488,7 +488,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
                 Err(e) => return e,
             };
             let path_str = path_string.as_str();
-            match crate::fs::vfs::remove(path_str) {
+            match crate::vfs::api::remove(path_str) {
                 Ok(_) => 0,
                 Err(_) => u64::MAX,
             }
@@ -504,7 +504,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
                 Err(e) => return e,
             };
             let path_str = path_string.as_str();
-            match crate::fs::vfs::unlink(path_str) {
+            match crate::vfs::api::unlink(path_str) {
                 Ok(_) => 0,
                 Err(_) => u64::MAX,
             }
@@ -521,9 +521,9 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
                 Err(e) => return e,
             };
             let path_str = path_string.as_str();
-            match crate::fs::vfs::open(
+            match crate::vfs::api::open(
                 path_str,
-                crate::fs::vfs::O_WRONLY | crate::fs::vfs::O_CREAT | crate::fs::vfs::O_TRUNC,
+                crate::vfs::api::O_WRONLY | crate::vfs::api::O_CREAT | crate::vfs::api::O_TRUNC,
             ) {
                 Ok(fd) => fd as u64,
                 Err(_) => u64::MAX,
@@ -542,7 +542,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
                 Err(e) => return e,
             };
             let path_str = path_string.as_str();
-            match crate::fs::vfs::resolve_path(path_str) {
+            match crate::vfs::api::resolve_path(path_str) {
                 Ok(_) => 0,
                 Err(_) => u64::MAX,
             }
@@ -572,7 +572,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
                 Err(e) => return e,
             };
             let path_str = path_string.as_str();
-            match crate::fs::vfs::resolve_path(path_str) {
+            match crate::vfs::api::resolve_path(path_str) {
                 Ok(_) => change_cwd(path_str),
                 Err(_) => u64::MAX,
             }
@@ -601,7 +601,7 @@ pub fn dispatch(syscall_num: u64, args: &[u64; 6]) -> u64 {
             }
         }
         SYS_SYNC => {
-            crate::fs::vfs::sync();
+            crate::vfs::api::sync();
             0
         }
         SYS_FSYNC => sys_fsync(args[0] as i32),
@@ -918,7 +918,7 @@ mod linux_compat {
 
             LINUX_LSEEK => {
                 // args[0] = fd, args[1] = offset, args[2] = whence
-                crate::fs::vfs::seek(args[0] as usize, args[1] as i64, args[2] as u32).unwrap_or(0)
+                crate::vfs::api::seek(args[0] as usize, args[1] as i64, args[2] as u32).unwrap_or(0)
             }
 
             LINUX_PIPE | LINUX_PIPE2 => sys_pipe(args[0], args[1]),
@@ -984,7 +984,7 @@ mod linux_compat {
 
 /// sys_open_vfs — real VFS open that returns a file descriptor
 fn sys_open_vfs(path: &str, flags: u32) -> u64 {
-    match crate::fs::vfs::open(path, flags) {
+    match crate::vfs::api::open(path, flags) {
         Ok(fd) => fd as u64,
         Err(_e) => {
             // Open failure is signalled by the return value (the old
@@ -1946,7 +1946,7 @@ fn put_stat(stat_ptr: u64, image: &[u8; STAT_BYTES]) -> u64 {
 
 /// sys_stat — fill stat struct for a path
 fn sys_stat(path: &str, stat_ptr: u64) -> u64 {
-    match crate::fs::vfs::stat(path) {
+    match crate::vfs::api::stat(path) {
         Some(meta) => {
             let mode = meta.file_type as u32 | meta.permissions;
             put_stat(
@@ -1986,7 +1986,7 @@ fn sys_fsync(fd: i32) -> u64 {
 
 /// sys_truncate — truncate file by path
 fn sys_truncate(path: &str, length: u64) -> u64 {
-    match crate::fs::vfs::truncate(path, length) {
+    match crate::vfs::api::truncate(path, length) {
         Ok(_) => 0,
         Err(_) => u64::MAX,
     }

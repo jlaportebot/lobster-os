@@ -1,6 +1,6 @@
 //! User and group management for LobsterOS
 
-use crate::fs::vfs::{missing_as_empty, VfsError};
+use crate::vfs::api::{missing_as_empty, VfsError};
 use alloc::string::String;
 use alloc::vec::Vec;
 

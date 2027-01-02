@@ -1,7 +1,7 @@
 //! Text Editor for LobsterOS
 
 mod document {
-    use crate::fs::vfs::VfsError;
+    use crate::vfs::api::VfsError;
     use alloc::string::String;
     use alloc::vec::Vec;
 
@@ -147,7 +147,7 @@ mod document {
                     body.push('\n');
                 }
             }
-            crate::fs::vfs::write_file(path, body.as_bytes()).map_err(|_| "write failed")?;
+            crate::vfs::api::write_file(path, body.as_bytes()).map_err(|_| "write failed")?;
             self.filename = Some(String::from(path));
             self.modified = false;
             crate::wm::notifications::success("Editor", &alloc::format!("Saved {}", path));
@@ -326,19 +326,19 @@ mod document {
         #[test]
         fn open_refuses_a_non_utf8_file_and_binds_nothing() {
             let _guard = crate::test_support::serial_guard();
-            crate::fs::vfs::init();
-            crate::fs::vfs::write_file("/tmp/bad.bin", BINARY).unwrap();
+            crate::vfs::api::init();
+            crate::vfs::api::write_file("/tmp/bad.bin", BINARY).unwrap();
             let mut doc = Editor::new();
             assert_eq!(doc.open("/tmp/bad.bin"), Err(OpenError::NotText));
             assert_eq!(doc.filename, None);
             assert_eq!(doc.save(), Err("no filename"));
-            assert_eq!(crate::fs::vfs::read_file("/tmp/bad.bin").unwrap(), BINARY);
+            assert_eq!(crate::vfs::api::read_file("/tmp/bad.bin").unwrap(), BINARY);
         }
 
         #[test]
         fn open_reports_a_directory_as_unreadable() {
             let _guard = crate::test_support::serial_guard();
-            crate::fs::vfs::init();
+            crate::vfs::api::init();
             let mut doc = Editor::new();
             assert_eq!(doc.open("/tmp"), Err(OpenError::Read(VfsError::NotAFile)));
             assert_eq!(doc.filename, None);
@@ -347,7 +347,7 @@ mod document {
         #[test]
         fn open_binds_an_empty_buffer_to_a_missing_path() {
             let _guard = crate::test_support::serial_guard();
-            crate::fs::vfs::init();
+            crate::vfs::api::init();
             let mut doc = Editor::new();
             assert_eq!(doc.open("/tmp/new.txt"), Ok(()));
             assert_eq!(doc.filename.as_deref(), Some("/tmp/new.txt"));
@@ -769,10 +769,10 @@ mod tabs {
     /// A path under Documents that no file has yet.
     fn new_path() -> String {
         let dir = alloc::format!("{}/Documents", crate::users::home_path());
-        let _ = crate::fs::vfs::mkdir(&dir);
+        let _ = crate::vfs::api::mkdir(&dir);
         let mut path = alloc::format!("{dir}/untitled.txt");
         let mut number = 1;
-        while crate::fs::vfs::stat(&path).is_some() {
+        while crate::vfs::api::stat(&path).is_some() {
             number += 1;
             path = alloc::format!("{dir}/untitled-{number}.txt");
         }

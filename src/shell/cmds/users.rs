@@ -467,8 +467,8 @@ pub(in crate::shell) fn cmd_useradd(args: &[&str], argc: usize) -> i32 {
     }
 
     // Create home directory if requested or by default
-    let _ = crate::fs::vfs::create_dir("/home");
-    let _ = crate::fs::vfs::create_dir(&alloc::format!("/home/{}", username));
+    let _ = crate::vfs::api::create_dir("/home");
+    let _ = crate::vfs::api::create_dir(&alloc::format!("/home/{}", username));
 
     if create_home {
         crate::println!(
@@ -557,7 +557,7 @@ pub(in crate::shell) fn cmd_userdel(args: &[&str], argc: usize) -> i32 {
     }
 
     // Remove home directory (optional - would need recursive rm)
-    // let _ = crate::fs::vfs::remove(&alloc::format!("/home/{}", username));
+    // let _ = crate::vfs::api::remove(&alloc::format!("/home/{}", username));
 
     crate::println!("[userdel] User '{}' deleted", username);
     0

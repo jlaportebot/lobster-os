@@ -1,6 +1,6 @@
 //! Reading a file that the caller will later save back to the same path.
 
-use crate::fs::vfs::{self, VfsError};
+use crate::vfs::api::{self, VfsError};
 use alloc::vec::Vec;
 
 /// Read `path` for editing. `Ok(None)` means nothing exists there: the only

@@ -4,7 +4,7 @@
 
 use super::model::Entry;
 use super::paths;
-use crate::fs::vfs::{self, VfsError};
+use crate::vfs::api::{self, VfsError};
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;

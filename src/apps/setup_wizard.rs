@@ -126,7 +126,7 @@ impl Default for SetupWizard {
 /// Check if first-run setup is needed
 pub fn is_first_run() -> bool {
     // Check if /etc/lobsteros.conf exists
-    crate::fs::vfs::stat("/etc/lobsteros.conf").is_none()
+    crate::vfs::api::stat("/etc/lobsteros.conf").is_none()
 }
 
 /// Global wizard instance

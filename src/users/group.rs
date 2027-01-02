@@ -1,6 +1,6 @@
 //! /etc/group parser for LobsterOS
 
-use crate::fs::vfs::read_file;
+use crate::vfs::api::read_file;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
@@ -70,11 +70,11 @@ pub fn parse_group(content: &str) -> Vec<GroupEntry> {
 }
 
 /// Read and parse /etc/group from VFS
-pub fn read_group_file() -> Result<Vec<GroupEntry>, crate::fs::vfs::VfsError> {
+pub fn read_group_file() -> Result<Vec<GroupEntry>, crate::vfs::api::VfsError> {
     match read_file("/etc/group") {
         Ok(data) => {
             let content =
-                core::str::from_utf8(&data).map_err(|_| crate::fs::vfs::VfsError::IOError)?;
+                core::str::from_utf8(&data).map_err(|_| crate::vfs::api::VfsError::IOError)?;
             Ok(parse_group(content))
         }
         Err(e) => Err(e),
@@ -115,8 +115,8 @@ pub fn get_primary_group(uid: u32) -> Option<GroupEntry> {
 }
 
 /// Write /etc/group file from group entries
-pub fn write_group_file(entries: &[GroupEntry]) -> Result<(), crate::fs::vfs::VfsError> {
-    use crate::fs::vfs::{create_dir, open, write};
+pub fn write_group_file(entries: &[GroupEntry]) -> Result<(), crate::vfs::api::VfsError> {
+    use crate::vfs::api::{create_dir, open, write};
 
     // Ensure /etc directory exists
     let _ = create_dir("/etc");
@@ -124,7 +124,7 @@ pub fn write_group_file(entries: &[GroupEntry]) -> Result<(), crate::fs::vfs::Vf
     // Open or create the group file
     let fd = open(
         "/etc/group",
-        crate::fs::vfs::O_WRONLY | crate::fs::vfs::O_CREAT | crate::fs::vfs::O_TRUNC,
+        crate::vfs::api::O_WRONLY | crate::vfs::api::O_CREAT | crate::vfs::api::O_TRUNC,
     )?; // O_WRONLY | O_CREAT | O_TRUNC
 
     // Build group content
@@ -141,6 +141,6 @@ pub fn write_group_file(entries: &[GroupEntry]) -> Result<(), crate::fs::vfs::Vf
 
     // Write to file
     write(fd, content.as_bytes())?;
-    crate::fs::vfs::close(fd)?;
+    crate::vfs::api::close(fd)?;
     Ok(())
 }

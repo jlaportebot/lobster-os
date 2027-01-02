@@ -861,7 +861,7 @@ pub fn spawn_from_path_args(path: &str, priority: Priority, args: &[&str]) -> Op
 /// Reads the ELF binary from VFS, loads it, and creates a user task.
 /// Returns the new PID on success, or None on failure.
 pub fn spawn_from_path(path: &str, priority: Priority) -> Option<Pid> {
-    let elf_data = crate::fs::vfs::read_file(path).ok()?;
+    let elf_data = crate::vfs::api::read_file(path).ok()?;
 
     if elf_data.is_empty() {
         println!("[sched] spawn_from_path: empty file {:?}", path);
@@ -882,7 +882,7 @@ pub fn spawn_from_path(path: &str, priority: Priority) -> Option<Pid> {
 /// Returns the new PID on success, or None on failure.
 pub fn spawn_init() -> Option<Pid> {
     // Try the real init first
-    let elf_data = crate::fs::vfs::read_file("/sbin/init").ok();
+    let elf_data = crate::vfs::api::read_file("/sbin/init").ok();
     if let Some(data) = elf_data {
         if !data.is_empty() {
             let pid = spawn_user_process(&data, Priority::High)?;

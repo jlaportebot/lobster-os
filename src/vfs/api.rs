@@ -38,6 +38,10 @@ pub struct ApiDirEntry {
     pub ino: u64,
     pub kind: FileKind,
     pub name: Vec<u8>,
+    pub size: u64,
+    pub uid: u32,
+    pub gid: u32,
+    pub is_dir: bool,
 }
 
 impl ApiDirEntry {
@@ -45,17 +49,18 @@ impl ApiDirEntry {
     pub fn name_str(&self) -> &str {
         core::str::from_utf8(&self.name).unwrap_or("")
     }
-
-    /// Whether this entry is a directory.
-    pub fn is_dir(&self) -> bool {
-        self.kind == FileKind::Directory
-    }
 }
+
+/// Legacy compatibility cap constant (new VFS has no 512 KiB file limit).
+pub const MAX_FILE_DATA: usize = 524_288;
 
 /// Convenience alias for callers migrating from legacy `fs::vfs::DirEntry`.
 pub type DirEntry = ApiDirEntry;
 /// Convenience alias for callers migrating from legacy `fs::vfs::VfsError`.
 pub type VfsError = Errno;
+
+/// Legacy compatibility alias for `FileKind`.
+pub type FileType = FileKind;
 
 /// Translate a path through the persistent prefix map (`/home` -> `/sd/home`, etc.).
 fn map_path(path: &str) -> Cow<'_, str> {
@@ -227,6 +232,11 @@ pub fn missing_as_empty<T: Default>(err: Errno) -> Result<T> {
     }
 }
 
+/// Resolve `path` and return its inode number.
+pub fn resolve_path(path: &str) -> Result<u64> {
+    stat(path).map(|s| s.ino).ok_or(Errno::ENOENT)
+}
+
 /// Return `true` if `path` exists in the global VFS.
 pub fn exists(path: &str) -> bool {
     stat(path).is_some()
@@ -258,6 +268,10 @@ pub fn list_dir(path: &str) -> Result<Vec<ApiDirEntry>> {
                 ino: entry.ino,
                 kind: entry.kind,
                 name: entry.name.to_vec(),
+                size: 0,
+                uid: 0,
+                gid: 0,
+                is_dir: entry.kind == FileKind::Directory,
             });
         }
         true
@@ -419,6 +433,11 @@ pub fn create_file(path: &str) -> Result<()> {
         DEFAULT_FILE_MODE,
     )?;
     Ok(())
+}
+
+/// Alias for [`create_file`].
+pub fn create(path: &str) -> Result<()> {
+    create_file(path)
 }
 
 /// Remove a file or empty directory at `path`.

@@ -1,7 +1,7 @@
 //! Command history, shared by the serial console and the Terminal window and
 //! kept in [`PATH`] so that it survives a reboot.
 
-use crate::fs::vfs::{self, VfsError};
+use crate::vfs::api::{self, VfsError};
 use crate::sync::spinlock::Spinlock;
 use alloc::collections::VecDeque;
 use alloc::string::{String, ToString};

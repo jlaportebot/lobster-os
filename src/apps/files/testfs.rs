@@ -3,7 +3,7 @@
 use super::fsops::Fs;
 use super::model::Entry;
 use super::paths;
-use crate::fs::vfs::VfsError;
+use crate::vfs::api::VfsError;
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::String;

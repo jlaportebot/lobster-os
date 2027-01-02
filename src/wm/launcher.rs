@@ -1,6 +1,6 @@
 //! Application Launcher — reads .desktop files and launches applications
 //!
-use crate::fs::vfs::{list_dir, read_file};
+use crate::vfs::api::{list_dir, read_file};
 use crate::println;
 use crate::sched::{spawn_from_path, Priority};
 use crate::wm::widget::{WidgetId, WidgetTable};

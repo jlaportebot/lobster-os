@@ -1,6 +1,6 @@
 //! Commands that work on a file or on their input (a pipe or `<`).
 
-use crate::fs::vfs;
+use crate::vfs::api as vfs;
 use crate::shell::prelude::*;
 
 /// Lines `head` and `tail` show without `-n`.

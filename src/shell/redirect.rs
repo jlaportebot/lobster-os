@@ -7,7 +7,7 @@
 
 use super::table::Io;
 use crate::drivers::uart::Uart10;
-use crate::fs::vfs::{self, VfsError};
+use crate::vfs::api::{self, VfsError};
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cell::RefCell;

@@ -250,7 +250,7 @@ pub mod bmp_view {
 
     /// Load a BMP from disk into the viewer (creates the window if needed).
     pub fn open(path: &str) -> Result<(), &'static str> {
-        let data = crate::fs::vfs::read_file(path).map_err(|_| "cannot read file")?;
+        let data = crate::vfs::api::read_file(path).map_err(|_| "cannot read file")?;
         let img = parse_bmp(&data).ok_or("unsupported format (need 24/32-bit BMP)")?;
         unsafe {
             IMAGE = Some(img);

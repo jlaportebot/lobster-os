@@ -4,7 +4,7 @@
 //! track whether the welcome has been shown. The window draws itself into
 //! its compositor surface from `wm::tick` like every other built-in app.
 
-use crate::fs::vfs;
+use crate::vfs::api as vfs;
 use crate::println;
 use crate::wm::window;
 

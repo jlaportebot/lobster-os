@@ -1,7 +1,7 @@
 //! Filesystem side of the desktop: the `~/Desktop` folder, the persisted icon
 //! layout, file operations behind the icon menus, and opening files.
 
-use crate::fs::vfs::{self, VfsError};
+use crate::vfs::api::{self, VfsError};
 use crate::wm::desktop_layout::{self, Cell, OpenWith};
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;

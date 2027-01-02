@@ -289,7 +289,7 @@ pub(crate) fn save_screenshot(region: Option<(u32, u32, u32, u32)>) {
     let png = crate::display::png_encode::encode_argb(rw, rh, &pixels);
     let secs = crate::arch::ArchTimer::uptime_ms() / 1000;
     let path = shortcuts::screenshot_path(secs);
-    let _ = crate::fs::vfs::mkdir("/home/user/Pictures");
+    let _ = crate::vfs::api::mkdir("/home/user/Pictures");
     if crate::apps::save::write_or_notify("Screenshot", &path, &png) {
         notifications::info("Screenshot", &path);
     }
