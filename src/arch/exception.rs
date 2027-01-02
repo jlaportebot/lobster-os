@@ -255,11 +255,15 @@ pub unsafe extern "C" fn handle_irq_el0(
 
 /// GIC interrupt of the EL1 physical timer (CNTP): QEMU's raspi5b wires it to
 /// PPI 29, a BCM2712 to the architectural PPI 30.
-pub const TIMER_PPI: u32 = if cfg!(feature = "qemu_raspi5b") {
-    29
-} else {
-    30
-};
+#[must_use]
+pub fn timer_ppi() -> u32 {
+    if crate::platform::board().is_qemu_compat() {
+        29
+    } else {
+        30
+    }
+}
+pub const TIMER_PPI: u32 = 29;
 
 /// The timer woke what was due; true when the old loop's tick was among it.
 fn timer_alarms(taken: u64) -> bool {
@@ -320,13 +324,13 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
             if n < 5 {
                 crate::println!("[irq] timer tick #{}", n);
             }
-            #[cfg(not(feature = "qemu_raspi5b"))]
-            crate::arch::timer::Timer::handle_irq();
+            if !crate::platform::board().is_qemu_compat() {
+                crate::arch::timer::Timer::handle_irq();
+            }
             // Drive scheduler from timer tick
             sched::on_timer_tick();
         }
-        #[cfg(feature = "qemu_raspi5b")]
-        30 => {
+        30 if crate::platform::board().is_qemu_compat() => {
             // Virtual timer (CNTV) — bcm2712 wiring routes it to PPI 30.
             // Used when 'preempt on virt' selects the virtual timer.
             crate::arch::timer::Timer::handle_virt_timer_irq();
@@ -352,8 +356,7 @@ unsafe fn service_irq(_spsr: u64, _elr: u64, _esr: u64, _far: u64, _regs: *mut u
     // In cooperative QEMU mode, do NOT call schedule() from the IRQ handler.
     // schedule() does eret (noreturn) which corrupts the main loop context.
     // User processes are run directly from the shell's 'run' command instead.
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    if _is_timer_irq && sched::schedule_pending() {
+    if !crate::platform::board().is_qemu_compat() && _is_timer_irq && sched::schedule_pending() {
         sched::clear_schedule_flag();
         sched::schedule();
     }

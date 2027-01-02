@@ -220,47 +220,88 @@ pub fn cpu_toggle(core_id: usize) -> bool {
     }
 }
 
-/// Boot a specific secondary core
-fn boot_secondary_core(core_id: u64) {
-    // Calculate the spin-table address for this core
-    // RPi5 spin table: firmware places core boot vectors at 0xD8, 0xE0, 0xE8 per core
-    let spin_table_addr = 0xD8 + (core_id * 8);
+/// PSCI 64-bit CPU_ON function ID.
+#[cfg(target_arch = "aarch64")]
+const PSCI_CPU_ON_64: u64 = 0xC400_0003;
 
-    // The secondary core starts in secondary_core_init (boot.S → main.rs)
-    // which sets up TTBR1/MMU before calling smp::secondary_entry().
-    // We don't need to write a separate spin-table entry point here
-    // because the RPi5 firmware already routes cores to our boot.S vector.
-
-    println!(
-        "[smp] Core {} boot vector written to {:#010x}",
-        core_id, spin_table_addr
-    );
-
-    // On QEMU, secondary cores don't actually start (no PSCI/firmware support).
-    // Skip the wait entirely on QEMU — just mark them as offline and continue.
-    #[cfg(feature = "qemu_raspi5b")]
-    {
-        println!(
-            "[smp] Core {} skipped (QEMU mode - no secondary core support)",
-            core_id
+/// Ask firmware/hypervisor (PSCI) to bring `core_id` online at `entry_phys`.
+/// Returns 0 on success, negative PSCI error code otherwise.
+#[cfg(target_arch = "aarch64")]
+fn psci_cpu_on(core_id: u64, entry_phys: u64) -> i64 {
+    let ret: i64;
+    // SAFETY: HVC PSCI CPU_ON is the standard ARM64 secondary boot call.
+    unsafe {
+        core::arch::asm!(
+            "hvc #0",
+            inlateout("x0") PSCI_CPU_ON_64 => ret,
+            inout("x1") core_id => _,
+            inout("x2") entry_phys => _,
+            inout("x3") core_id => _,
+            options(nomem, nostack)
         );
     }
+    ret
+}
 
-    // Wait for the core to come online (with timeout)
-    #[cfg(not(feature = "qemu_raspi5b"))]
+/// Boot a specific secondary core
+fn boot_secondary_core(core_id: u64) {
+    #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
     {
-        let mut timeout = 1_000_000;
-        while !is_core_online(core_id as usize) && timeout > 0 {
-            cpu::delay_us(10);
-            timeout -= 1;
+        extern "C" {
+            #[link_name = "secondary_entry"]
+            fn asm_secondary_entry();
+            static __boot_el: u64;
+        }
+        // SAFETY: `__boot_el` is written once by core 0 in boot.S before BSS zeroing.
+        let boot_el = unsafe { core::ptr::read_volatile(&__boot_el) };
+        if boot_el != 1 {
+            println!(
+                "[smp] Core {} skipped (entry EL{} without PSCI hypervisor)",
+                core_id, boot_el
+            );
+            return;
+        }
+        let entry_va = asm_secondary_entry as *const () as u64;
+        let entry_phys = entry_va.wrapping_sub(crate::memory::PHYS_MAP_OFFSET);
+        let rc = psci_cpu_on(core_id, entry_phys);
+        println!(
+            "[smp] Core {} PSCI CPU_ON entry={:#010x} rc={}",
+            core_id, entry_phys, rc
+        );
+        if rc != 0 && rc != -4 {
+            return;
         }
     }
 
-    #[cfg(not(feature = "qemu_raspi5b"))]
+    #[cfg(not(all(target_arch = "aarch64", not(feature = "std"))))]
+    {
+        let spin_table_addr = 0xD8 + (core_id * 8);
+        println!(
+            "[smp] Core {} boot vector written to {:#010x}",
+            core_id, spin_table_addr
+        );
+    }
+
+    // Wait for the core to come online (with bounded timeout)
+    let mut timeout = 50_000;
+    while !is_core_online(core_id as usize) && timeout > 0 {
+        cpu::delay_us(10);
+        timeout -= 1;
+    }
+
     if is_core_online(core_id as usize) {
         println!("[smp] Core {} online", core_id);
     } else {
         println!("[smp] Core {} failed to come online (timeout)", core_id);
+    }
+}
+
+/// Send IPI_STOP to all online secondary cores for clean shutdown.
+pub fn park_secondary_cores() {
+    for core_id in 1..CORE_COUNT {
+        if is_core_online(core_id) {
+            crate::smp::ipi::send_stop(core_id as u64);
+        }
     }
 }
 
@@ -286,22 +327,36 @@ pub fn secondary_entry(core_id: u64) -> ! {
             gic::Gic::set_priority(gic::IntId(sgi), 0x00); // Highest priority for IPIs
         }
     }
+    // SAFETY: allow every interrupt priority on this core's GIC CPU interface.
+    unsafe {
+        gic::Gic::set_priority_mask(0xFF);
+    }
 
     // Enable timer for this core
     unsafe {
         crate::arch::timer::Timer::init_secondary();
     }
 
-    // Set core online
+    // Set core online (Core 0 logs the online message sequentially to avoid garbled serial)
     set_core_online(core_id as usize, true);
-
-    println!("[smp] Core {} online (GIC+Timer ready)", core_id);
+    #[cfg(not(feature = "std"))]
+    sched::watchdog::global().set_online(core_id as usize, sched::clock::nanos());
 
     // Enable IRQs
     cpu::enable_irqs();
 
-    // Park secondary core until K2b per-core run queues land.
+    // Run jobs from this core's run queue (or steal from busy cores), sleeping on wfi when idle.
     loop {
+        #[cfg(not(feature = "std"))]
+        {
+            let now_ns = sched::clock::nanos();
+            sched::watchdog::global().set_idle(core_id as usize, false);
+            sched::watchdog::global().record(core_id as usize, now_ns, 0, 0, 0);
+            if sched::smp_work::run_one(core_id as usize) {
+                continue;
+            }
+            sched::watchdog::global().set_idle(core_id as usize, true);
+        }
         cpu::wfi();
     }
 }
@@ -348,6 +403,8 @@ pub fn handle_ipi(sgi_num: IpiVector) {
     match sgi_num {
         IPI_RESCHEDULE => {
             // Someone asked us to reschedule
+            #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
+            sched::smp_work::mark_need_resched(core_id);
             sched::request_schedule();
         }
         IPI_CALL_FUNCTION => {

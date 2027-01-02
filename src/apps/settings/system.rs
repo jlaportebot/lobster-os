@@ -53,11 +53,12 @@ pub fn build_id() -> String {
 
 /// Which machine this kernel runs on.
 #[must_use]
-pub const fn machine() -> &'static str {
-    if cfg!(feature = "qemu_raspi5b") {
-        "QEMU Raspberry Pi 5 (raspi5b)"
-    } else {
-        "Raspberry Pi 5 hardware"
+pub fn machine() -> &'static str {
+    match crate::platform::board().kind {
+        crate::platform::PlatformKind::Raspi5 => "Raspberry Pi 5 hardware",
+        crate::platform::PlatformKind::QemuRaspi5Compat => "QEMU Raspberry Pi 5 (raspi5b)",
+        crate::platform::PlatformKind::QemuVirt => "QEMU virt (aarch64)",
+        crate::platform::PlatformKind::Unknown => "Unknown platform",
     }
 }
 

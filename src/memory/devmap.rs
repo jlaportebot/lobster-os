@@ -12,60 +12,23 @@ pub const SOC_PHYS_BASE: u64 = 0x10_0000_0000;
 pub const SOC_PHYS_SIZE: u64 = 0x1_0000_0000;
 
 /// GIC-400 distributor.
-#[cfg(not(all(feature = "qemu", not(feature = "qemu_raspi5b"))))]
 pub const GICD_PHYS: u64 = 0x10_7FFF_9000;
-/// GIC-400 distributor (QEMU raspi4b).
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-pub const GICD_PHYS: u64 = 0xFF84_1000;
 /// GIC-400 CPU interface.
-#[cfg(not(all(feature = "qemu", not(feature = "qemu_raspi5b"))))]
 pub const GICC_PHYS: u64 = 0x10_7FFF_A000;
-/// GIC-400 CPU interface (QEMU raspi4b).
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-pub const GICC_PHYS: u64 = 0xFF84_2000;
 
-/// PL011 console UART.
-#[cfg(not(feature = "qemu"))]
-pub const UART_PHYS: u64 = 0x10_7D00_1000;
-/// PL011 console UART (QEMU raspi4b).
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-pub const UART_PHYS: u64 = 0xFE_201_000;
-/// PL011 console UART (QEMU raspi5b).
-#[cfg(feature = "qemu_raspi5b")]
+/// PL011 console UART (default fallback; runtime address comes from `platform::board().uart_base`).
 pub const UART_PHYS: u64 = 0x7D00_1000;
 
 /// PL011 registers as the RX interrupt path addresses them.
-#[cfg(not(feature = "qemu_raspi5b"))]
-pub const UART_RX_PHYS: u64 = 0x10_7D00_1000;
-/// PL011 registers as the RX interrupt path addresses them (QEMU raspi5b).
-#[cfg(feature = "qemu_raspi5b")]
 pub const UART_RX_PHYS: u64 = UART_PHYS;
 
 /// BCM system timer (1 MHz).
-#[cfg(not(feature = "qemu"))]
-pub const SYSTEM_TIMER_PHYS: u64 = 0x10_7C00_3000;
-/// BCM system timer (QEMU raspi4b).
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-pub const SYSTEM_TIMER_PHYS: u64 = 0xFE00_3000;
-/// BCM system timer (QEMU raspi5b).
-#[cfg(feature = "qemu_raspi5b")]
 pub const SYSTEM_TIMER_PHYS: u64 = 0x7C00_3000;
 
 /// VideoCore property mailbox.
-#[cfg(not(feature = "qemu"))]
-pub const MAILBOX_PHYS: u64 = 0x10_7C00_B880;
-/// VideoCore property mailbox (QEMU raspi4b).
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-pub const MAILBOX_PHYS: u64 = 0xFE_00_B880;
-/// VideoCore property mailbox (QEMU raspi5b).
-#[cfg(feature = "qemu_raspi5b")]
 pub const MAILBOX_PHYS: u64 = 0x7C00_B880;
 
 /// xHCI USB host controller.
-#[cfg(not(feature = "qemu_raspi5b"))]
-pub const XHCI_PHYS: u64 = 0x0001_00C5_0000;
-/// xHCI USB host controller (QEMU raspi5b).
-#[cfg(feature = "qemu_raspi5b")]
 pub const XHCI_PHYS: u64 = 0x7C20_0000;
 
 /// EMMC2 SD host controller.
@@ -121,8 +84,7 @@ pub const VC_RAM_PHYS: u64 = 0x3C00_0000;
 /// Size of the VideoCore RAM.
 pub const VC_RAM_SIZE: u64 = 0x0400_0000;
 
-/// Physical ranges (2 MiB aligned) mapped in the device window.
-#[cfg(feature = "qemu_raspi5b")]
+/// Physical ranges (2 MiB aligned) mapped in the device window (unified Pi 5 + QEMU).
 pub const WINDOWS: &[PhysRange] = &[
     PhysRange {
         start: VC_RAM_PHYS,
@@ -132,20 +94,6 @@ pub const WINDOWS: &[PhysRange] = &[
         start: 0x7C00_0000,
         end: 0x7E00_0000,
     },
-    SOC_WINDOW,
-];
-/// Physical ranges mapped in the device window (QEMU raspi4b).
-#[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-pub const WINDOWS: &[PhysRange] = &[
-    PhysRange {
-        start: 0xFC00_0000,
-        end: 0x1_0000_0000,
-    },
-    SOC_WINDOW,
-];
-/// Physical ranges mapped in the device window (Pi 5: SoC and USB).
-#[cfg(not(feature = "qemu"))]
-pub const WINDOWS: &[PhysRange] = &[
     PhysRange {
         start: 0x1_00C0_0000,
         end: 0x1_00E0_0000,

@@ -140,8 +140,7 @@ pub(in crate::shell) fn cmd_help(out: &ShellOut) {
     out.puts("  version / ver   Show OS version\r\n");
     out.puts("  cpu             Show CPU info\r\n");
     out.puts("  timer           Show timer info\r\n");
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         out.puts(" ifconfig Show network interface config\r\n");
         out.puts(" ping <ip> Send ICMP echo request\r\n");
         out.puts(" arp <ip> Resolve IP via ARP\r\n");

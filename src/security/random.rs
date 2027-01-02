@@ -202,8 +202,11 @@ fn gather_seed() -> SeedBuf {
     seed
 }
 
-#[cfg(all(not(feature = "std"), feature = "qemu_raspi5b"))]
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 fn push_host_entropy(seed: &mut SeedBuf) -> u32 {
+    if !crate::platform::board().is_qemu_compat() {
+        return 0;
+    }
     let mut any = false;
     for _ in 0..HOST_ENTROPY_WORDS {
         let Some(word) = crate::drivers::lobster_sys::host_entropy() else {
@@ -261,8 +264,11 @@ fn push_platform_words(seed: &mut SeedBuf) -> u32 {
     used
 }
 
-#[cfg(feature = "qemu_raspi5b")]
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 fn push_rtc(seed: &mut SeedBuf) -> u32 {
+    if !crate::platform::board().is_qemu_compat() {
+        return 0;
+    }
     let Some((epoch, offset)) = crate::drivers::lobster_sys::wall_clock() else {
         return 0;
     };
@@ -271,13 +277,13 @@ fn push_rtc(seed: &mut SeedBuf) -> u32 {
     SRC_RTC
 }
 
-#[cfg(all(not(feature = "std"), not(feature = "qemu_raspi5b")))]
+#[cfg(all(not(feature = "std"), not(target_arch = "aarch64")))]
 fn push_rtc(_seed: &mut SeedBuf) -> u32 {
     0
 }
 
 /// Builds without the emulator's platform controller have no host source.
-#[cfg(all(not(feature = "std"), not(feature = "qemu_raspi5b")))]
+#[cfg(all(not(feature = "std"), not(target_arch = "aarch64")))]
 fn push_host_entropy(_seed: &mut SeedBuf) -> u32 {
     0
 }

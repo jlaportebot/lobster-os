@@ -654,8 +654,11 @@ impl SdCardStatus {
 }
 
 /// Get SD card status from the eMMC driver
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 pub fn sd_card_status() -> SdCardStatus {
+    if crate::platform::board().is_qemu_compat() {
+        return SdCardStatus::empty();
+    }
     let info = crate::drivers::emmc::card_info();
     SdCardStatus {
         initialized: crate::drivers::emmc::is_initialized(),
@@ -675,7 +678,7 @@ pub fn sd_card_status() -> SdCardStatus {
     }
 }
 
-#[cfg(any(feature = "qemu", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 pub fn sd_card_status() -> SdCardStatus {
     SdCardStatus::empty()
 }
