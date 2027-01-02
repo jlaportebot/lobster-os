@@ -40,6 +40,7 @@ pub mod layout;
 mod map;
 mod names;
 mod ops;
+mod orphan;
 pub mod store;
 mod volume;
 

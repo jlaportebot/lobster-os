@@ -250,6 +250,7 @@ impl Ext2Fs {
             Ok(()) | Err(Errno::EROFS) => {}
             Err(e) => return Err(e),
         }
+        volume.recover_orphans()?;
         let attr = volume.node(ROOT_INO)?.raw.attr()?;
         let block_size = volume.disk.block_size() as u64;
         let shared = Arc::new(Shared {

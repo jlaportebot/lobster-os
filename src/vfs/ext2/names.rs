@@ -233,7 +233,11 @@ impl Volume {
         } else {
             links(victim, -1);
         }
-        self.put_inode(victim, Stage::Early)
+        self.put_inode(victim, Stage::Early)?;
+        if victim.attr().nlink == 0 {
+            self.orphan_add(victim.ino() as u32)?;
+        }
+        Ok(())
     }
 
     pub fn rename(

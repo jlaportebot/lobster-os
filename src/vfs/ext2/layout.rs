@@ -66,6 +66,11 @@ impl SuperBlock {
     field32!(rev_level, 76);
     field32!(feature_incompat, 96);
     field32!(feature_ro_compat, 100);
+    field32!(last_orphan, 232);
+
+    pub fn set_last_orphan(&mut self, ino: u32) {
+        put32(&mut self.0, 232, ino);
+    }
 
     pub fn magic(&self) -> u16 {
         le16(&self.0, 56)
@@ -183,6 +188,10 @@ impl RawInode {
 
     pub fn set_acl_block(&mut self, block: u32) {
         put32(&mut self.0, 104, block);
+    }
+
+    pub fn dtime(&self) -> u32 {
+        le32(&self.0, 20)
     }
 
     pub fn set_dtime(&mut self, seconds: u32) {

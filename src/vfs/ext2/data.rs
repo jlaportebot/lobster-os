@@ -30,7 +30,7 @@ impl Runs {
 }
 
 /// Whether the block pointers of a record are pointers, not inline data.
-fn has_block_map(raw: &RawInode, block_size: usize) -> Result<bool> {
+pub(super) fn has_block_map(raw: &RawInode, block_size: usize) -> Result<bool> {
     let acl = match raw.acl_block() {
         0 => 0,
         _ => (block_size / 512) as u32,
@@ -273,6 +273,7 @@ impl Volume {
             false => Vec::new(),
         };
         freed.extend(self.release_xattr(ino)?);
+        self.orphan_remove(ino)?;
         self.node(ino)?.raw.set_dtime(now.max(1));
         inode.update_attr(|attr| attr.size = 0);
         self.put_inode(inode, Stage::Early)?;
