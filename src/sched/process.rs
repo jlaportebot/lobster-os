@@ -68,6 +68,7 @@ pub fn fork() -> i64 {
 
     // Allocate new task slot
     let child_pid = get_next_pid();
+    crate::mm::mm::clone_mm_for_fork(parent_pid, child_pid, new_ttbr0, 0);
 
     // Clone the parent task fields without copying the whole struct on the stack
     let Some(mut child_task) = sched::with_task(parent_idx, |parent_task| Task {
@@ -269,7 +270,8 @@ pub fn exit(code: i64) -> ! {
         })
         .unwrap_or((0, 0));
 
-        // Free address space if user process
+        // Free address space and detach Mm if user process
+        crate::mm::mm::detach_mm(pid);
         if user_ttbr0 != 0 {
             crate::memory::aspace::free_user_root(user_ttbr0);
         }
@@ -319,6 +321,7 @@ pub fn wait(pid: u64) -> i64 {
             let exit_code = task.exit_code;
             let child_pid = task.pid;
             if task.is_user && task.ttbr0_phys != 0 {
+                crate::mm::mm::detach_mm(child_pid);
                 crate::memory::aspace::free_user_root(task.ttbr0_phys);
             }
             println!(

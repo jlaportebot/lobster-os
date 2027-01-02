@@ -5,10 +5,44 @@
 //! `stack_top`, RSS counters, and `mlock` accounting.
 
 use crate::mm::vma::{VmaTree, PAGE_MASK, PAGE_SIZE};
+use crate::sync::spinlock::Spinlock;
+use alloc::collections::BTreeMap;
+use alloc::sync::Arc;
 
 /// Sleeping mutex protecting a shared `Mm` on AArch64 (K2a `sync::mutex::Mutex`).
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 pub type MmLock = crate::sync::mutex::Mutex<Mm>;
+
+/// Global per-PID `Mm` registry. Outer lock is always dropped before locking
+/// any individual `Arc<Spinlock<Mm>>` to avoid lock-ordering cycles.
+static MM_REGISTRY: Spinlock<BTreeMap<u64, Arc<Spinlock<Mm>>>> = Spinlock::new(BTreeMap::new());
+
+/// Attach an `Mm` to `pid`.
+pub fn attach_mm(pid: u64, mm: Arc<Spinlock<Mm>>) {
+    MM_REGISTRY.lock().insert(pid, mm);
+}
+
+/// Look up the `Arc<Spinlock<Mm>>` attached to `pid`.
+pub fn get_mm(pid: u64) -> Option<Arc<Spinlock<Mm>>> {
+    MM_REGISTRY.lock().get(&pid).cloned()
+}
+
+/// Remove the `Mm` entry for `pid`.
+pub fn detach_mm(pid: u64) {
+    MM_REGISTRY.lock().remove(&pid);
+}
+
+/// Clone `parent_pid`'s `Mm` metadata for a forked child and attach it to `child_pid`.
+pub fn clone_mm_for_fork(parent_pid: u64, child_pid: u64, child_root_phys: u64, child_asid: u16) {
+    let cloned = if let Some(parent_arc) = get_mm(parent_pid) {
+        parent_arc
+            .lock()
+            .clone_for_fork(child_root_phys, child_asid)
+    } else {
+        Mm::new_randomized(child_root_phys, child_asid, child_root_phys ^ child_pid)
+    };
+    attach_mm(child_pid, Arc::new(Spinlock::new(cloned)));
+}
 
 /// Canonical base for `mmap_base` randomization (128 TiB - 64 MiB).
 pub const MMAP_BASE_TOP: u64 = 0x0000_7FFF_FC00_0000;
@@ -221,6 +255,23 @@ impl Mm {
         let pages = (len.saturating_add(PAGE_SIZE - 1)) / PAGE_SIZE;
         self.mlock_pages = self.mlock_pages.saturating_sub(pages);
         self.mlock_pages
+    }
+
+    /// Clone virtual memory metadata for `fork()` bound to a new root and ASID.
+    pub fn clone_for_fork(&self, child_root_phys: u64, child_asid: u16) -> Self {
+        Self {
+            root_phys: child_root_phys,
+            asid: child_asid,
+            vmas: self.vmas.clone(),
+            brk_start: self.brk_start,
+            brk: self.brk,
+            mmap_base: self.mmap_base,
+            stack_top: self.stack_top,
+            mlock_pages: 0,
+            rss_anon: self.rss_anon,
+            rss_file: self.rss_file,
+            rss_shmem: self.rss_shmem,
+        }
     }
 }
 

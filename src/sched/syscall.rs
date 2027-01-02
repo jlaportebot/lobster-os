@@ -2007,26 +2007,37 @@ mod getrandom_tests {
     }
 }
 
-/// Linux `mprotect(addr, len, prot)` wired to `crate::mm::mm::Mm`.
+/// Linux `mprotect(addr, len, prot)` wired to the current process's real `Mm`.
 fn sys_mprotect_mm(addr: u64, len: u64, prot: u32) -> u64 {
-    let mut mm = crate::mm::mm::Mm::new_randomized(0, 0, 0);
-    let _ = mm.mprotect_vma(addr, len, crate::mm::vma::VmaProt::from_bits(prot as u8));
-    0
+    let Some(mm_arc) = crate::mm::mm::get_mm(crate::sched::current_pid()) else {
+        return (-12i64) as u64;
+    };
+    let mut mm = mm_arc.lock();
+    match mm.mprotect_vma(addr, len, crate::mm::vma::VmaProt::from_bits(prot as u8)) {
+        Ok(()) => 0,
+        Err(_) => (-22i64) as u64,
+    }
 }
 
-/// Linux `mremap(old_addr, old_len, new_len, flags)` wired to `crate::mm::mm::Mm`.
+/// Linux `mremap(old_addr, old_len, new_len, flags)` wired to the current process's real `Mm`.
 fn sys_mremap_mm(old_addr: u64, old_len: u64, new_len: u64, flags: u32) -> u64 {
     const MREMAP_MAYMOVE: u32 = 1;
-    let mut mm = crate::mm::mm::Mm::new_randomized(0, 0, 0);
+    let Some(mm_arc) = crate::mm::mm::get_mm(crate::sched::current_pid()) else {
+        return (-12i64) as u64;
+    };
+    let mut mm = mm_arc.lock();
     match mm.mremap_vma(old_addr, old_len, new_len, (flags & MREMAP_MAYMOVE) != 0) {
         Ok(addr) => addr,
         Err(_) => (-12i64) as u64,
     }
 }
 
-/// Linux `mlock`/`munlock` accounting wired to `crate::mm::mm::Mm`.
+/// Linux `mlock`/`munlock` accounting wired to the current process's real `Mm`.
 fn sys_mlock_mm(len: u64, lock: bool) -> u64 {
-    let mut mm = crate::mm::mm::Mm::new_randomized(0, 0, 0);
+    let Some(mm_arc) = crate::mm::mm::get_mm(crate::sched::current_pid()) else {
+        return (-12i64) as u64;
+    };
+    let mut mm = mm_arc.lock();
     if lock {
         mm.mlock_range(len);
     } else {
