@@ -174,11 +174,11 @@ pub struct TrapFrame {
     pub spsr: u64, // Saved Program Status Register
 }
 
-/// Q3: FP/SIMD register context for a task (v0–v31 as 128-bit + FPCR + FPSR).
+/// Q3: FP/SIMD register context for a task (v0–v31 as 16 pairs = 512 B + FPCR + FPSR).
 #[derive(Clone, Copy)]
 #[repr(C)]
 pub struct FpContext {
-    pub q: [[u128; 2]; 32],
+    pub q: [[u128; 2]; 16],
     pub fpcr: u32,
     pub fpsr: u32,
 }
@@ -207,7 +207,7 @@ impl FpContext {
 
     pub const fn zeroed() -> Self {
         Self {
-            q: [[0; 2]; 32],
+            q: [[0; 2]; 16],
             fpcr: 0,
             fpsr: 0,
         }
