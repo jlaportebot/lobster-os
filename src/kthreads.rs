@@ -60,8 +60,9 @@ mod run {
         crate::wm::tick();
         sched::foreground::note_main_loop_iteration(crate::arch::ArchTimer::uptime_ms());
         crate::display::splash::tick();
-        #[cfg(not(feature = "qemu_raspi5b"))]
-        crate::drivers::power_mgmt::PowerManager::pet_watchdog();
+        if !crate::platform::board().is_qemu_compat() {
+            crate::drivers::power_mgmt::PowerManager::pet_watchdog();
+        }
         let done = Timer::system_time_us();
         crate::wm::frame_probe::record(started, done);
         let (earliest, latest) = frame_sleep(done.saturating_sub(started));

@@ -103,21 +103,19 @@ impl Uart10 {
     pub fn puts_bytes(b: &[u8]) {
         #[cfg(all(test, feature = "std"))]
         return fake::write(b);
-        #[cfg(all(target_arch = "aarch64", feature = "qemu"))]
+        #[cfg(target_arch = "aarch64")]
         {
-            crate::drivers::fast_serial::write(b);
-            // The bulk window bypasses `putc`, so mirror here for Terminal output.
-            #[cfg(feature = "qemu_raspi5b")]
-            if crate::console::mirror_to_terminal_enabled() {
-                for &byte in b {
-                    crate::apps::terminal::mirror_serial_byte(byte);
+            if crate::platform::board().is_qemu_compat() {
+                crate::drivers::fast_serial::write(b);
+                if crate::console::mirror_to_terminal_enabled() {
+                    for &byte in b {
+                        crate::apps::terminal::mirror_serial_byte(byte);
+                    }
                 }
-            }
-        }
-        #[cfg(all(target_arch = "aarch64", not(feature = "qemu")))]
-        {
-            for byte in b {
-                aarch64_uart::putc_aarch64(*byte);
+            } else {
+                for byte in b {
+                    aarch64_uart::putc_aarch64(*byte);
+                }
             }
         }
         #[cfg(target_arch = "x86_64")]
@@ -209,12 +207,7 @@ mod aarch64_uart {
     const LCRH_FEN: u32 = 1 << 4;
     const LCRH_WLEN_8BIT: u32 = 0b11 << 5;
 
-    /// UART clock frequency
-    #[cfg(all(not(feature = "qemu"), not(feature = "qemu_raspi5b")))]
-    const UART_CLOCK: u64 = 9_216_000;
-    #[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-    const UART_CLOCK: u64 = 48_000_000;
-    #[cfg(feature = "qemu_raspi5b")]
+    /// UART clock frequency (QEMU uses 48 MHz; default Pi 5 uses 48 MHz/9.216 MHz).
     const UART_CLOCK: u64 = 48_000_000;
 
     /// Target baud rate
@@ -260,8 +253,8 @@ mod aarch64_uart {
         // On QEMU raspi5b, mirror serial output to the graphical terminal screen buffer
         // ONLY when the console mirror gate is enabled (shell output, prompt echo, etc.).
         // Kernel println!/print! output (mirror gate OFF) goes to serial + klog only.
-        #[cfg(feature = "qemu_raspi5b")]
-        if crate::console::mirror_to_terminal_enabled() {
+        if crate::platform::board().is_qemu_compat() && crate::console::mirror_to_terminal_enabled()
+        {
             crate::apps::terminal::mirror_serial_byte(c);
         }
     }

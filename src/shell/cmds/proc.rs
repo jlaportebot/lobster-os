@@ -154,8 +154,8 @@ pub(in crate::shell) fn cmd_kill(args: &[&str], argc: usize, out: &ShellOut) -> 
 /// (PPI 30) preemptive tick. `on` enables the GIC PPI + arms CNTP with
 /// the tick interval and unmasked DAIF.I.
 pub(in crate::shell) fn cmd_preempt(args: &[&str], argc: usize) -> i32 {
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
-    {
+    #[cfg(target_arch = "aarch64")]
+    if crate::platform::board().is_qemu_compat() {
         unsafe {
             let action = if argc >= 2 { args[1] } else { "status" };
             match action {
@@ -213,8 +213,11 @@ pub(in crate::shell) fn cmd_preempt(args: &[&str], argc: usize) -> i32 {
             }
         }
         0
+    } else {
+        let _ = (args, argc);
+        0
     }
-    #[cfg(not(all(target_arch = "aarch64", feature = "qemu_raspi5b")))]
+    #[cfg(not(target_arch = "aarch64"))]
     {
         let _ = (args, argc);
         Uart10::puts("preempt: not available on this build\r\n");

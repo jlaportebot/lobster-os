@@ -490,11 +490,9 @@ pub fn create_terminal_window(
     // Initialize terminal PTY if not already done
     // On QEMU, PTY may fail (no scheduler task context) — still create the window
     if term.pty_master_fd.is_none() && term.init().is_err() {
-        {
+        if crate::platform::board().is_qemu_compat() {
             println!("[terminal] PTY unavailable on QEMU — creating window without PTY");
-        }
-        #[cfg(not(feature = "qemu"))]
-        {
+        } else {
             println!("[terminal] Failed to initialize PTY");
             return None;
         }

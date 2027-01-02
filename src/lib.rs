@@ -50,6 +50,7 @@ pub mod dtb;
 pub mod fs;
 #[cfg(target_arch = "aarch64")]
 pub mod pkg;
+pub mod platform;
 #[cfg(target_arch = "aarch64")]
 pub mod sched;
 #[cfg(target_arch = "aarch64")]
@@ -367,11 +368,7 @@ fn usable_ram_of(dtb: u64) -> crate::memory::ramlist::Ram {
 }
 
 /// Delay of the first timer tick after boot.
-#[cfg(all(
-    feature = "qemu_raspi5b",
-    target_arch = "aarch64",
-    not(feature = "std")
-))]
+#[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 const FIRST_TICK_US: u64 = 500_000;
 
 /// MMU, frame allocator and heap. The RAM lists live in this frame, not in
@@ -541,14 +538,7 @@ fn test_allocators() {
 fn init_display() {
     // 7. Initialize framebuffer display
     // On QEMU raspi5b, the property mailbox IS emulated — initialize fb.
-    #[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
-    let info = {
-        crate::println!("[display] QEMU mode (raspi4b): no framebuffer (UART only)");
-        crate::display::logo::draw_ascii_logo();
-        crate::display::fb::get_info()
-    };
-    #[cfg(feature = "qemu_raspi5b")]
-    let info = {
+    let info = if crate::platform::board().is_qemu_compat() {
         crate::println!("[display] QEMU mode (raspi5b): initializing framebuffer...");
         const DEFAULT_RESOLUTION: (u32, u32) = (1920, 1080);
         let (width, height) =
@@ -568,9 +558,7 @@ fn init_display() {
                 crate::display::fb::get_info()
             }
         }
-    };
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    let info = {
+    } else {
         crate::println!("[display] Initializing framebuffer...");
         match crate::display::fb::init(1920, 1080, 32) {
             Ok(info) => info,
@@ -591,8 +579,9 @@ fn init_display() {
         crate::display::splash::update_progress(1, "Display initialized");
     } else {
         crate::println!("[display] No framebuffer available (UART only)");
-        #[cfg(not(feature = "qemu_raspi5b"))]
-        crate::display::logo::draw_ascii_logo();
+        if !crate::platform::board().is_qemu_compat() {
+            crate::display::logo::draw_ascii_logo();
+        }
     }
 }
 
@@ -609,8 +598,11 @@ fn init_filesystem() -> bool {
 
     // 8-disk. Persistent disk + prefix map (/etc, /var, /usr, /apps, /opt,
     // /root, /home, /bin onto /sd) before anything touches those paths.
-    #[cfg(feature = "qemu_raspi5b")]
-    let disk_mounted = crate::fs::boot_disk::mount();
+    let disk_mounted = if crate::platform::board().is_qemu_compat() {
+        crate::fs::boot_disk::mount()
+    } else {
+        false
+    };
 
     // 8a. Embed prebuilt user programs into VFS
     // This makes `run /bin/hello` work out-of-the-box for testing EL0 execution
@@ -655,14 +647,15 @@ fn init_filesystem() -> bool {
     // 8b. Initialize user database (create default users if missing)
     crate::println!("[users] Initializing user database...");
 
-    #[cfg(feature = "qemu_raspi5b")]
-    return disk_mounted;
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    false
+    if crate::platform::board().is_qemu_compat() {
+        disk_mounted
+    } else {
+        false
+    }
 }
 
 /// GENET and WiFi interfaces and the protocol stack (not emulated in QEMU).
-#[cfg(all(target_arch = "aarch64", not(feature = "qemu_raspi5b")))]
+#[cfg(target_arch = "aarch64")]
 #[inline(never)]
 fn init_network() {
     crate::println!("[iface] Registering network interfaces...");
@@ -672,7 +665,7 @@ fn init_network() {
 }
 
 /// SD card, its partitions and the persistent /etc (not emulated in QEMU).
-#[cfg(all(target_arch = "aarch64", not(feature = "qemu_raspi5b")))]
+#[cfg(target_arch = "aarch64")]
 #[inline(never)]
 fn init_emmc() {
     crate::println!("[emmc] Initializing eMMC2 controller...");
@@ -723,6 +716,20 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     // Firmware hands over a physical address.
     let dtb = crate::memory::phys_to_virt(PhysAddr::new(dtb_ptr as u64));
     crate::dtb::parse(dtb.0);
+    let _ = crate::dtb::with_fdt(|fdt| {
+        crate::platform::init_from_fdt(fdt);
+        let b = crate::platform::board();
+        crate::println!(
+            "[platform] kind={:?} uart={:#x} gicd={:#x} cpus={} mem={}MB virtio={} fw_cfg={}",
+            b.kind,
+            b.uart_base,
+            b.gicd_base,
+            b.cpu_count,
+            b.memory_size / (1024 * 1024),
+            b.has_virtio_mmio,
+            b.has_fw_cfg
+        );
+    });
 
     // 3. GIC
     crate::println!("[gic] Initializing GIC-400...");
@@ -764,12 +771,15 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     test_allocators();
 
+    crate::platform::refine_with_paravirt();
+    crate::println!(
+        "[platform] refined kind={:?}",
+        crate::platform::board().kind
+    );
+
     init_display();
 
-    #[cfg(feature = "qemu_raspi5b")]
     let disk_mounted = init_filesystem();
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    init_filesystem();
 
     crate::users::init();
     crate::println!("[users] User database initialized");
@@ -793,8 +803,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     crate::display::splash::update_progress(4, "SMP initialized");
 
     // 12. Initialize SDIO bus (for WiFi) - skip on QEMU
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         crate::println!("[sdio] Initializing SDIO2 controller...");
         unsafe {
             if let Err(e) = crate::drivers::sdio::init() {
@@ -827,22 +836,19 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         }
     }
 
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         crate::println!("[net] QEMU mode: skipping WiFi/SDIO initialization");
     }
 
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    init_network();
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if !crate::platform::board().is_qemu_compat() {
+        init_network();
+    } else {
         crate::println!("[net] QEMU mode: skipping network stack (no GENET/WiFi)");
     }
 
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    init_emmc();
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if !crate::platform::board().is_qemu_compat() {
+        init_emmc();
+    } else {
         // The disk itself was mounted right after vfs::init() (step 8).
         if disk_mounted {
             crate::wm::notifications::success("Storage", "Persistent disk mounted at /sd");
@@ -873,8 +879,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
 
     // 20. Initialize USB — XHCI hangs on QEMU raspi5b (register access at wrong base addr).
     // Instead, rely on the custom lobster-input MMIO device for mouse/keyboard input.
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         crate::println!("[usb] QEMU mode: skipping XHCI (using lobster-input MMIO device)");
         crate::display::splash::update_progress(5, "Input ready");
 
@@ -886,7 +891,7 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::println!("[lobster-net] Initializing MMIO network device...");
         unsafe { crate::drivers::lobster_net::init() };
     }
-    #[cfg(all(feature = "qemu", not(feature = "qemu_raspi5b")))]
+    #[cfg(any())] /* legacy raspi4b */
     {
         crate::println!("[usb] QEMU mode: skipping USB (no XHCI)");
     }
@@ -904,19 +909,18 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     // C5: multi-user greeter. With only the default account the boot goes
     // straight to the desktop; with more than one login user, block on a
     // login card first (the choice sets the session's home).
-    #[cfg(feature = "qemu_raspi5b")]
-    if crate::wm::greeter::needed() {
+    if crate::platform::board().is_qemu_compat() && crate::wm::greeter::needed() {
         crate::wm::greeter::run();
         crate::wm::compositor::mark_full_redraw();
     }
 
     // Show first-run welcome window (once per install)
-    #[cfg(feature = "qemu_raspi5b")]
-    crate::apps::welcome::show_welcome_window();
+    if crate::platform::board().is_qemu_compat() {
+        crate::apps::welcome::show_welcome_window();
+    }
 
     // 15a. Hardware-dependent subsystems — skip on QEMU (no PMU, audio, GPIO, BT, GPU)
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         crate::println!("[power] Initializing power management...");
         crate::drivers::power_mgmt::PowerManager::init();
         crate::drivers::power_mgmt::PowerManager::init_watchdog(30);
@@ -935,21 +939,18 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
         crate::drivers::gpu::init_multi_display();
         crate::display::splash::update_progress(9, "Display configured");
     }
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         crate::println!("[hw] QEMU mode: skipping power/audio/GPIO/BT/GPU");
     }
 
     // 15b. Initialize system config and OS release
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         crate::println!("[config] QEMU mode: skipping config load (using defaults)");
         let _sys_config = crate::config::SystemConfig::defaults();
         crate::config::write_os_release();
         crate::println!("[config] System configuration loaded (defaults)");
     }
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         crate::println!("[config] Loading system configuration...");
         let _sys_config = crate::config::SystemConfig::load_from_file();
         crate::config::write_os_release();
@@ -993,10 +994,11 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
                 }
                 crate::println!("[boot] session restore: {}", cmd);
                 if let Some(rest) = cmd.strip_prefix("image ") {
-                    #[cfg(feature = "qemu_raspi5b")]
-                    let _ = crate::apps::image_viewer::open_image(rest.trim());
-                    #[cfg(not(feature = "qemu_raspi5b"))]
-                    let _ = rest;
+                    if crate::platform::board().is_qemu_compat() {
+                        let _ = crate::apps::image_viewer::open_image(rest.trim());
+                    } else {
+                        let _ = rest;
+                    }
                 } else {
                     let _ = crate::wm::start_menu::launch_by_name(cmd);
                 }
@@ -1009,15 +1011,13 @@ pub fn kernel_main(dtb_ptr: *const u8) -> ! {
     // IRQ-vector handler entry (under investigation) — the cooperative main
     // loop below drives on_timer_tick via system_time_us polling instead, so
     // hardware ticks stay masked there until the issue is fixed.
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    {
+    if !crate::platform::board().is_qemu_compat() {
         unsafe {
             crate::arch::timer::Timer::enable_irq_source();
         }
         crate::println!("[boot] Timer IRQ source enabled (hardware ticks)");
     }
-    #[cfg(feature = "qemu_raspi5b")]
-    {
+    if crate::platform::board().is_qemu_compat() {
         // The tick is one alarm of the thread timer. First one delayed 500ms
         // so that it lands in the idle main loop, not mid-boot.
         #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
@@ -1175,7 +1175,7 @@ mod net_tests {
 }
 
 /// Integration test helpers for QEMU
-#[cfg(all(test, feature = "qemu"))]
+#[cfg(test)]
 mod qemu_integration_tests {
     use crate::arch::cpu::delay_us;
 

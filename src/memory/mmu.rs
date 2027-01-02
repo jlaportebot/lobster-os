@@ -67,10 +67,8 @@ static KERNEL_ROOT_PHYS: AtomicU64 = AtomicU64::new(0);
 static RESERVED_ROOT_PHYS: AtomicU64 = AtomicU64::new(0);
 
 /// QEMU raspi5b VideoCore RAM (holds the framebuffer; outside the RAM the device tree reports).
-#[cfg(feature = "qemu_raspi5b")]
 pub(crate) use devmap::{VC_RAM_PHYS, VC_RAM_SIZE};
 /// Kernel VA of the Device-memory mapping of [`VC_RAM_PHYS`].
-#[cfg(feature = "qemu_raspi5b")]
 pub(crate) const VC_RAM_VA: u64 = devmap::mmio(VC_RAM_PHYS);
 
 /// The kernel's static table storage as [`TableMem`].

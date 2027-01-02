@@ -42,14 +42,13 @@ pub struct Document {
     pub discard: fn(),
 }
 
-#[cfg(all(feature = "qemu_raspi5b", not(test)))]
+#[cfg(not(test))]
 fn documents() -> &'static [Document] {
-    &[crate::apps::editor::DOCUMENT, crate::apps::notes::DOCUMENT]
-}
-
-#[cfg(all(not(feature = "qemu_raspi5b"), not(test)))]
-fn documents() -> &'static [Document] {
-    &[]
+    if crate::platform::board().is_qemu_compat() {
+        &[crate::apps::editor::DOCUMENT, crate::apps::notes::DOCUMENT]
+    } else {
+        &[]
+    }
 }
 
 #[cfg(test)]

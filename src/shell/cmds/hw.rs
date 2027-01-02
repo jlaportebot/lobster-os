@@ -4,7 +4,7 @@ use crate::shell::prelude::*;
 
 /// The commands of this group.
 pub(in crate::shell) const BUILTINS: &[Builtin] = &[
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["audio"],
         run: bi_audio,
@@ -16,7 +16,7 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: bi_audio_2,
         io: Io::Console,
     },
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["gpu"],
         run: bi_gpu,
@@ -40,7 +40,6 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
     },
 ];
 
-#[cfg(not(feature = "qemu_raspi5b"))]
 pub(in crate::shell) fn cmd_audio(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 2 {
         out.puts("Usage: audio <beep|tone|stop|vol|status>\r\n");
@@ -101,7 +100,6 @@ pub(in crate::shell) fn cmd_audio(args: &[&str], argc: usize, out: &ShellOut) {
     }
 }
 
-#[cfg(not(feature = "qemu_raspi5b"))]
 pub(in crate::shell) fn cmd_gpu(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 2 {
         out.puts("Usage: gpu <info|status|clock|blank|mode>\r\n");
@@ -219,7 +217,7 @@ pub(in crate::shell) fn cmd_gpu(args: &[&str], argc: usize, out: &ShellOut) {
     }
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_audio(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -237,7 +235,7 @@ fn bi_audio_2(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_gpu(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();

@@ -9,7 +9,7 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: |ctx| cmd_frametimes(ctx.args, ctx.args.len(), ctx.out),
         io: Io::Writes,
     },
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["wm"],
         run: bi_wm,
@@ -96,7 +96,7 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
         run: bi_menu,
         io: Io::Console,
     },
-    #[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+    #[cfg(target_arch = "aarch64")]
     Builtin {
         names: &["panel"],
         run: bi_panel,
@@ -110,7 +110,7 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
     },
 ];
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 pub(in crate::shell) fn cmd_wm(args: &[&str], argc: usize, out: &ShellOut) {
     if argc < 2 {
         out.puts("Usage: wm <info|theme|composite|wallpaper>\r\n");
@@ -158,7 +158,6 @@ pub(in crate::shell) fn cmd_wm(args: &[&str], argc: usize, out: &ShellOut) {
 }
 
 /// Panel shell command
-#[cfg(not(feature = "qemu_raspi5b"))]
 pub(in crate::shell) fn cmd_panel(args: &[&str], argc: usize) {
     if argc < 2 {
         Uart10::puts("Usage: panel <toggle|show|hide>\\r\\n");
@@ -211,7 +210,7 @@ pub(in crate::shell) fn cmd_dialog(args: &[&str], argc: usize) {
     }
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_wm(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -229,7 +228,6 @@ fn bi_wm_2(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_wmconfig(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -239,7 +237,6 @@ fn bi_wmconfig(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_theme(ctx: &Ctx) -> i32 {
     let argc = ctx.args.len();
     let out = ctx.out;
@@ -258,7 +255,6 @@ fn bi_theme(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_wallpaper(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -274,7 +270,6 @@ fn bi_wallpaper(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_resolution(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -318,7 +313,6 @@ fn bi_resolution(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_wins(ctx: &Ctx) -> i32 {
     let out = ctx.out;
 
@@ -355,7 +349,6 @@ fn bi_wins(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_accent(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -381,7 +374,6 @@ fn bi_accent(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_rclick(ctx: &Ctx) -> i32 {
     let args = ctx.args;
 
@@ -403,12 +395,11 @@ fn bi_rclick(ctx: &Ctx) -> i32 {
     }
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_gkey(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
 
-    #[cfg(all(target_arch = "aarch64", feature = "qemu_raspi5b"))]
+    #[cfg(target_arch = "aarch64")]
     {
         if argc >= 2 {
             // Route as if typed: chars, or special names enter/back
@@ -441,7 +432,6 @@ fn bi_alttab(_ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_tray(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -471,7 +461,6 @@ fn bi_tray(ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg_attr(not(feature = "qemu_raspi5b"), allow(unused_variables))]
 fn bi_notify(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
@@ -538,7 +527,7 @@ fn bi_menu(_ctx: &Ctx) -> i32 {
     0
 }
 
-#[cfg(all(not(feature = "qemu"), target_arch = "aarch64"))]
+#[cfg(target_arch = "aarch64")]
 fn bi_panel(ctx: &Ctx) -> i32 {
     let args = ctx.args;
     let argc = ctx.args.len();
