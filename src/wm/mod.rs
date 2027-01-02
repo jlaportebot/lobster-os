@@ -89,23 +89,16 @@ pub fn init() {
 }
 
 /// Microseconds between terminal repaints when idle (cursor blink cadence).
-#[cfg(feature = "qemu_raspi5b")]
 const TERMINAL_IDLE_US: u64 = 250_000;
 /// Microseconds between monitor repaints when idle (graphs update at 2 Hz).
-#[cfg(feature = "qemu_raspi5b")]
 const MONITOR_IDLE_US: u64 = 500_000;
 /// The panel (clock, task list) is recomposed at least this often.
-#[cfg(feature = "qemu_raspi5b")]
 const PANEL_REFRESH_US: u64 = 1_000_000;
 
-#[cfg(feature = "qemu_raspi5b")]
 static LAST_TERMINAL_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-#[cfg(feature = "qemu_raspi5b")]
 static LAST_MONITOR_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-#[cfg(feature = "qemu_raspi5b")]
 static LAST_PANEL_US: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-#[cfg(feature = "qemu_raspi5b")]
 fn due(last: &core::sync::atomic::AtomicU64, period_us: u64, now_us: u64) -> bool {
     use core::sync::atomic::Ordering;
     let prev = last.load(Ordering::Relaxed);
@@ -224,10 +217,7 @@ fn tick_frame(user_only: bool) {
 
 /// A frame that only draws and follows the pointer: no key starts anything.
 pub fn tick_drawing_only() {
-    #[cfg(feature = "qemu_raspi5b")]
-    tick_scene(true);
-    #[cfg(not(feature = "qemu_raspi5b"))]
-    tick_hardware();
+    tick_frame(true);
 }
 
 /// Run one frame of the window manager: poll input, update, composite
