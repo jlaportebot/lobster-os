@@ -117,7 +117,11 @@ pub unsafe fn init() {
 /// Poll for incoming packets and process them
 pub fn poll() {
     let mut pkt_buf = [0u8; MAX_PACKET_SIZE];
-    let len = genet::receive(&mut pkt_buf);
+    let len = if let Some(bars) = crate::drivers::pi5::devices().rp1_bars {
+        crate::drivers::pi5::gem::poll_frame(bars.gem_base(), &mut pkt_buf)
+    } else {
+        genet::receive(&mut pkt_buf)
+    };
     if len == 0 {
         return;
     }
@@ -126,6 +130,16 @@ pub fn poll() {
     if let Some(frame) = eth::EthernetFrame::parse(&pkt_buf[..len]) {
         process_frame(frame, &pkt_buf[..len]);
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+/// Send a raw Ethernet frame through RP1 Cadence GEM when bound.
+#[must_use]
+pub fn send_frame(frame: &[u8]) -> bool {
+    if let Some(bars) = crate::drivers::pi5::devices().rp1_bars {
+        return crate::drivers::pi5::gem::send_frame(bars.gem_base(), frame);
+    }
+    false
 }
 
 #[cfg(target_arch = "aarch64")]

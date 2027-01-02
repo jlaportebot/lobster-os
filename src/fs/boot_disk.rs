@@ -62,6 +62,9 @@ impl BlockDevice for StaticLobsterDisk {
 pub fn mount() -> bool {
     println!("[vd] Probing lobster-vd0 (paravirtual disk)...");
     let Some(blocks) = crate::drivers::lobster_storage::detect() else {
+        if let Some(sdhci_base) = crate::drivers::pi5::devices().sdhci_base {
+            return mount_pi5_sdhci(sdhci_base);
+        }
         println!("[vd] no paravirtual disk (LBST_DISKIMG unset)");
         return false;
     };
@@ -102,6 +105,37 @@ pub fn mount() -> bool {
     let active = prefix_map::enable();
     println!(
         "[ext2] persistent /sd mounted from lobster-vd0 ({} prefixes on disk)",
+        active
+    );
+    true
+}
+
+fn mount_pi5_sdhci(base: u64) -> bool {
+    let mut dev = crate::drivers::pi5::sdhci::Bcm2712Sdhci::new(base, 0, true);
+    if let Err(e) = dev.init_card() {
+        println!("[pi5-sdhci] card init failed at {:#x}: {:?}", base, e);
+        return false;
+    }
+    let Some(cache) = crate::vfs::api::page_cache() else {
+        println!("[pi5-sdhci] /sd mount failed: VFS not initialized");
+        return false;
+    };
+    let ext2_fs = match crate::vfs::ext2::Ext2Fs::mount(Arc::new(dev), 0, cache) {
+        Ok(fs) => fs,
+        Err(e) => {
+            println!("[pi5-sdhci] /sd mount failed: {:?}", e);
+            return false;
+        }
+    };
+    if let Err(e) =
+        crate::vfs::api::mount_fs(prefix_map::BACKING_ROOT, ext2_fs, MountFlags::default())
+    {
+        println!("[pi5-sdhci] /sd mount attach failed: {:?}", e);
+        return false;
+    }
+    let active = prefix_map::enable();
+    println!(
+        "[pi5-sdhci] persistent /sd mounted from sdhci0 ({} prefixes on disk)",
         active
     );
     true

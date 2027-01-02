@@ -39,6 +39,7 @@ pub mod lobster_storage;
 #[cfg(target_arch = "aarch64")]
 pub mod lobster_sys;
 pub mod mmio;
+pub mod pi5;
 
 #[cfg(target_arch = "aarch64")]
 pub mod lobster_net;
