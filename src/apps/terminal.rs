@@ -50,6 +50,9 @@ pub const MAX_TABS: usize = 4;
 pub const TAB_BAR_H: u32 = 22;
 const TAB_BTN_W: u32 = 24;
 const TAB_BTN_GAP: u32 = 4;
+/// Inner margin between the terminal window edge and the text grid.
+const TERM_PAD_X: u32 = 10;
+const TERM_PAD_Y: u32 = 8;
 /// Window frame chrome (matches wm::window_frame: 2px border + 24px title)
 const FRAME_BORDER: u32 = 2;
 const FRAME_TITLE: u32 = crate::wm::window_frame::TITLE_H;
@@ -749,9 +752,9 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
         }
 
         let body_y = client_y + TAB_BAR_H;
-        let body_h = client_h.saturating_sub(TAB_BAR_H + 4);
+        let body_h = client_h.saturating_sub(TAB_BAR_H + TERM_PAD_Y * 2);
         let visible_rows = (body_h / line_height) as usize;
-        let visible_cols = (client_w.saturating_sub(4) / char_width) as usize;
+        let visible_cols = (client_w.saturating_sub(TERM_PAD_X * 2) / char_width) as usize;
         let scrollback = term.scrollback_offset;
 
         // Draw each visible cell
@@ -760,10 +763,10 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
             if actual_row >= term.screen.rows {
                 break;
             }
-            let y = body_y + 4 + (row_idx as u32 * line_height);
+            let y = body_y + TERM_PAD_Y + (row_idx as u32 * line_height);
             for col_idx in 0..visible_cols.min(term.screen.cols) {
                 let cell = &term.screen.cells[actual_row][col_idx];
-                let x = client_x + 4 + (col_idx as u32 * char_width);
+                let x = client_x + TERM_PAD_X + (col_idx as u32 * char_width);
                 if cell.ch != ' ' && cell.ch != '\0' {
                     if scale == 1 {
                         graphics::draw_text(fb, x, y, &cell.ch.to_string(), cell.fg, cell.bg);
@@ -783,8 +786,8 @@ pub fn render_to_windows(fb: &crate::display::fb::FramebufferInfo) {
                 && cr < visible_rows
                 && cc < visible_cols
             {
-                let cx = client_x + 4 + (cc as u32 * char_width);
-                let cy = body_y + 4 + (cr as u32 * line_height);
+                let cx = client_x + TERM_PAD_X + (cc as u32 * char_width);
+                let cy = body_y + TERM_PAD_Y + (cr as u32 * line_height);
                 crate::wm::widget::fill_rect(fb, cx, cy, char_width, line_height, 0xFFFFFFFF);
             }
         }
