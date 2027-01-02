@@ -123,6 +123,7 @@ impl Mm {
     }
 
     /// Map an anonymous or file-backed VMA (supports `fixed` and `noreplace`).
+    #[allow(clippy::too_many_arguments)]
     pub fn mmap_vma(
         &mut self,
         hint: u64,
@@ -154,7 +155,7 @@ impl Mm {
         };
         let end = start.saturating_add(size);
         if fixed {
-            self.vmas.unmap(start, end);
+            let _ = self.vmas.unmap(start, end);
         } else if noreplace && self.vmas.find(start).is_some() {
             return Err(crate::mm::vma::VmaError::AddressInUse);
         }
@@ -176,7 +177,7 @@ impl Mm {
         }
         let start = addr & !PAGE_MASK;
         let end = start.saturating_add((len + PAGE_SIZE - 1) & !PAGE_MASK);
-        self.vmas.unmap(start, end);
+        let _ = self.vmas.unmap(start, end);
         true
     }
 
