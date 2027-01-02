@@ -82,6 +82,7 @@ _boot:
     PIC_ADDR x9, exception_vector_table
     mrs     x8, CurrentEL
     lsr     x8, x8, #2
+    mov     x23, x8               // remember entry EL (1=KVM, 2=FW, 3=bare TCG)
     cmp     x8, #1
     b.eq    .Lel1
     cmp     x8, #2
@@ -157,6 +158,9 @@ _boot:
     msr     CPACR_EL1, x8
     isb
     cbnz    x19, .Lsecondary_high
+
+    ldr     x8, =__boot_el
+    str     x23, [x8]
 
     ldr     x8, =__bss_start
     ldr     x9, =__bss_end
@@ -302,6 +306,9 @@ __boot_l1_device: .skip PAGE_BYTES
     .balign 16
     .global __kstack_limits
 __kstack_limits:  .skip CORE_COUNT * 16
+    .balign 8
+    .global __boot_el
+__boot_el:        .quad 0
     .popsection
 
 // The empty TTBR0 root. Nothing writes it, so it lives with the constants.
@@ -525,17 +532,69 @@ exception_vector_table:
     msr     SPSel, #1
     b       .Lserror_el1h
 
+.macro SAVE_FP
+    sub     sp, sp, #528
+    stp     q0, q1, [sp, #0]
+    stp     q2, q3, [sp, #32]
+    stp     q4, q5, [sp, #64]
+    stp     q6, q7, [sp, #96]
+    stp     q8, q9, [sp, #128]
+    stp     q10, q11, [sp, #160]
+    stp     q12, q13, [sp, #192]
+    stp     q14, q15, [sp, #224]
+    stp     q16, q17, [sp, #256]
+    stp     q18, q19, [sp, #288]
+    stp     q20, q21, [sp, #320]
+    stp     q22, q23, [sp, #352]
+    stp     q24, q25, [sp, #384]
+    stp     q26, q27, [sp, #416]
+    stp     q28, q29, [sp, #448]
+    stp     q30, q31, [sp, #480]
+    mrs     x9, FPCR
+    mrs     x10, FPSR
+    add     x11, sp, #512
+    stp     x9, x10, [x11]
+.endm
+
+.macro RESTORE_FP
+    add     x11, sp, #512
+    ldp     x9, x10, [x11]
+    msr     FPCR, x9
+    msr     FPSR, x10
+    ldp     q0, q1, [sp, #0]
+    ldp     q2, q3, [sp, #32]
+    ldp     q4, q5, [sp, #64]
+    ldp     q6, q7, [sp, #96]
+    ldp     q8, q9, [sp, #128]
+    ldp     q10, q11, [sp, #160]
+    ldp     q12, q13, [sp, #192]
+    ldp     q14, q15, [sp, #224]
+    ldp     q16, q17, [sp, #256]
+    ldp     q18, q19, [sp, #288]
+    ldp     q20, q21, [sp, #320]
+    ldp     q22, q23, [sp, #352]
+    ldp     q24, q25, [sp, #384]
+    ldp     q26, q27, [sp, #416]
+    ldp     q28, q29, [sp, #448]
+    ldp     q30, q31, [sp, #480]
+    add     sp, sp, #528
+.endm
+
 .Lirq_el1h:
     CHECK_KERNEL_SP
     SAVE_CONTEXT
+    SAVE_FP
     bl      handle_irq
+    RESTORE_FP
     RESTORE_CONTEXT
     eret
 
 .Lfiq_el1h:
     CHECK_KERNEL_SP
     SAVE_CONTEXT
+    SAVE_FP
     bl      handle_fiq
+    RESTORE_FP
     RESTORE_CONTEXT
     eret
 

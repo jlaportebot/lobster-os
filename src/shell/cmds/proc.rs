@@ -55,6 +55,16 @@ pub(in crate::shell) const BUILTINS: &[Builtin] = &[
 #[cfg(all(target_arch = "aarch64", not(feature = "std")))]
 fn bi_schedtest(ctx: &Ctx) -> i32 {
     use crate::sched::{schedtest, timetest::Limits};
+    if ctx.args.len() >= 2 && (ctx.args[1] == "smp" || ctx.args[1] == "--smp") {
+        let passed = schedtest::run_smp(&mut |line| {
+            ctx.out.puts(line);
+            ctx.out.puts("\r\n");
+        });
+        let status = i32::from(!passed);
+        ctx.out
+            .puts(&alloc::format!("schedtest: exit status {status}\r\n"));
+        return status;
+    }
     if ctx.args.len() >= 2 && ctx.args[1] == "overflow" {
         schedtest::overflow();
         return 1;
