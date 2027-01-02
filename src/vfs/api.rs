@@ -23,6 +23,7 @@ use crate::vfs::sysfs::SysFs;
 use crate::vfs::tmpfs::{Limits, TmpFs};
 use crate::vfs::types::{Clock, Errno, FileKind, Result, Stat};
 use crate::vfs::Vfs;
+use alloc::borrow::Cow;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
@@ -37,6 +38,28 @@ pub struct ApiDirEntry {
     pub ino: u64,
     pub kind: FileKind,
     pub name: Vec<u8>,
+}
+
+impl ApiDirEntry {
+    /// UTF-8 view of the entry name.
+    pub fn name_str(&self) -> &str {
+        core::str::from_utf8(&self.name).unwrap_or("")
+    }
+
+    /// Whether this entry is a directory.
+    pub fn is_dir(&self) -> bool {
+        self.kind == FileKind::Directory
+    }
+}
+
+/// Convenience alias for callers migrating from legacy `fs::vfs::DirEntry`.
+pub type DirEntry = ApiDirEntry;
+/// Convenience alias for callers migrating from legacy `fs::vfs::VfsError`.
+pub type VfsError = Errno;
+
+/// Translate a path through the persistent prefix map (`/home` -> `/sd/home`, etc.).
+fn map_path(path: &str) -> Cow<'_, str> {
+    crate::fs::prefix_map::rewrite(path)
 }
 
 /// Default page-cache limit for the global VFS (16 MiB).
@@ -209,18 +232,25 @@ pub fn exists(path: &str) -> bool {
     stat(path).is_some()
 }
 
+/// Return `true` if `path` exists and is a directory.
+pub fn is_dir(path: &str) -> bool {
+    stat(path).is_some_and(|s| s.mode & 0o170000 == FileKind::Directory.mode_bits())
+}
+
 /// Return metadata for `path`, or `None` if it does not exist.
 pub fn stat(path: &str) -> Option<Stat> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot().ok()?;
-    let loc = vfs.resolve(&ctx, ctx.path(path), true).ok()?;
+    let loc = vfs.resolve(&ctx, ctx.path(mapped.as_ref()), true).ok()?;
     let inode = loc.inode().ok()?;
     Some(inode.stat())
 }
 
 /// List directory entries at `path`.
 pub fn list_dir(path: &str) -> Result<Vec<ApiDirEntry>> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
-    let file = vfs.open(&ctx, ctx.path(path), O_RDONLY | O_DIRECTORY, 0)?;
+    let file = vfs.open(&ctx, ctx.path(mapped.as_ref()), O_RDONLY | O_DIRECTORY, 0)?;
     let mut out = Vec::new();
     file.readdir(|entry| {
         if entry.name != b"." && entry.name != b".." {
@@ -237,8 +267,9 @@ pub fn list_dir(path: &str) -> Result<Vec<ApiDirEntry>> {
 
 /// Read the entire contents of `path`.
 pub fn read_file(path: &str) -> Result<Vec<u8>> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
-    let file = vfs.open(&ctx, ctx.path(path), O_RDONLY, 0)?;
+    let file = vfs.open(&ctx, ctx.path(mapped.as_ref()), O_RDONLY, 0)?;
     let mut data = Vec::new();
     let mut buf = vec![0u8; READ_CHUNK];
     loop {
@@ -272,10 +303,11 @@ fn split_parent(path: &str) -> Result<(&str, &str)> {
 
 /// Write `data` directly to `path` (truncating any existing content).
 pub fn write_file_direct(path: &str, data: &[u8]) -> Result<usize> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
     let file = vfs.open(
         &ctx,
-        ctx.path(path),
+        ctx.path(mapped.as_ref()),
         O_WRONLY | O_CREAT | O_TRUNC,
         DEFAULT_FILE_MODE,
     )?;
@@ -302,6 +334,8 @@ pub fn write_file(path: &str, data: &[u8]) -> Result<usize> {
     if is_virtual_path(path) {
         return write_file_direct(path, data);
     }
+    let mapped = map_path(path);
+    let path = mapped.as_ref();
     let (vfs, ctx) = snapshot()?;
     let (parent, name) = split_parent(path)?;
     let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
@@ -361,8 +395,9 @@ pub fn write_file_if_changed(path: &str, data: &[u8]) -> Result<bool> {
 
 /// Create a single directory at `path`.
 pub fn mkdir(path: &str) -> Result<()> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
-    vfs.mkdir(&ctx, ctx.path(path), DEFAULT_DIR_MODE)
+    vfs.mkdir(&ctx, ctx.path(mapped.as_ref()), DEFAULT_DIR_MODE)
 }
 
 /// Create a directory at `path` (idempotent if it already exists).
@@ -375,31 +410,46 @@ pub fn create_dir(path: &str) -> Result<()> {
 
 /// Create an empty regular file at `path`.
 pub fn create_file(path: &str) -> Result<()> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
-    let _ = vfs.open(&ctx, ctx.path(path), O_WRONLY | O_CREAT, DEFAULT_FILE_MODE)?;
+    let _ = vfs.open(
+        &ctx,
+        ctx.path(mapped.as_ref()),
+        O_WRONLY | O_CREAT,
+        DEFAULT_FILE_MODE,
+    )?;
     Ok(())
 }
 
 /// Remove a file or empty directory at `path`.
 pub fn remove(path: &str) -> Result<()> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
-    match vfs.unlink(&ctx, ctx.path(path)) {
+    match vfs.unlink(&ctx, ctx.path(mapped.as_ref())) {
         Ok(()) => Ok(()),
-        Err(Errno::EISDIR) => vfs.rmdir(&ctx, ctx.path(path)),
+        Err(Errno::EISDIR) => vfs.rmdir(&ctx, ctx.path(mapped.as_ref())),
         Err(e) => Err(e),
     }
 }
 
 /// Unlink a non-directory at `path`.
 pub fn unlink(path: &str) -> Result<()> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
-    vfs.unlink(&ctx, ctx.path(path))
+    vfs.unlink(&ctx, ctx.path(mapped.as_ref()))
 }
 
 /// Atomically rename `src` to `dst`.
 pub fn rename(src: &str, dst: &str) -> Result<()> {
+    let src_m = map_path(src);
+    let dst_m = map_path(dst);
     let (vfs, ctx) = snapshot()?;
-    vfs.rename(&ctx, ctx.path(src), ctx.path(dst), RenameMode::Replace)
+    vfs.rename(
+        &ctx,
+        ctx.path(src_m.as_ref()),
+        ctx.path(dst_m.as_ref()),
+        RenameMode::Replace,
+    )
 }
 
 /// Create a symbolic link at `link_path` pointing to `target`.
@@ -459,13 +509,14 @@ pub fn sync() {
 
 /// Open `path` and return a file descriptor from the global compatibility table.
 pub fn open(path: &str, flags: u32) -> Result<usize> {
+    let mapped = map_path(path);
     let (vfs, ctx) = snapshot()?;
     let mode = if flags & O_CREAT != 0 {
         DEFAULT_FILE_MODE
     } else {
         0
     };
-    let file = vfs.open(&ctx, ctx.path(path), flags, mode)?;
+    let file = vfs.open(&ctx, ctx.path(mapped.as_ref()), flags, mode)?;
     let mut guard = GLOBAL.lock();
     let Some(state) = guard.as_mut() else {
         return Err(Errno::ENODEV);
