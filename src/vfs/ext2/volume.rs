@@ -299,6 +299,9 @@ impl FileSystem for Ext2Fs {
                 // A file removed but still open is freed at its last close;
                 // until then the volume needs a check.
                 let orphans = volume.nodes.values().any(|node| node.raw.links() == 0);
+                if !orphans && volume.disk.sb.last_orphan() != 0 {
+                    volume.recover_orphans()?;
+                }
                 let state = match orphans {
                     true => self.shared.clean_state & !STATE_VALID,
                     false => self.shared.clean_state,
