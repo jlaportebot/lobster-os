@@ -13,7 +13,7 @@
 
 use crate::memory::frame_alloc;
 use crate::println;
-use crate::sched::{self, Pid, TaskState, MAX_TASKS, TASK_TABLE};
+use crate::sched::{self, Pid, TaskState};
 
 /// /proc file types
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -105,19 +105,17 @@ pub fn build_root_listing() {
         }
 
         // Per-PID directories
-        for i in 0..MAX_TASKS {
+        for task in sched::snapshot() {
             if count >= MAX_PROC_ROOT_ENTRIES {
                 break;
             }
-            if let Some(ref task) = TASK_TABLE[i] {
-                if task.state != TaskState::Zombie {
-                    let mut buf = [0u8; 32];
-                    let pid_str = uitoa(task.pid, &mut buf);
-                    PROC_ROOT_ENTRIES[count].set_name(pid_str);
-                    PROC_ROOT_ENTRIES[count].entry_type = ProcEntry::PidStat;
-                    PROC_ROOT_ENTRIES[count].pid = task.pid;
-                    count += 1;
-                }
+            if task.state != TaskState::Zombie {
+                let mut buf = [0u8; 32];
+                let pid_str = uitoa(task.pid, &mut buf);
+                PROC_ROOT_ENTRIES[count].set_name(pid_str);
+                PROC_ROOT_ENTRIES[count].entry_type = ProcEntry::PidStat;
+                PROC_ROOT_ENTRIES[count].pid = task.pid;
+                count += 1;
             }
         }
 
@@ -292,38 +290,26 @@ fn generate_cmdline(buf: &mut [u8]) -> usize {
 }
 
 fn generate_pid_stat(pid: Pid, buf: &mut [u8]) -> usize {
-    let task_idx = match sched::find_task_index(pid) {
-        Some(i) => i,
+    let t = match sched::snapshot_of(pid) {
+        Some(t) => t,
         None => return write_str(buf, 0, "(no such process)\n"),
     };
 
-    let (state_char, _state_name) = unsafe {
-        match TASK_TABLE[task_idx] {
-            Some(ref t) => match t.state {
-                TaskState::Running => ('R', "running"),
-                TaskState::Ready => ('R', "ready"),
-                TaskState::Blocked => ('S', "sleeping"),
-                TaskState::Zombie => ('Z', "zombie"),
-                TaskState::Created => ('I', "idle"),
-            },
-            None => return write_str(buf, 0, "(no such process)\n"),
-        }
+    let state_char = match t.state {
+        TaskState::Running => 'R',
+        TaskState::Ready => 'R',
+        TaskState::Blocked => 'S',
+        TaskState::Zombie => 'Z',
+        TaskState::Created => 'I',
     };
 
-    let (uid, _euid, gid, _egid, runtime, priority, nice) = unsafe {
-        match TASK_TABLE[task_idx] {
-            Some(ref t) => (
-                t.uid,
-                t.euid,
-                t.gid,
-                t.egid,
-                t.runtime_ticks,
-                t.priority as u8,
-                t.nice as u8,
-            ),
-            None => (0, 0, 0, 0, 0, 0, 0),
-        }
-    };
+    let (uid, gid, runtime, priority, nice) = (
+        t.uid,
+        t.gid,
+        t.runtime_ticks,
+        t.priority as u8,
+        t.nice as u8,
+    );
 
     let mut off = 0usize;
     off += write_u64(buf, off, pid);
@@ -345,27 +331,22 @@ fn generate_pid_stat(pid: Pid, buf: &mut [u8]) -> usize {
 }
 
 fn generate_pid_status(pid: Pid, buf: &mut [u8]) -> usize {
-    let task_idx = match sched::find_task_index(pid) {
-        Some(i) => i,
+    let t = match sched::snapshot_of(pid) {
+        Some(t) => t,
         None => return write_str(buf, 0, "(no such process)\n"),
     };
 
-    let (uid, euid, gid, egid, state, runtime, priority, nice, cpu_id) = unsafe {
-        match TASK_TABLE[task_idx] {
-            Some(ref t) => (
-                t.uid,
-                t.euid,
-                t.gid,
-                t.egid,
-                t.state,
-                t.runtime_ticks,
-                t.priority,
-                t.nice,
-                t.cpu_id,
-            ),
-            None => return write_str(buf, 0, "(no such process)\n"),
-        }
-    };
+    let (uid, euid, gid, egid, state, runtime, priority, nice, cpu_id) = (
+        t.uid,
+        t.euid,
+        t.gid,
+        t.egid,
+        t.state,
+        t.runtime_ticks,
+        t.priority,
+        t.nice,
+        t.cpu_id,
+    );
 
     let state_str = match state {
         TaskState::Running => "R (running)",
